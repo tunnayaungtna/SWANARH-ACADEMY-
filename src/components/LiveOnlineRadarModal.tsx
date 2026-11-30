@@ -143,14 +143,6 @@ export const LiveOnlineRadarModal: React.FC<LiveOnlineRadarModalProps> = ({
               <Radio className="w-5 h-5 text-emerald-300 animate-pulse" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[10px] sm:text-[11px] font-mono uppercase tracking-widest text-emerald-300 font-extrabold">
-                  🟢 SUPABASE PRO LIVE PRESENCE RADAR
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 text-[10px] font-mono font-extrabold">
-                  REAL-TIME SYNC
-                </span>
-              </div>
               <h2 className="text-sm sm:text-lg font-extrabold tracking-tight text-white truncate">
                 လက်ရှိ Online ရောက်ရှိနေသော ဆရာနှင့် ကျောင်းသားများ ({onlineUsers.length} ဦး)
               </h2>
@@ -471,14 +463,7 @@ export const LiveOnlineRadarModal: React.FC<LiveOnlineRadarModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 sm:px-6 py-3 bg-slate-100/95 dark:bg-slate-900/95 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0 text-xs">
-          <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400 font-semibold">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-            <span>
-              Classroom ဖွင့်ထားသူတိုင်းကို Supabase Pro Realtime Presence ဖြင့် အလိုအလျောက် တိုက်ရိုက် ချိတ်ဆက်ပြသပေးနေပါသည်။
-            </span>
-          </div>
-
+        <div className="px-4 sm:px-6 py-3 bg-slate-100/95 dark:bg-slate-900/95 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-end gap-3 shrink-0 text-xs">
           <button
             type="button"
             onClick={onClose}
