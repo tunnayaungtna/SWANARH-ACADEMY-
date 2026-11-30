@@ -4314,9 +4314,9 @@ export class ClassroomDB {
     const isBackground = Boolean(options?.background);
     const targetTables = options?.tables && options.tables.length > 0 ? new Set(options.tables) : null;
     const now = Date.now();
-    const COOLDOWN_MS = 35_000; // 35s delta cooldown (Realtime WebSocket handles live <350ms instructor pushes)
-    const CATALOG_TTL_MS = 600_000; // 10-minute catalog TTL for full profiles, assignments & quizzes in background polls
-    const MIN_FORCE_GAP_MS = 1_200; // Prevent simultaneous duplicate { force: true } pulls within 1.2s
+    const COOLDOWN_MS = 3_000; // 3s delta cooldown on Supabase Pro Plan (Realtime WebSocket handles live <45ms updates)
+    const CATALOG_TTL_MS = 30_000; // 30-second catalog TTL for profiles, assignments & quizzes in background polls
+    const MIN_FORCE_GAP_MS = 250; // Allow rapid sequential { force: true } pulls within 250ms
 
     if (!targetTables && !cleanReplace) {
       if (onlyProfiles && !force && now - this.lastProfilePullAt < COOLDOWN_MS) {
@@ -8065,17 +8065,12 @@ export class ClassroomDB {
     this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, [newSub, ...filteredSubs]);
     this.markLocalWrite(deterministicId);
 
-    // Staggered cloud sync (80ms - 950ms random jitter) so 200 students submitting simultaneously
-    // never spike Supabase connections while local grading remains 0ms instant!
-    const jitterMs =
-      currentUser.role === 'student' ? 80 + Math.floor(Math.random() * 870) : 20;
-    setTimeout(() => {
-      try {
-        SupabaseService.upsertQuizSubmission(newSub).catch(() => {});
-      } catch {
-        // ignore
-      }
-    }, jitterMs);
+    // Immediate Pro Plan cloud sync so teachers & students see exam submissions in real time
+    try {
+      SupabaseService.upsertQuizSubmission(newSub).catch(() => {});
+    } catch {
+      // ignore
+    }
 
     if (passed) {
       this.recordPassedQuiz(currentUser.id, quiz.courseId, quiz.id);
@@ -8166,15 +8161,11 @@ export class ClassroomDB {
     this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, [newSub, ...filteredSubs]);
     this.markLocalWrite(deterministicId);
 
-    const jitterMs =
-      currentUser.role === 'student' ? 80 + Math.floor(Math.random() * 870) : 20;
-    setTimeout(() => {
-      try {
-        SupabaseService.upsertQuizSubmission(newSub).catch(() => {});
-      } catch {
-        // ignore
-      }
-    }, jitterMs);
+    try {
+      SupabaseService.upsertQuizSubmission(newSub).catch(() => {});
+    } catch {
+      // ignore
+    }
 
     return newSub;
   }

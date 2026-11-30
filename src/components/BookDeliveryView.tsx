@@ -782,7 +782,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     img.src = SWANARH_SLIP_TEMPLATE_ASSET;
   }, []);
 
-  // Cloud Sync on open
+  // Cloud Sync on open & live realtime updates
   useEffect(() => {
     let mounted = true;
     ClassroomDB.syncBookDeliveriesFromCloud(true).then((changed) => {
@@ -791,8 +791,15 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
         onRefresh();
       }
     });
+    const handleRealtimeSync = () => {
+      if (mounted) {
+        setRefreshTick((t) => t + 1);
+      }
+    };
+    window.addEventListener('classroom-realtime-sync', handleRealtimeSync);
     return () => {
       mounted = false;
+      window.removeEventListener('classroom-realtime-sync', handleRealtimeSync);
     };
   }, [course.id]);
 

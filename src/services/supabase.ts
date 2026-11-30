@@ -1129,13 +1129,13 @@ export class SupabaseService {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
           if (this.hiddenDisconnectTimer) clearTimeout(this.hiddenDisconnectTimer);
-          // Disconnect hidden background tabs after 15s to save Realtime Concurrent Connections & Heartbeat Messages
+          // Keep Pro Plan Realtime WebSocket connected for 10 minutes in background tabs so switching tabs is instant
           this.hiddenDisconnectTimer = setTimeout(() => {
             this.hiddenDisconnectTimer = null;
             if (document.visibilityState === 'hidden') {
               this.pauseRealtimeConnection();
             }
-          }, 15_000);
+          }, 600_000);
         } else if (document.visibilityState === 'visible') {
           if (this.hiddenDisconnectTimer) {
             clearTimeout(this.hiddenDisconnectTimer);
@@ -1146,7 +1146,6 @@ export class SupabaseService {
       });
     }
     if (this.activeRealtimeChannel) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     // Never open a Supabase Realtime WebSocket connection on the logged-out Login screen!
     const activeRole = this.getLoggedUserRole();
     if (!activeRole) return;
@@ -1236,6 +1235,139 @@ export class SupabaseService {
             }
           }
         )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'posts' },
+          (pgPayload) => {
+            const eventType = String(pgPayload?.eventType || '').toUpperCase();
+            if (eventType === 'DELETE') {
+              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+              if (delId) {
+                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                return;
+              }
+            }
+            this.triggerRealtimeListeners({ kind: 'post' });
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'courses' },
+          (pgPayload) => {
+            const eventType = String(pgPayload?.eventType || '').toUpperCase();
+            if (eventType === 'DELETE') {
+              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+              if (delId) {
+                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                return;
+              }
+            }
+            this.triggerRealtimeListeners({ kind: 'course' });
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'profiles' },
+          (pgPayload) => {
+            const eventType = String(pgPayload?.eventType || '').toUpperCase();
+            if (eventType === 'DELETE') {
+              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+              if (delId) {
+                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                return;
+              }
+            }
+            this.triggerRealtimeListeners({ kind: 'profile' });
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'quizzes' },
+          (pgPayload) => {
+            const eventType = String(pgPayload?.eventType || '').toUpperCase();
+            if (eventType === 'DELETE') {
+              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+              if (delId) {
+                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                return;
+              }
+            }
+            this.triggerRealtimeListeners({ kind: 'quiz' });
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'quiz_submissions' },
+          (pgPayload) => {
+            const eventType = String(pgPayload?.eventType || '').toUpperCase();
+            if (eventType === 'DELETE') {
+              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+              if (delId) {
+                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                return;
+              }
+            }
+            this.triggerRealtimeListeners({ kind: 'quiz_submission' });
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'assignments' },
+          (pgPayload) => {
+            const eventType = String(pgPayload?.eventType || '').toUpperCase();
+            if (eventType === 'DELETE') {
+              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+              if (delId) {
+                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                return;
+              }
+            }
+            this.triggerRealtimeListeners({ kind: 'assignment' });
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'assignment_submissions' },
+          (pgPayload) => {
+            const eventType = String(pgPayload?.eventType || '').toUpperCase();
+            if (eventType === 'DELETE') {
+              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+              if (delId) {
+                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                return;
+              }
+            }
+            this.triggerRealtimeListeners({ kind: 'submission' });
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'notifications' },
+          (pgPayload) => {
+            const eventType = String(pgPayload?.eventType || '').toUpperCase();
+            if (eventType === 'DELETE') {
+              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+              if (delId) {
+                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                return;
+              }
+            }
+            const row = (pgPayload?.new || {}) as Record<string, unknown>;
+            const uid = String(row.user_id || '');
+            if (
+              uid === LIBRARY_ITEM_SYSTEM_USER_ID ||
+              uid === LIBRARY_CONFIG_SYSTEM_USER_ID
+            ) {
+              this.triggerRealtimeListeners({ kind: 'library' });
+            } else if (uid === BOOK_DELIVERY_SYSTEM_USER_ID) {
+              this.triggerRealtimeListeners({ kind: 'book_delivery' });
+            } else if (String(row.type || '') === 'private_note') {
+              this.triggerRealtimeListeners({ kind: 'private_note' });
+            } else {
+              this.triggerRealtimeListeners({ kind: 'notifs' });
+            }
+          }
+        )
         .subscribe((status) => {
           if (status === 'SUBSCRIBED') {
             this.isRealtimeChannelSubscribed = true;
@@ -1305,8 +1437,21 @@ export class SupabaseService {
       ) {
         this.invalidateClientCache('attendance');
       }
-      if (incomingKind === 'notification' || incomingKind === 'delete' || incomingKind === 'all') {
+      if (
+        incomingKind === 'notification' ||
+        incomingKind === 'notifs' ||
+        incomingKind === 'delete' ||
+        incomingKind === 'all'
+      ) {
         this.invalidateClientCache('notifs');
+        this.invalidateClientCache('library_data');
+        this.invalidateClientCache('book_deliveries');
+      }
+      if (incomingKind === 'library' || incomingKind === 'delete' || incomingKind === 'all') {
+        this.invalidateClientCache('library_data');
+      }
+      if (incomingKind === 'book_delivery' || incomingKind === 'delete' || incomingKind === 'all') {
+        this.invalidateClientCache('book_deliveries');
       }
       if (incomingKind === 'private_note' || incomingKind === 'delete' || incomingKind === 'all') {
         this.invalidateClientCache('private_notes');
@@ -1355,7 +1500,8 @@ export class SupabaseService {
       this.pendingPrivateNotePatches.push(...meta.privateNotePatches);
     }
 
-    const isFastRealtime =
+    // Ultra-fast Pro Plan Realtime Debounce: 15ms for embedded patches, 45ms for all other classroom updates
+    const isEmbeddedPatchRealtime =
       this.pendingAttendancePatches.length > 0 ||
       this.pendingPrivateNotePatches.length > 0 ||
       this.pendingKinds.has('attendance') ||
@@ -1409,7 +1555,7 @@ export class SupabaseService {
           }
         });
       },
-      isFastRealtime ? 15 : 280
+      isEmbeddedPatchRealtime ? 15 : 45
     );
   }
 
@@ -1465,19 +1611,16 @@ export class SupabaseService {
       // ignore
     }
 
-    // REALTIME QUOTA PROTECTION + INSTANT ATTENDANCE & PRIVATE NOTE SYNC:
-    // - Admin & Co-Admin browsers broadcast all classroom updates.
-    // - Student browsers ONLY broadcast 'attendance_checkin' and 'private_note' so when a student clicks "Present"
-    //   or sends a Private Note / Leave Request, all Admin & Co-Admin screens update in <150ms with the embedded patch (requiring 0 extra HTTP queries!).
-    // - Student background profile locks, post likes, comments, and submissions never broadcast over WebSocket.
+    // SUPABASE PRO PLAN INSTANT REALTIME SYNC:
+    // Both Admin/Co-Admin AND Student browsers broadcast all classroom actions immediately
+    // (posts, comments, likes, attendance check-ins, private notes, exam submissions, assignment submissions, book deliveries, library updates)
+    // so every connected user sees changes live in <40ms!
     const currentRole = this.getLoggedUserRole();
-    const isAllowedStudentKind =
-      currentRole === 'student' && (kind === 'attendance_checkin' || kind === 'private_note');
-    if (currentRole !== 'admin' && currentRole !== 'co_admin' && !isAllowedStudentKind) {
+    if (!currentRole) {
       return;
     }
 
-    // Coalesce & throttle outbound Supabase WebSocket broadcasts so rapid bursts send only 1 message
+    // Coalesce rapid micro-bursts within 25-40ms while sending every user action immediately
     this.pendingOutboundKinds.add(kind);
     if (Array.isArray(meta?.targetUserIds)) {
       meta.targetUserIds.forEach((id) => {
@@ -1506,23 +1649,15 @@ export class SupabaseService {
       this.pendingOutboundPrivateNotePatches.push(...meta.privateNotePatches);
     }
 
-    const isAttendanceToggle = kind === 'attendance';
-    const isUrgentKind =
-      isAttendanceToggle ||
-      kind === 'attendance_checkin' ||
-      kind === 'private_note' ||
-      kind === 'delete';
+    const isAttendanceToggle = kind === 'attendance' || kind === 'attendance_checkin';
     const now = Date.now();
     const lastSent = this.lastBroadcastSentByKind.get(kind) || 0;
-    const minIntervalMs = isAttendanceToggle ? 30 : isUrgentKind ? 150 : 2_000;
+    const minIntervalMs = isAttendanceToggle ? 15 : 40;
     const delayMs = Math.max(
-      isAttendanceToggle ? 10 : isUrgentKind ? 40 : 350,
+      isAttendanceToggle ? 10 : 25,
       minIntervalMs - (now - lastSent)
     );
 
-    if (this.outboundBroadcastTimer && !isUrgentKind) {
-      return;
-    }
     if (this.outboundBroadcastTimer) {
       clearTimeout(this.outboundBroadcastTimer);
     }
@@ -1578,7 +1713,7 @@ export class SupabaseService {
             .catch(() => {});
         } else {
           this.queuedRealtimePayloads.push(coalescedPayload);
-          if (this.queuedRealtimePayloads.length > 10) {
+          if (this.queuedRealtimePayloads.length > 20) {
             this.queuedRealtimePayloads.shift();
           }
           this.ensureRealtimeChannel();
@@ -4140,7 +4275,7 @@ export class SupabaseService {
       }
       this.notificationsTableStatus = 'available';
       if (!silent) {
-        this.notifyRealtimePeers('notifs');
+        this.notifyRealtimePeers('book_delivery');
       }
       return true;
     } catch {
@@ -4266,7 +4401,7 @@ export class SupabaseService {
       const { error } = await supabase.from('notifications').upsert([row], { onConflict: 'id' });
       if (error) return false;
       if (!silent) {
-        this.notifyRealtimePeers('notifs');
+        this.notifyRealtimePeers('library');
       }
       return true;
     } catch {
@@ -4302,7 +4437,7 @@ export class SupabaseService {
       };
       const { error } = await supabase.from('notifications').upsert([row], { onConflict: 'id' });
       if (!error) {
-        this.notifyRealtimePeers('notifs');
+        this.notifyRealtimePeers('library');
       }
       return !error;
     } catch {

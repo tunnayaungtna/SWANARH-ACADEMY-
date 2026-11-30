@@ -1073,15 +1073,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
         syncLiveChannelFeeds(false);
+        ClassroomDB.syncLibraryFromCloud(course?.id, true).then((changed) => {
+          if (changed) onRefresh();
+        });
       }
+    };
+    const handleRealtimeSync = () => {
+      onRefresh();
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('classroom-realtime-sync', handleRealtimeSync);
 
     return () => {
       window.clearInterval(pollInterval);
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('classroom-realtime-sync', handleRealtimeSync);
     };
   }, [activeCourse.id]);
 

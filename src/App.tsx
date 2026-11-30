@@ -229,7 +229,7 @@ export default function App() {
     }, 2500);
 
     // Instant Realtime Broadcast + Postgres Changes subscription across all accounts & devices
-    // Smartly routes each Realtime event to ONLY the affected table(s) to cut Log Ingestion & Egress by ~90%
+    // Smartly routes each Realtime event to the affected table(s) and dispatches live update events to active modals/tabs
     const unsubscribeRealtime = SupabaseService.subscribeToRealtimeChanges((payload) => {
       const deletedChanged = ClassroomDB.applyRemoteDeletions(payload);
       const attPatchChanged = ClassroomDB.applyRealtimeAttendancePatches(
@@ -252,6 +252,43 @@ export default function App() {
           ? [payload.kind]
           : ['all'];
 
+      const notifyActiveComponents = () => {
+        refreshData();
+        window.dispatchEvent(
+          new CustomEvent('classroom-realtime-sync', { detail: { kinds } })
+        );
+      };
+
+      if (kinds.includes('library') || kinds.includes('all')) {
+        ClassroomDB.syncLibraryFromCloud(undefined, true).then((libChanged) => {
+          if (libChanged) notifyActiveComponents();
+        });
+        if (kinds.length === 1 && kinds[0] === 'library') {
+          return;
+        }
+      }
+
+      if (kinds.includes('book_delivery') || kinds.includes('all')) {
+        ClassroomDB.syncBookDeliveriesFromCloud(true).then((bdChanged) => {
+          if (bdChanged) notifyActiveComponents();
+        });
+        if (kinds.length === 1 && kinds[0] === 'book_delivery') {
+          return;
+        }
+      }
+
+      if (kinds.includes('quiz') || kinds.includes('quiz_submission') || kinds.includes('all')) {
+        ClassroomDB.syncQuizzesFromCloud(true).then((qzChanged) => {
+          if (qzChanged) notifyActiveComponents();
+        });
+        if (
+          kinds.length === 1 &&
+          (kinds[0] === 'quiz' || kinds[0] === 'quiz_submission')
+        ) {
+          return;
+        }
+      }
+
       // 1. Fast path for Attendance-only events (already applied in 0ms via attendancePatches, plus delayed 0.3KB delta verification)
       if (kinds.length === 1 && kinds[0] === 'attendance') {
         const hasEmbeddedPatches = Boolean(
@@ -261,14 +298,14 @@ export default function App() {
           setTimeout(() => {
             ClassroomDB.syncAttendanceFromCloud(true).then((attChanged) => {
               if (attChanged) {
-                refreshData();
+                notifyActiveComponents();
               }
             });
-          }, 700);
+          }, 400);
         } else {
           ClassroomDB.syncAttendanceFromCloud(true).then((attChanged) => {
             if (attChanged) {
-              refreshData();
+              notifyActiveComponents();
             }
           });
         }
@@ -277,23 +314,18 @@ export default function App() {
 
       // 1a. Fast path for Student Attendance Check-in events:
       // The student's exact check-in record & timestamp were already applied in 0ms above via `applyRealtimeAttendancePatches`!
-      // Only Admin / Co-Admin run a background verification sync.
+      // Also run a fast verification sync.
       if (kinds.length === 1 && kinds[0] === 'attendance_checkin') {
-        if (loggedUser.role === 'student') {
-          return;
-        }
-        ClassroomDB.syncAttendanceFromCloud(false).then((attChanged) => {
+        ClassroomDB.syncAttendanceFromCloud(true).then((attChanged) => {
           if (attChanged) {
-            refreshData();
+            notifyActiveComponents();
           }
         });
         return;
       }
 
       // 1b. Fast path for Private Note events:
-      // If `privateNotePatches` was already included in the broadcast payload, it was applied in 0ms above
-      // WITHOUT needing any extra HTTP SELECT query to Supabase!
-      // Only run a fallback cloud sync when no patch was embedded.
+      // If `privateNotePatches` was already included in the broadcast payload, it was applied in 0ms above.
       if (kinds.length === 1 && kinds[0] === 'private_note') {
         if (
           loggedUser.role === 'student' &&
@@ -304,17 +336,18 @@ export default function App() {
           return;
         }
         if (payload?.privateNotePatches && payload.privateNotePatches.length > 0) {
+          notifyActiveComponents();
           return;
         }
         ClassroomDB.syncPrivateNotesFromCloud(true).then((notesChanged) => {
           if (notesChanged) {
-            refreshData();
+            notifyActiveComponents();
           }
         });
         return;
       }
 
-      // 2. Fast path for Profile-only events (ignore other students' session lock updates on student devices)
+      // 2. Fast path for Profile-only events
       if (kinds.length === 1 && kinds[0] === 'profile') {
         if (
           loggedUser.role === 'student' &&
@@ -326,7 +359,7 @@ export default function App() {
         }
         ClassroomDB.pullFromSupabase({ force: true, onlyProfiles: true }).then((updated) => {
           if (updated || !ClassroomDB.getCurrentUser()) {
-            refreshData();
+            notifyActiveComponents();
           }
         });
         return;
@@ -334,6 +367,7 @@ export default function App() {
 
       // 3. Fast path for Delete events where deletedIds were already applied locally
       if (kinds.length === 1 && kinds[0] === 'delete' && payload?.deletedIds?.length) {
+        notifyActiveComponents();
         return;
       }
 
@@ -349,7 +383,7 @@ export default function App() {
           } else if (k === 'course') {
             tableSet.add('courses');
             tableSet.add('notifications');
-          } else if (k === 'notification' || k === 'private_note') {
+          } else if (k === 'notification' || k === 'notifs' || k === 'private_note') {
             tableSet.add('notifications');
           } else if (k === 'assignment' || k === 'submission') {
             tableSet.add('assignments');
@@ -359,12 +393,8 @@ export default function App() {
             tableSet.add('quizzes');
             tableSet.add('courses');
             tableSet.add('notifications');
-          } else if (k === 'attendance') {
+          } else if (k === 'attendance' || k === 'attendance_checkin') {
             tableSet.add('attendance');
-          } else if (k === 'attendance_checkin') {
-            if (loggedUser.role !== 'student') {
-              tableSet.add('attendance');
-            }
           } else if (k === 'profile') {
             tableSet.add('profiles');
           }
@@ -378,7 +408,7 @@ export default function App() {
             tables: Array.from(tableSet),
           }).then((updated) => {
             if (updated || !ClassroomDB.getCurrentUser()) {
-              refreshData();
+              notifyActiveComponents();
             }
           });
           return;
@@ -387,7 +417,7 @@ export default function App() {
 
       ClassroomDB.pullFromSupabase({ force: true }).then((updated) => {
         if (updated || !ClassroomDB.getCurrentUser()) {
-          refreshData();
+          notifyActiveComponents();
         }
       });
     });

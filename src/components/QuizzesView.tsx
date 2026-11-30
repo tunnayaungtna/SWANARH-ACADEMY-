@@ -503,6 +503,13 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
       }
     });
 
+    const handleRealtimeSync = () => {
+      if (mounted) {
+        setRefreshTick((t) => t + 1);
+      }
+    };
+    window.addEventListener('classroom-realtime-sync', handleRealtimeSync);
+
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine !== false) {
         ClassroomDB.syncQuizzesFromCloud(false).then((changed) => {
@@ -511,11 +518,12 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
           }
         });
       }
-    }, 20_000);
+    }, 15_000);
 
     return () => {
       mounted = false;
       clearInterval(interval);
+      window.removeEventListener('classroom-realtime-sync', handleRealtimeSync);
     };
   }, [course.id]);
 
@@ -2651,7 +2659,7 @@ const TeacherQuizScoreboardModal: React.FC<{
     [quiz.questions]
   );
 
-  // Pull fresh submissions when teacher opens scoreboard
+  // Pull fresh submissions when teacher opens scoreboard & listen for live student submissions
   useEffect(() => {
     let mounted = true;
     ClassroomDB.syncQuizzesFromCloud(true, quiz.id).then((changed) => {
@@ -2660,8 +2668,16 @@ const TeacherQuizScoreboardModal: React.FC<{
         onDataChanged();
       }
     });
+    const handleRealtimeSync = () => {
+      if (mounted) {
+        setLocalTick((t) => t + 1);
+        onDataChanged();
+      }
+    };
+    window.addEventListener('classroom-realtime-sync', handleRealtimeSync);
     return () => {
       mounted = false;
+      window.removeEventListener('classroom-realtime-sync', handleRealtimeSync);
     };
   }, [quiz.id]);
 
