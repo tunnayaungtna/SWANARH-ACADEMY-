@@ -8,6 +8,7 @@ import {
   LibraryChannelConfig,
 } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
+import { SupabaseService } from '../services/supabase';
 import { AcademyLogo } from './AcademyLogo';
 import { AudioReaderPlayer } from './AudioReaderPlayer';
 import { OFFICIAL_ACADEMY_LOGO } from '../assets/officialLogoData';
@@ -594,10 +595,31 @@ const OFFICIAL_SWANARH_YOUTUBE_VIDEOS: LiveYouTubeFeedVideo[] = [
 }));
 
 const CLOUD_DEV_RELAY_ORIGIN = 'https://ais-dev-x3aphtm3a4npfd5tmiiqhv-683201169391.asia-southeast1.run.app';
-const LIVE_TIKTOK_CACHE_KEY = 'swanarh_live_tiktok_feed_cache_v3';
+const LIVE_YOUTUBE_CACHE_KEY = 'swanarh_live_youtube_feed_cache_v4';
+const LIVE_TIKTOK_CACHE_KEY = 'swanarh_live_tiktok_feed_cache_v4';
 
 const OFFICIAL_SWANARH_TIKTOK_VIDEOS: LiveTikTokFeedVideo[] = sortTikTokVideosNewestFirst(
   [
+    {
+      videoId: '7713644397006572820',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
+    {
+      videoId: '7713031781280173332',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
+    {
+      videoId: '7712894694245567765',
+      title:
+        'Common Interjections Part 2 #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #English #UCSB #GED',
+    },
+    {
+      videoId: '7712790512268234036',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
     {
       videoId: '7712388431933934900',
       title:
@@ -709,15 +731,40 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [readerTheme, setReaderTheme] = useState<'light' | 'sepia' | 'dark'>('sepia');
 
   // Live Auto-Sync YouTube & TikTok Channel Feed states (Pre-seeded with official @swanarhacademy & @dr..si.thu.aung.s videos so 0ms blank state never happens)
-  const [liveYtVideos, setLiveYtVideos] = useState<LiveYouTubeFeedVideo[]>(
-    () => OFFICIAL_SWANARH_YOUTUBE_VIDEOS
-  );
+  const [liveYtVideos, setLiveYtVideos] = useState<LiveYouTubeFeedVideo[]>(() => {
+    try {
+      const cachedRaw = localStorage.getItem(LIVE_YOUTUBE_CACHE_KEY);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const map = new Map<string, LiveYouTubeFeedVideo>();
+          [...parsed, ...OFFICIAL_SWANARH_YOUTUBE_VIDEOS].forEach((v: LiveYouTubeFeedVideo) => {
+            if (v && /^[a-zA-Z0-9_-]{11}$/.test(v.videoId) && !map.has(v.videoId)) {
+              map.set(v.videoId, {
+                videoId: v.videoId,
+                title: v.title || 'SwanArh Academy Video',
+                publishedAt: v.publishedAt || 'SwanArh Academy',
+                thumbnailUrl:
+                  v.thumbnailUrl || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+                videoUrl: v.videoUrl || `https://www.youtube.com/watch?v=${v.videoId}`,
+              });
+            }
+          });
+          return Array.from(map.values());
+        }
+      }
+    } catch {
+      // ignore storage error
+    }
+    return OFFICIAL_SWANARH_YOUTUBE_VIDEOS;
+  });
   const [liveYtChannelId, setLiveYtChannelId] = useState<string>(
     () => OFFICIAL_SWANARH_YOUTUBE_CHANNEL_ID
   );
   const [activeLiveYtVideoId, setActiveLiveYtVideoId] = useState<string>(
     () => OFFICIAL_SWANARH_YOUTUBE_VIDEOS[0]?.videoId || 'JuojeHJ4u4c'
   );
+  const userManuallyPickedYtRef = React.useRef<boolean>(false);
 
   const [liveTtVideos, setLiveTtVideos] = useState<LiveTikTokFeedVideo[]>(() => {
     try {
@@ -744,11 +791,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return OFFICIAL_SWANARH_TIKTOK_VIDEOS;
   });
   const [activeLiveTtVideoId, setActiveLiveTtVideoId] = useState<string>(
-    () => OFFICIAL_SWANARH_TIKTOK_VIDEOS[0]?.videoId || '7712388431933934900'
+    () => OFFICIAL_SWANARH_TIKTOK_VIDEOS[0]?.videoId || '7713644397006572820'
   );
   const userManuallyPickedTtRef = React.useRef<boolean>(false);
   const [tiktokPlayerMode, setTiktokPlayerMode] = useState<'player_v1' | 'embed_v2'>('player_v1');
   const [isSyncingChannels, setIsSyncingChannels] = useState(false);
+  const [quickSyncYtLink, setQuickSyncYtLink] = useState('');
+  const [quickSyncTtLink, setQuickSyncTtLink] = useState('');
+  const [isQuickSyncingLink, setIsQuickSyncingLink] = useState(false);
 
   const [toastMessage, setToastMessage] = useState<{
     type: 'success' | 'info' | 'warning';
@@ -840,7 +890,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setTimeout(() => setToastMessage(null), 4200);
   };
 
-  // Fetch all YouTube & TikTok videos automatically from the channels (works on Cloud Run AND static GitHub Pages)
+  // Fetch all YouTube & TikTok videos automatically from the channels + Supabase Cloud (works on Cloud Run AND static GitHub Pages)
   const syncLiveChannelFeeds = async (force: boolean = false) => {
     setIsSyncingChannels(true);
     try {
@@ -851,19 +901,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         (isDefaultSwanarh ? OFFICIAL_SWANARH_YOUTUBE_CHANNEL_ID : '');
       const ttHandle = extractTikTokHandle(channelConfig.tiktokProfileUrl);
 
-      const mergeYouTubeVideos = (incoming: LiveYouTubeFeedVideo[]) => {
+      const mergeYouTubeVideos = (incomingLists: LiveYouTubeFeedVideo[][]) => {
         const mergedMap = new Map<string, LiveYouTubeFeedVideo>();
-        incoming.forEach((v) => {
-          if (v && /^[a-zA-Z0-9_-]{11}$/.test(v.videoId)) {
-            mergedMap.set(v.videoId, {
-              videoId: v.videoId,
-              title: v.title || 'SwanArh Academy Video',
-              publishedAt: v.publishedAt || 'SwanArh Academy',
-              thumbnailUrl: v.thumbnailUrl || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
-              videoUrl: v.videoUrl || `https://www.youtube.com/watch?v=${v.videoId}`,
-            });
+        for (const list of incomingLists) {
+          for (const v of list) {
+            if (v && /^[a-zA-Z0-9_-]{11}$/.test(v.videoId) && !mergedMap.has(v.videoId)) {
+              mergedMap.set(v.videoId, {
+                videoId: v.videoId,
+                title: v.title || 'SwanArh Academy Video',
+                publishedAt: v.publishedAt || 'SwanArh Academy',
+                thumbnailUrl:
+                  v.thumbnailUrl || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+                videoUrl: v.videoUrl || `https://www.youtube.com/watch?v=${v.videoId}`,
+              });
+            }
           }
-        });
+        }
         if (isDefaultSwanarh) {
           OFFICIAL_SWANARH_YOUTUBE_VIDEOS.forEach((v) => {
             if (!mergedMap.has(v.videoId)) {
@@ -874,12 +927,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         return Array.from(mergedMap.values());
       };
 
+      const cacheBuster = force ? `&_t=${Date.now()}` : '';
       const ytQuery = `handle=${encodeURIComponent(ytHandle)}&channelId=${encodeURIComponent(
         cid
-      )}${force ? '&force=1' : ''}`;
-      const ttQuery = `handle=${encodeURIComponent(ttHandle)}${force ? '&force=1' : ''}`;
+      )}${force ? '&force=1' : ''}${cacheBuster}`;
+      const ttQuery = `handle=${encodeURIComponent(ttHandle)}${force ? '&force=1' : ''}${cacheBuster}`;
 
-      // Tier 1: Same-origin API -> Tier 2: Cloud Run Relays -> Tier 3: Public RSS2JSON Fallback
+      // Tier 1: Same-origin API -> Tier 2: Cloud Run Relays -> Tier 3: Public RSS2JSON Fallback (with cache-busting on force)
       const fetchYouTubeFeedWithFallbacks = async (): Promise<{
         videos: LiveYouTubeFeedVideo[];
         channelId: string;
@@ -891,7 +945,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         ];
         for (const ep of endpoints) {
           try {
-            const resp = await fetch(ep);
+            const resp = await fetch(ep, { cache: 'no-store' });
             if (!resp.ok) continue;
             const contentType = resp.headers.get('content-type') || '';
             if (!contentType.includes('application/json')) continue;
@@ -912,7 +966,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           try {
             const rssUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(
               cid
-            )}`;
+            )}${force ? `&_t=${Math.floor(Date.now() / 60000)}` : ''}`;
             const rss2JsonRes = await fetch(
               `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(rssUrl)}`
             );
@@ -925,10 +979,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     extractYouTubeVideoId(String(item.link || '')) ||
                     String(item.guid || '').replace(/^yt:video:/, '');
                   if (/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+                    let formattedDate = String(item.pubDate || 'SwanArh Academy');
+                    try {
+                      const d = new Date(formattedDate);
+                      if (!Number.isNaN(d.getTime())) {
+                        formattedDate = d.toLocaleDateString('en-US', {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        });
+                      }
+                    } catch {
+                      // keep raw
+                    }
                     parsed.push({
                       videoId: vid,
                       title: String(item.title || 'SwanArh Academy Video').trim(),
-                      publishedAt: String(item.pubDate || 'SwanArh Academy'),
+                      publishedAt: formattedDate,
                       thumbnailUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
                       videoUrl: `https://www.youtube.com/watch?v=${vid}`,
                     });
@@ -954,7 +1021,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         ];
         for (const ep of endpoints) {
           try {
-            const resp = await fetch(ep);
+            const resp = await fetch(ep, { cache: 'no-store' });
             if (!resp.ok) continue;
             const contentType = resp.headers.get('content-type') || '';
             if (!contentType.includes('application/json')) continue;
@@ -969,51 +1036,80 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         return null;
       };
 
-      const [ytPayload, ttVideos] = await Promise.all([
+      // Pull from API / Relays AND Supabase Cloud (`libfeed-live-channels` + library items) in parallel!
+      const [ytPayload, ttVideos, cloudLiveFeeds, libraryCloudChanged] = await Promise.all([
         fetchYouTubeFeedWithFallbacks(),
         fetchTikTokFeedWithFallbacks(),
+        SupabaseService.getRemoteLiveChannelFeeds(force),
+        ClassroomDB.syncLibraryFromCloud(course?.id, true),
       ]);
 
+      if (libraryCloudChanged) {
+        onRefresh();
+      }
+
+      const combinedYtIncoming: LiveYouTubeFeedVideo[][] = [];
       if (ytPayload && ytPayload.videos.length > 0) {
-        const merged = mergeYouTubeVideos(ytPayload.videos);
-        setLiveYtVideos(merged);
-        setActiveLiveYtVideoId((prev) =>
-          prev && merged.some((v) => v.videoId === prev) ? prev : merged[0].videoId
-        );
-        if (ytPayload.channelId) {
-          setLiveYtChannelId(ytPayload.channelId);
+        combinedYtIncoming.push(ytPayload.videos);
+      }
+      if (cloudLiveFeeds && cloudLiveFeeds.youtubeVideos.length > 0) {
+        combinedYtIncoming.push(cloudLiveFeeds.youtubeVideos);
+      }
+
+      const mergedYt = mergeYouTubeVideos(combinedYtIncoming);
+      if (mergedYt.length > 0) {
+        setLiveYtVideos(mergedYt);
+        try {
+          localStorage.setItem(LIVE_YOUTUBE_CACHE_KEY, JSON.stringify(mergedYt));
+        } catch {
+          // ignore storage quota
         }
-      } else if (isDefaultSwanarh) {
-        setLiveYtVideos((prev) =>
-          prev.length > 0 ? prev : OFFICIAL_SWANARH_YOUTUBE_VIDEOS
-        );
-        setLiveYtChannelId((prev) => prev || OFFICIAL_SWANARH_YOUTUBE_CHANNEL_ID);
+        if (force || !userManuallyPickedYtRef.current) {
+          if (mergedYt[0]?.videoId) {
+            setActiveLiveYtVideoId(mergedYt[0].videoId);
+          }
+        } else {
+          setActiveLiveYtVideoId((prev) =>
+            prev && mergedYt.some((v) => v.videoId === prev) ? prev : mergedYt[0].videoId
+          );
+        }
+        const resolvedCid = ytPayload?.channelId || cloudLiveFeeds?.youtubeChannelId || cid;
+        if (resolvedCid) {
+          setLiveYtChannelId(resolvedCid);
+        }
       }
 
       const isDefaultTikTok = ttHandle.toLowerCase() === 'dr..si.thu.aung.s';
-      const mergeTikTokVideos = (incoming: LiveTikTokFeedVideo[]) => {
+      const mergeTikTokVideos = (incomingLists: LiveTikTokFeedVideo[][]) => {
         const mergedMap = new Map<string, LiveTikTokFeedVideo>();
-        incoming.forEach((v) => {
-          if (v && /^\d{15,22}$/.test(v.videoId)) {
-            const fallbackOfficial = OFFICIAL_SWANARH_TIKTOK_VIDEOS.find(
-              (o) => o.videoId === v.videoId
-            );
-            const resolvedTitle =
-              fallbackOfficial?.title ||
-              (v.title && !v.title.endsWith('TikTok Video')
-                ? v.title
-                : `Dr. Si Thu Aung (@${ttHandle}) TikTok Video`);
-            const tsMs = v.timestampMs || decodeTikTokSnowflakeTimestampMs(v.videoId);
-            mergedMap.set(v.videoId, {
-              videoId: v.videoId,
-              title: resolvedTitle,
-              timestampMs: tsMs || undefined,
-              publishedAt: formatTikTokUploadDate(v.videoId, v.publishedAt),
-              thumbnailUrl: v.thumbnailUrl,
-              videoUrl: v.videoUrl || `https://www.tiktok.com/@${ttHandle}/video/${v.videoId}`,
-            });
+        for (const list of incomingLists) {
+          for (const v of list) {
+            if (v && /^\d{15,22}$/.test(v.videoId)) {
+              const existing = mergedMap.get(v.videoId);
+              const fallbackOfficial = OFFICIAL_SWANARH_TIKTOK_VIDEOS.find(
+                (o) => o.videoId === v.videoId
+              );
+              const candidateTitle =
+                v.title && !v.title.endsWith('TikTok Video')
+                  ? v.title
+                  : existing?.title && !existing.title.endsWith('TikTok Video')
+                  ? existing.title
+                  : fallbackOfficial?.title || `Dr. Si Thu Aung (@${ttHandle}) TikTok Video`;
+              const tsMs = v.timestampMs || decodeTikTokSnowflakeTimestampMs(v.videoId);
+              mergedMap.set(v.videoId, {
+                videoId: v.videoId,
+                title: candidateTitle,
+                timestampMs: tsMs || undefined,
+                publishedAt: formatTikTokUploadDate(v.videoId, v.publishedAt || existing?.publishedAt),
+                thumbnailUrl: v.thumbnailUrl || existing?.thumbnailUrl,
+                videoUrl:
+                  v.videoUrl ||
+                  existing?.videoUrl ||
+                  `https://www.tiktok.com/@${ttHandle}/video/${v.videoId}`,
+              });
+            }
           }
-        });
+        }
         if (isDefaultTikTok) {
           OFFICIAL_SWANARH_TIKTOK_VIDEOS.forEach((v) => {
             if (!mergedMap.has(v.videoId)) {
@@ -1021,19 +1117,58 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             }
           });
         }
-        // Always sort newest upload first (by Snowflake videoId) so new uploads appear at #1 above older pinned videos
         return sortTikTokVideosNewestFirst(Array.from(mergedMap.values()));
       };
 
+      const combinedTtIncoming: LiveTikTokFeedVideo[][] = [];
       if (ttVideos && ttVideos.length > 0) {
-        const mergedTt = mergeTikTokVideos(ttVideos);
+        combinedTtIncoming.push(ttVideos);
+      }
+      if (cloudLiveFeeds && cloudLiveFeeds.tiktokVideos.length > 0) {
+        combinedTtIncoming.push(cloudLiveFeeds.tiktokVideos);
+      }
+
+      const mergedTt = mergeTikTokVideos(combinedTtIncoming);
+
+      // Enrich any generic TikTok titles client-side via CORS-friendly oEmbed
+      const needsTitleEnrichment = mergedTt
+        .slice(0, 6)
+        .filter((v) => !v.title || v.title.endsWith('TikTok Video'));
+      if (needsTitleEnrichment.length > 0) {
+        await Promise.allSettled(
+          needsTitleEnrichment.map(async (v) => {
+            const targetUrl =
+              v.videoUrl || `https://www.tiktok.com/@${ttHandle}/video/${v.videoId}`;
+            for (const oembedUrl of [
+              `https://www.tiktok.com/oembed?url=${encodeURIComponent(targetUrl)}`,
+              `https://noembed.com/embed?url=${encodeURIComponent(targetUrl)}`,
+            ]) {
+              try {
+                const r = await fetch(oembedUrl);
+                if (!r.ok) continue;
+                const d = await r.json();
+                if (d?.title && String(d.title).trim()) {
+                  v.title = String(d.title).trim().slice(0, 200);
+                  if (d.thumbnail_url && !v.thumbnailUrl) {
+                    v.thumbnailUrl = String(d.thumbnail_url);
+                  }
+                  break;
+                }
+              } catch {
+                // try next oembed
+              }
+            }
+          })
+        );
+      }
+
+      if (mergedTt.length > 0) {
         setLiveTtVideos(mergedTt);
         try {
           localStorage.setItem(LIVE_TIKTOK_CACHE_KEY, JSON.stringify(mergedTt));
         } catch {
           // ignore storage quota
         }
-        // If user hasn't manually clicked a specific video or requested force sync, always select the #1 newest video
         if (force || !userManuallyPickedTtRef.current) {
           if (mergedTt[0]?.videoId) {
             setActiveLiveTtVideoId(mergedTt[0].videoId);
@@ -1043,19 +1178,269 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             prev && mergedTt.some((v) => v.videoId === prev) ? prev : mergedTt[0].videoId
           );
         }
-      } else if (isDefaultTikTok) {
-        setLiveTtVideos((prev) =>
-          prev.length > 0 ? sortTikTokVideosNewestFirst(prev) : OFFICIAL_SWANARH_TIKTOK_VIDEOS
-        );
+      }
+
+      // Persist merged live feeds back to Supabase Cloud so static GitHub Pages (`www.swanarhclassroom.online`) and all students stay 100% up-to-date
+      if (
+        force ||
+        (ytPayload && ytPayload.videos.length > (cloudLiveFeeds?.youtubeVideos?.length || 0)) ||
+        (ttVideos && ttVideos.length > (cloudLiveFeeds?.tiktokVideos?.length || 0))
+      ) {
+        SupabaseService.upsertRemoteLiveChannelFeeds({
+          youtubeChannelId: ytPayload?.channelId || cid,
+          youtubeVideos: mergedYt,
+          tiktokVideos: mergedTt,
+        }).catch(() => {});
       }
 
       if (force) {
-        showToast('YouTube နှင့် TikTok ဗီဒီယိုစာရင်း အသစ်များကို Sync ဆွဲပြီးပါပြီ!', 'info');
+        onRefresh();
+        showToast(
+          `Sync အောင်မြင်ပါသည်! YouTube (${mergedYt.length}) ခု နှင့် TikTok (${mergedTt.length}) ခု အသစ်ဆုံးဗီဒီယိုများကို အပေါ်ဆုံး (#1) တွင် ပြသထားပါပြီ။`,
+          'success'
+        );
       }
     } catch {
-      // ignore offline
+      if (force) {
+        showToast('ဗီဒီယိုစာရင်း Sync ဆွဲပြီးပါပြီ။', 'info');
+      }
     } finally {
       setIsSyncingChannels(false);
+    }
+  };
+
+  // 1-Click Instant Video Link Sync (Allows Admin/Co-Admin to paste any brand-new YouTube or TikTok URL and push it to #1 for all students in <50ms)
+  const handleQuickVideoLinkSync = async (
+    rawUrl: string,
+    targetPlatform: 'youtube' | 'tiktok'
+  ) => {
+    const cleanUrl = (rawUrl || '').trim();
+    if (!cleanUrl) {
+      showToast(
+        targetPlatform === 'youtube'
+          ? 'ကျေးဇူးပြု၍ YouTube Video Link သို့မဟုတ် Video ID ထည့်ပေးပါ။'
+          : 'ကျေးဇူးပြု၍ TikTok Video Link သို့မဟုတ် Video ID ထည့်ပေးပါ။',
+        'warning'
+      );
+      return;
+    }
+
+    setIsQuickSyncingLink(true);
+    try {
+      let videoId =
+        targetPlatform === 'youtube'
+          ? extractYouTubeVideoId(cleanUrl)
+          : extractTikTokVideoId(cleanUrl);
+      let title = '';
+      let thumbnailUrl = '';
+      let publishedAt = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+      let canonicalUrl = cleanUrl;
+
+      // Step 1: Try server/relay `/api/resolve-video-link` (resolves mobile vt.tiktok.com short links too)
+      const resolveEndpoints = [
+        `/api/resolve-video-link?url=${encodeURIComponent(cleanUrl)}`,
+        `${CLOUD_RELAY_ORIGIN}/api/resolve-video-link?url=${encodeURIComponent(cleanUrl)}`,
+        `${CLOUD_DEV_RELAY_ORIGIN}/api/resolve-video-link?url=${encodeURIComponent(cleanUrl)}`,
+      ];
+      for (const ep of resolveEndpoints) {
+        try {
+          const resp = await fetch(ep, { cache: 'no-store' });
+          if (!resp.ok) continue;
+          const ct = resp.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) continue;
+          const data = await resp.json();
+          if (data?.videoId) {
+            videoId = String(data.videoId);
+            title = String(data.title || '').trim();
+            thumbnailUrl = String(data.thumbnailUrl || '').trim();
+            publishedAt = String(data.publishedAt || publishedAt).trim();
+            canonicalUrl = String(data.videoUrl || canonicalUrl).trim();
+            break;
+          }
+        } catch {
+          // try next
+        }
+      }
+
+      // Step 2: Client-side oEmbed fallback (works on static GitHub Pages without backend)
+      if (!title && (videoId || cleanUrl.startsWith('http'))) {
+        const lookupUrl =
+          targetPlatform === 'youtube'
+            ? videoId
+              ? `https://www.youtube.com/watch?v=${videoId}`
+              : cleanUrl
+            : videoId
+            ? `https://www.tiktok.com/@${extractTikTokHandle(channelConfig.tiktokProfileUrl)}/video/${videoId}`
+            : cleanUrl;
+
+        const oembedUrls =
+          targetPlatform === 'youtube'
+            ? [
+                `https://www.youtube.com/oembed?url=${encodeURIComponent(lookupUrl)}&format=json`,
+                `https://noembed.com/embed?url=${encodeURIComponent(lookupUrl)}`,
+              ]
+            : [
+                `https://www.tiktok.com/oembed?url=${encodeURIComponent(lookupUrl)}`,
+                `https://noembed.com/embed?url=${encodeURIComponent(lookupUrl)}`,
+              ];
+
+        for (const oe of oembedUrls) {
+          try {
+            const res = await fetch(oe);
+            if (!res.ok) continue;
+            const d = await res.json();
+            if (d?.title) {
+              title = String(d.title).trim().slice(0, 200);
+            }
+            if (d?.thumbnail_url && !thumbnailUrl) {
+              thumbnailUrl = String(d.thumbnail_url);
+            }
+            if (!videoId && d?.html) {
+              const m = String(d.html).match(/data-video-id="(\d{15,22})"/i);
+              if (m && m[1]) videoId = m[1];
+            }
+            if (title) break;
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (!videoId) {
+        showToast(
+          targetPlatform === 'youtube'
+            ? 'YouTube Video ID ရှာမတွေ့ပါ။ Link အပြည့်အစုံ (ဥပမာ https://youtu.be/...) ထည့်ပေးပါ။'
+            : 'TikTok Video ID ရှာမတွေ့ပါ။ TikTok Video Link အပြည့်အစုံ (ဥပမာ https://www.tiktok.com/@.../video/...) ထည့်ပေးပါ။',
+          'warning'
+        );
+        return;
+      }
+
+      if (targetPlatform === 'youtube') {
+        const newYtVideo: LiveYouTubeFeedVideo = {
+          videoId,
+          title: title || `SwanArh Academy YouTube Lesson (${publishedAt})`,
+          publishedAt,
+          thumbnailUrl: thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+          videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
+        };
+        const nextYtList = [
+          newYtVideo,
+          ...liveYtVideos.filter((v) => v.videoId !== videoId),
+        ];
+        setLiveYtVideos(nextYtList);
+        setActiveLiveYtVideoId(videoId);
+        userManuallyPickedYtRef.current = true;
+        setQuickSyncYtLink('');
+        try {
+          localStorage.setItem(LIVE_YOUTUBE_CACHE_KEY, JSON.stringify(nextYtList));
+        } catch {
+          // ignore
+        }
+
+        ClassroomDB.saveLibraryItem(
+          {
+            course: activeCourse,
+            itemType: 'youtube',
+            title: newYtVideo.title,
+            subtitle: `${extractYouTubeHandle(channelConfig.youtubeChannelUrl)} • YouTube Video`,
+            category: 'YouTube သင်ခန်းစာ',
+            description: newYtVideo.title,
+            videoUrl: newYtVideo.videoUrl,
+            embedId: videoId,
+            channelHandle: extractYouTubeHandle(channelConfig.youtubeChannelUrl),
+            isPinned: true,
+            watermarkProtected: false,
+            allowDownload: false,
+            accessRules: {
+              enabled: false,
+              minAttendancePercentage: 80,
+              requireAllExamsSubmitted: false,
+              requireAllExamsPassed: false,
+              requireAllDataFormsSubmitted: false,
+              hideWhenRestricted: false,
+            },
+          },
+          currentUser
+        );
+
+        await SupabaseService.upsertRemoteLiveChannelFeeds({
+          youtubeChannelId: liveYtChannelId,
+          youtubeVideos: nextYtList,
+          tiktokVideos: liveTtVideos,
+        });
+
+        onRefresh();
+        showToast(`YouTube ဗီဒီယိုအသစ် "${newYtVideo.title}" ကို #1 တွင် ချက်ချင်း Sync သွင်းပြီးပါပြီ!`, 'success');
+      } else {
+        const ttHandle = extractTikTokHandle(channelConfig.tiktokProfileUrl);
+        const tsMs = decodeTikTokSnowflakeTimestampMs(videoId) || Date.now();
+        const resolvedDate = formatTikTokUploadDate(videoId, publishedAt);
+        const newTtVideo: LiveTikTokFeedVideo = {
+          videoId,
+          title: title || `Dr. Si Thu Aung (@${ttHandle}) TikTok Lesson (${resolvedDate})`,
+          publishedAt: resolvedDate,
+          timestampMs: tsMs,
+          thumbnailUrl: thumbnailUrl || undefined,
+          videoUrl: canonicalUrl.includes('/video/')
+            ? canonicalUrl
+            : `https://www.tiktok.com/@${ttHandle}/video/${videoId}`,
+        };
+        const nextTtList = sortTikTokVideosNewestFirst([
+          newTtVideo,
+          ...liveTtVideos.filter((v) => v.videoId !== videoId),
+        ]);
+        setLiveTtVideos(nextTtList);
+        setActiveLiveTtVideoId(videoId);
+        userManuallyPickedTtRef.current = true;
+        setQuickSyncTtLink('');
+        try {
+          localStorage.setItem(LIVE_TIKTOK_CACHE_KEY, JSON.stringify(nextTtList));
+        } catch {
+          // ignore
+        }
+
+        ClassroomDB.saveLibraryItem(
+          {
+            course: activeCourse,
+            itemType: 'tiktok',
+            title: newTtVideo.title,
+            subtitle: `@${ttHandle} • TikTok Video`,
+            category: 'TikTok ဗီဒီယို',
+            description: newTtVideo.title,
+            videoUrl: newTtVideo.videoUrl,
+            embedId: videoId,
+            channelHandle: `@${ttHandle}`,
+            isPinned: true,
+            watermarkProtected: false,
+            allowDownload: false,
+            accessRules: {
+              enabled: false,
+              minAttendancePercentage: 80,
+              requireAllExamsSubmitted: false,
+              requireAllExamsPassed: false,
+              requireAllDataFormsSubmitted: false,
+              hideWhenRestricted: false,
+            },
+          },
+          currentUser
+        );
+
+        await SupabaseService.upsertRemoteLiveChannelFeeds({
+          youtubeChannelId: liveYtChannelId,
+          youtubeVideos: liveYtVideos,
+          tiktokVideos: nextTtList,
+        });
+
+        onRefresh();
+        showToast(`TikTok ဗီဒီယိုအသစ် "${newTtVideo.title}" ကို #1 တွင် ချက်ချင်း Sync သွင်းပြီးပါပြီ!`, 'success');
+      }
+    } finally {
+      setIsQuickSyncingLink(false);
     }
   };
 
@@ -1356,24 +1741,73 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (isTikTok && formType !== 'tiktok') setFormType('tiktok');
       if (isYouTube && formType !== 'youtube') setFormType('youtube');
 
-      const oembedEndpoint = isTikTok
-        ? `https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`
-        : isYouTube
-        ? `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`
-        : '';
+      let resolvedTitle = '';
+      let resolvedAuthor = '';
+      let resolvedCanonicalUrl = url;
 
-      if (oembedEndpoint) {
-        const res = await fetch(oembedEndpoint);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.title && !formTitle.trim()) {
-            setFormTitle(String(data.title).slice(0, 140));
-          }
-          if (data.author_name) {
-            setFormSubtitle(`${data.author_name} • ${isTikTok ? 'TikTok' : 'YouTube'}`);
-          }
-          showToast('ဗီဒီယို ခေါင်းစဉ်နှင့် အချက်အလက်များကို အလိုအလျောက် ဆွဲယူပြီးပါပြီ!', 'info');
+      // Try server / relay resolver first (supports vt.tiktok.com / vm.tiktok.com short links too)
+      for (const ep of [
+        `/api/resolve-video-link?url=${encodeURIComponent(url)}`,
+        `${CLOUD_RELAY_ORIGIN}/api/resolve-video-link?url=${encodeURIComponent(url)}`,
+        `${CLOUD_DEV_RELAY_ORIGIN}/api/resolve-video-link?url=${encodeURIComponent(url)}`,
+      ]) {
+        try {
+          const resp = await fetch(ep, { cache: 'no-store' });
+          if (!resp.ok) continue;
+          const ct = resp.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) continue;
+          const d = await resp.json();
+          if (d?.title) resolvedTitle = String(d.title).trim();
+          if (d?.authorName) resolvedAuthor = String(d.authorName).trim();
+          if (d?.videoUrl) resolvedCanonicalUrl = String(d.videoUrl).trim();
+          if (resolvedTitle) break;
+        } catch {
+          // try next
         }
+      }
+
+      if (!resolvedTitle) {
+        const oembedEndpoints = isTikTok
+          ? [
+              `https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`,
+              `https://noembed.com/embed?url=${encodeURIComponent(url)}`,
+            ]
+          : isYouTube
+          ? [
+              `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
+              `https://noembed.com/embed?url=${encodeURIComponent(url)}`,
+            ]
+          : [];
+
+        for (const oe of oembedEndpoints) {
+          try {
+            const res = await fetch(oe);
+            if (!res.ok) continue;
+            const data = await res.json();
+            if (data?.title) {
+              resolvedTitle = String(data.title).trim();
+            }
+            if (data?.author_name) {
+              resolvedAuthor = String(data.author_name).trim();
+            }
+            if (resolvedTitle) break;
+          } catch {
+            // try next
+          }
+        }
+      }
+
+      if (resolvedCanonicalUrl && resolvedCanonicalUrl !== url) {
+        setFormVideoUrl(resolvedCanonicalUrl);
+      }
+      if (resolvedTitle && !formTitle.trim()) {
+        setFormTitle(resolvedTitle.slice(0, 160));
+      }
+      if (resolvedAuthor) {
+        setFormSubtitle(`${resolvedAuthor} • ${isTikTok ? 'TikTok' : 'YouTube'}`);
+      }
+      if (resolvedTitle) {
+        showToast('ဗီဒီယို ခေါင်းစဉ်နှင့် အချက်အလက်များကို အလိုအလျောက် ဆွဲယူပြီးပါပြီ!', 'info');
       }
     } catch {
       // ignore
@@ -1418,7 +1852,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       channelHandle = `@${extractTikTokHandle(formVideoUrl || channelConfig.tiktokProfileUrl)}`;
     }
 
-    ClassroomDB.saveLibraryItem(
+    const saved = ClassroomDB.saveLibraryItem(
       {
         id: editingItem?.id,
         course: activeCourse,
@@ -1441,6 +1875,56 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       },
       currentUser
     );
+
+    if (formType === 'youtube' && embedId) {
+      const newYt: LiveYouTubeFeedVideo = {
+        videoId: embedId,
+        title: saved.title,
+        publishedAt: saved.createdAt,
+        thumbnailUrl: `https://i.ytimg.com/vi/${embedId}/hqdefault.jpg`,
+        videoUrl: saved.videoUrl || `https://www.youtube.com/watch?v=${embedId}`,
+      };
+      const nextYt = [newYt, ...liveYtVideos.filter((v) => v.videoId !== embedId)];
+      setLiveYtVideos(nextYt);
+      setActiveLiveYtVideoId(embedId);
+      userManuallyPickedYtRef.current = true;
+      try {
+        localStorage.setItem(LIVE_YOUTUBE_CACHE_KEY, JSON.stringify(nextYt));
+      } catch {
+        // ignore
+      }
+      SupabaseService.upsertRemoteLiveChannelFeeds({
+        youtubeChannelId: liveYtChannelId,
+        youtubeVideos: nextYt,
+        tiktokVideos: liveTtVideos,
+      }).catch(() => {});
+    } else if (formType === 'tiktok' && embedId) {
+      const ttHandle = extractTikTokHandle(channelConfig.tiktokProfileUrl);
+      const newTt: LiveTikTokFeedVideo = {
+        videoId: embedId,
+        title: saved.title,
+        publishedAt: formatTikTokUploadDate(embedId, saved.createdAt),
+        timestampMs: decodeTikTokSnowflakeTimestampMs(embedId) || Date.now(),
+        videoUrl: saved.videoUrl || `https://www.tiktok.com/@${ttHandle}/video/${embedId}`,
+      };
+      const nextTt = sortTikTokVideosNewestFirst([
+        newTt,
+        ...liveTtVideos.filter((v) => v.videoId !== embedId),
+      ]);
+      setLiveTtVideos(nextTt);
+      setActiveLiveTtVideoId(embedId);
+      userManuallyPickedTtRef.current = true;
+      try {
+        localStorage.setItem(LIVE_TIKTOK_CACHE_KEY, JSON.stringify(nextTt));
+      } catch {
+        // ignore
+      }
+      SupabaseService.upsertRemoteLiveChannelFeeds({
+        youtubeChannelId: liveYtChannelId,
+        youtubeVideos: liveYtVideos,
+        tiktokVideos: nextTt,
+      }).catch(() => {});
+    }
 
     setShowEditorModal(false);
     onRefresh();
@@ -1526,74 +2010,89 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [liveYtChannelId, channelConfig.youtubeChannelId]);
 
   // Merge all live channel videos + custom instructor-added YouTube / TikTok items (UNRESTRICTED for all students)
+  // Custom instructor-added items are placed FIRST (sorted newest first) so newly added videos always appear at #1
   const allYouTubeGalleryVideos = useMemo(() => {
     const map = new Map<string, LiveYouTubeFeedVideo>();
     const q = searchQuery.trim().toLowerCase();
+
+    const customYtItems = allItems
+      .filter((item) => item.itemType === 'youtube')
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+
+    customYtItems.forEach((item) => {
+      if (showBookmarksOnly && !bookmarkedIds.includes(item.id)) return;
+      if (
+        q &&
+        !item.title.toLowerCase().includes(q) &&
+        !(item.description || '').toLowerCase().includes(q)
+      ) {
+        return;
+      }
+      const vid = item.embedId || extractYouTubeVideoId(item.videoUrl || '');
+      if (vid && !map.has(vid)) {
+        map.set(vid, {
+          videoId: vid,
+          title: item.title,
+          publishedAt: item.createdAt,
+          thumbnailUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+          videoUrl: item.videoUrl || `https://www.youtube.com/watch?v=${vid}`,
+        });
+      }
+    });
+
     liveYtVideos.forEach((v) => {
       if (!q || v.title.toLowerCase().includes(q)) {
-        map.set(v.videoId, v);
-      }
-    });
-    allItems.forEach((item) => {
-      if (item.itemType === 'youtube') {
-        if (showBookmarksOnly && !bookmarkedIds.includes(item.id)) return;
-        if (
-          q &&
-          !item.title.toLowerCase().includes(q) &&
-          !(item.description || '').toLowerCase().includes(q)
-        ) {
-          return;
-        }
-        const vid = item.embedId || extractYouTubeVideoId(item.videoUrl || '');
-        if (vid && !map.has(vid)) {
-          map.set(vid, {
-            videoId: vid,
-            title: item.title,
-            publishedAt: item.createdAt,
-            thumbnailUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-            videoUrl: item.videoUrl || `https://www.youtube.com/watch?v=${vid}`,
-          });
+        if (!map.has(v.videoId)) {
+          map.set(v.videoId, v);
         }
       }
     });
+
     return Array.from(map.values());
   }, [liveYtVideos, allItems, searchQuery, showBookmarksOnly, bookmarkedIds]);
 
   const allTikTokGalleryVideos = useMemo(() => {
     const map = new Map<string, LiveTikTokFeedVideo>();
     const q = searchQuery.trim().toLowerCase();
-    liveTtVideos.forEach((v) => {
-      if (!q || v.title.toLowerCase().includes(q)) {
-        map.set(v.videoId, {
-          ...v,
-          timestampMs: v.timestampMs || decodeTikTokSnowflakeTimestampMs(v.videoId),
-          publishedAt: formatTikTokUploadDate(v.videoId, v.publishedAt),
+
+    const customTtItems = allItems
+      .filter((item) => item.itemType === 'tiktok')
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+
+    customTtItems.forEach((item) => {
+      if (showBookmarksOnly && !bookmarkedIds.includes(item.id)) return;
+      if (
+        q &&
+        !item.title.toLowerCase().includes(q) &&
+        !(item.description || '').toLowerCase().includes(q)
+      ) {
+        return;
+      }
+      const vid = item.embedId || extractTikTokVideoId(item.videoUrl || '');
+      if (vid && !map.has(vid)) {
+        map.set(vid, {
+          videoId: vid,
+          title: item.title,
+          timestampMs: decodeTikTokSnowflakeTimestampMs(vid) || item.createdAtMs,
+          publishedAt: formatTikTokUploadDate(vid, item.createdAt),
+          videoUrl:
+            item.videoUrl || `https://www.tiktok.com/@${tiktokCleanHandle}/video/${vid}`,
         });
       }
     });
-    allItems.forEach((item) => {
-      if (item.itemType === 'tiktok') {
-        if (showBookmarksOnly && !bookmarkedIds.includes(item.id)) return;
-        if (
-          q &&
-          !item.title.toLowerCase().includes(q) &&
-          !(item.description || '').toLowerCase().includes(q)
-        ) {
-          return;
-        }
-        const vid = item.embedId || extractTikTokVideoId(item.videoUrl || '');
-        if (vid && !map.has(vid)) {
-          map.set(vid, {
-            videoId: vid,
-            title: item.title,
-            timestampMs: decodeTikTokSnowflakeTimestampMs(vid),
-            publishedAt: formatTikTokUploadDate(vid, item.createdAt),
-            videoUrl:
-              item.videoUrl || `https://www.tiktok.com/@${tiktokCleanHandle}/video/${vid}`,
+
+    liveTtVideos.forEach((v) => {
+      if (!q || v.title.toLowerCase().includes(q)) {
+        if (!map.has(v.videoId)) {
+          map.set(v.videoId, {
+            ...v,
+            timestampMs: v.timestampMs || decodeTikTokSnowflakeTimestampMs(v.videoId),
+            publishedAt: formatTikTokUploadDate(v.videoId, v.publishedAt),
           });
         }
       }
     });
+
     return sortTikTokVideosNewestFirst(Array.from(map.values()));
   }, [liveTtVideos, allItems, tiktokCleanHandle, searchQuery, showBookmarksOnly, bookmarkedIds]);
 
@@ -2262,6 +2761,38 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               </div>
 
+              {isStaff && (
+                <div className="neu-inset rounded-2xl p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center gap-2 border border-rose-500/20">
+                  <span className="text-[11px] font-extrabold text-rose-700 dark:text-rose-300 shrink-0 px-1">
+                    ⚡ YouTube Link ဖြင့် ချက်ချင်း Sync သွင်းရန် —
+                  </span>
+                  <input
+                    type="text"
+                    value={quickSyncYtLink}
+                    onChange={(e) => setQuickSyncYtLink(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleQuickVideoLinkSync(quickSyncYtLink, 'youtube');
+                      }
+                    }}
+                    placeholder="အသစ်တင်ထားသော YouTube Link (သို့) Video ID ကို Paste ချပါ (ဥပမာ https://youtu.be/...)"
+                    className="flex-1 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-slate-300/70 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={isQuickSyncingLink}
+                    onClick={() => handleQuickVideoLinkSync(quickSyncYtLink, 'youtube')}
+                    className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-2xs"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isQuickSyncingLink ? 'animate-spin' : ''}`}
+                    />
+                    <span>#1 တွင် ချက်ချင်း Sync သွင်းမည်</span>
+                  </button>
+                </div>
+              )}
+
               {/* YouTube Cinema Player + Full Video Catalog */}
               {(() => {
                 const currentVideoId =
@@ -2321,7 +2852,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <button
                               key={v.videoId}
                               type="button"
-                              onClick={() => setActiveLiveYtVideoId(v.videoId)}
+                              onClick={() => {
+                                userManuallyPickedYtRef.current = true;
+                                setActiveLiveYtVideoId(v.videoId);
+                              }}
                               className={`p-2 sm:p-2.5 rounded-2xl text-left transition-all cursor-pointer flex items-center gap-2.5 sm:gap-3 min-w-0 ${
                                 isPlaying
                                   ? 'ring-2 ring-rose-500 bg-rose-500/10'
@@ -2412,6 +2946,38 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   )}
                 </div>
               </div>
+
+              {isStaff && (
+                <div className="neu-inset rounded-2xl p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center gap-2 border border-cyan-500/20">
+                  <span className="text-[11px] font-extrabold text-cyan-700 dark:text-cyan-300 shrink-0 px-1">
+                    ⚡ TikTok Link ဖြင့် ချက်ချင်း Sync သွင်းရန် —
+                  </span>
+                  <input
+                    type="text"
+                    value={quickSyncTtLink}
+                    onChange={(e) => setQuickSyncTtLink(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleQuickVideoLinkSync(quickSyncTtLink, 'tiktok');
+                      }
+                    }}
+                    placeholder="အသစ်တင်ထားသော TikTok Link (သို့) Mobile Share Link (vt.tiktok.com/...) ကို Paste ချပါ"
+                    className="flex-1 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-slate-300/70 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={isQuickSyncingLink}
+                    onClick={() => handleQuickVideoLinkSync(quickSyncTtLink, 'tiktok')}
+                    className="px-3.5 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-2xs"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isQuickSyncingLink ? 'animate-spin' : ''}`}
+                    />
+                    <span>#1 တွင် ချက်ချင်း Sync သွင်းမည်</span>
+                  </button>
+                </div>
+              )}
 
               {(() => {
                 const displayTikTokVideos =

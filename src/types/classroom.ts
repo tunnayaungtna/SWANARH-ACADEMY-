@@ -460,6 +460,18 @@ export interface LibraryChannelConfig {
   updatedAtMs: number;
 }
 
-
-
-
+export interface OnlinePresenceUser {
+  userId: string;
+  name: string;
+  username: string;
+  role: UserRole;
+  avatar?: string;
+  activeCourseId?: string;
+  activeCourseCode?: string;
+  activeCourseTitle?: string;
+  activeTab?: string;
+  activityLabel?: string;
+  deviceType?: 'Mobile' | 'Tablet' | 'Desktop';
+  onlineAtMs: number;
+  lastActiveAtMs: number;
+}

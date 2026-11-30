@@ -8,6 +8,7 @@ import {
   PrivateNote,
 } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
+import { SupabaseService } from '../services/supabase';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -146,6 +147,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     window.addEventListener('attendance-opened-remotely', handleRemoteOpened);
     window.addEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdate);
     window.addEventListener('private-note-realtime-update', handleRealtimePrivateNote);
+    window.addEventListener('classroom-presence-updated', handleRealtimeAttendanceUpdate);
     return () => {
       mounted = false;
       clearInterval(timer);
@@ -153,6 +155,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       window.removeEventListener('attendance-opened-remotely', handleRemoteOpened);
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdate);
       window.removeEventListener('private-note-realtime-update', handleRealtimePrivateNote);
+      window.removeEventListener('classroom-presence-updated', handleRealtimeAttendanceUpdate);
     };
   }, [course.id, isInstructor]);
 
@@ -1548,6 +1551,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                 rec.status === 'excused')
                           );
                           const stuPct = studentStatsMap.get(stu.id)?.percentage ?? 0;
+                          const isStuOnline = SupabaseService.isUserOnline(stu.id, stu.username);
 
                           return (
                             <div
@@ -1572,6 +1576,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                 <span className="text-[11px] font-mono text-slate-400 truncate">
                                   @{stu.username}
                                 </span>
+                                {isStuOnline && (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-100 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 shrink-0"
+                                    title="လက်ရှိ Classroom ပေါ်တွင် Online ရောက်ရှိနေပါသည်"
+                                  >
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                    <span>Online</span>
+                                  </span>
+                                )}
                                 <span
                                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold border shrink-0 ${
                                     stuPct === 100

@@ -31,6 +31,7 @@ import {
   HelpCircle,
   Award,
   NotebookPen,
+  Radio,
 } from 'lucide-react';
 import { OFFICIAL_ACADEMY_WEBSITE_URL } from './OfficialWebsiteModal';
 
@@ -48,6 +49,8 @@ interface NavbarProps {
   onOpenGuide?: () => void;
   onOpenDigitalIdCard?: () => void;
   onOpenStudyNotebook?: () => void;
+  onOpenOnlineRadar?: () => void;
+  onlineCount?: number;
   onResetData: () => void;
   onNavigateHome: () => void;
   notifications: NotificationItem[];
@@ -75,6 +78,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenGuide,
   onOpenDigitalIdCard,
   onOpenStudyNotebook,
+  onOpenOnlineRadar,
+  onlineCount = 1,
   onResetData: _onResetData,
   onNavigateHome,
   notifications,
@@ -372,12 +377,33 @@ export const Navbar: React.FC<NavbarProps> = ({
           )}
         </nav>
 
-        {/* Zone 3: Actions (PWA Install, Theme Toggle, Notifications & Unified Profile/Menu Button) */}
+        {/* Zone 3: Actions (PWA Install, Live Online Radar, Theme Toggle, Notifications & Unified Profile/Menu Button) */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
           {/* In-App PWA Install Button (Visible on xl+, also inside unified Profile Menu on mobile/tablet/laptop) */}
           <div className="hidden xl:block shrink-0">
             <PWAInstallButton variant="navbar" />
           </div>
+
+          {/* Live Online Presence Radar Trigger Badge */}
+          {onOpenOnlineRadar && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowUserDropdown(false);
+                setShowNotifications(false);
+                onOpenOnlineRadar();
+              }}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 border border-emerald-300/80 dark:border-emerald-700/80 text-emerald-800 dark:text-emerald-300 text-[11px] font-extrabold shadow-2xs transition-all cursor-pointer shrink-0"
+              title="🟢 လက်ရှိ Online ရောက်နေသော ဆရာနှင့် ကျောင်းသားများ စာရင်း တိုက်ရိုက်ကြည့်ရန် (Live Online Presence Radar)"
+            >
+              <span className="relative flex h-2 w-2 shrink-0">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+              </span>
+              <span className="hidden md:inline">Online</span>
+              <span className="font-mono">{Math.max(1, onlineCount)}</span>
+            </button>
+          )}
 
           {/* Dark / Light Mode Toggle Button (Visible on sm+, also inside unified Profile Menu) */}
           <button
@@ -735,6 +761,26 @@ export const Navbar: React.FC<NavbarProps> = ({
                     >
                       <HelpCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                       <span className="truncate">📖 Classroom အသုံးပြုနည်း (User Guide)</span>
+                    </button>
+                  )}
+
+                  {/* Live Online Presence Radar (Inside Unified Menu) */}
+                  {onOpenOnlineRadar && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowUserDropdown(false);
+                        onOpenOnlineRadar();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 p-2.5 rounded-xl text-xs text-emerald-800 dark:text-emerald-200 bg-emerald-50/90 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-300/70 dark:border-emerald-700/70 transition-colors cursor-pointer font-extrabold min-w-0"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Radio className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span className="truncate">🟢 လက်ရှိ Online ဝင်နေသူများ စာရင်း</span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-mono font-extrabold shrink-0">
+                        {Math.max(1, onlineCount)} ဦး
+                      </span>
                     </button>
                   )}
 

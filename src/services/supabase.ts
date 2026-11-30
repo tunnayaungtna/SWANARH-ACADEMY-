@@ -19,6 +19,7 @@ import {
   BookDeliveryRecord,
   LibraryItem,
   LibraryChannelConfig,
+  OnlinePresenceUser,
 } from '../types/classroom';
 import { encryptPassword } from '../utils/passwordCrypto';
 import {
@@ -1010,6 +1011,10 @@ export class SupabaseService {
   private static lastBroadcastSentByKind = new Map<string, number>();
   private static visibilityListenerRegistered = false;
   private static hiddenDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  // Live Online Presence Radar state
+  private static presenceListeners = new Set<(users: OnlinePresenceUser[]) => void>();
+  private static onlinePresenceMap = new Map<string, OnlinePresenceUser>();
+  private static localPresencePayload: OnlinePresenceUser | null = null;
 
   private static loadCloudCleanupTimestamps(): void {
     if (
@@ -1117,7 +1122,19 @@ export class SupabaseService {
             deletedEmails?: string[];
             attendancePatches?: RealtimeAttendancePatch[];
             privateNotePatches?: RealtimePrivateNotePatch[];
+            presenceUser?: OnlinePresenceUser;
+            presenceLeaveUserId?: string;
           };
+          if (data.presenceUser && data.presenceUser.userId) {
+            this.onlinePresenceMap.set(data.presenceUser.userId, data.presenceUser);
+            this.emitPresenceState();
+            return;
+          }
+          if (data.presenceLeaveUserId) {
+            this.onlinePresenceMap.delete(data.presenceLeaveUserId);
+            this.emitPresenceState();
+            return;
+          }
           this.triggerRealtimeListeners(data);
         };
       } catch {
@@ -1368,9 +1385,35 @@ export class SupabaseService {
             }
           }
         )
+        .on('presence', { event: 'sync' }, () => {
+          this.reconcileChannelPresence();
+        })
+        .on('presence', { event: 'join' }, () => {
+          this.reconcileChannelPresence();
+        })
+        .on('presence', { event: 'leave' }, () => {
+          this.reconcileChannelPresence();
+        })
+        .on('broadcast', { event: 'presence_ping' }, (msg) => {
+          const pUser = msg?.payload?.user as OnlinePresenceUser | undefined;
+          if (pUser && pUser.userId) {
+            this.onlinePresenceMap.set(pUser.userId, {
+              ...pUser,
+              lastActiveAtMs: Date.now(),
+            });
+            this.emitPresenceState();
+          }
+        })
         .subscribe((status) => {
           if (status === 'SUBSCRIBED') {
             this.isRealtimeChannelSubscribed = true;
+            if (this.localPresencePayload && this.activeRealtimeChannel) {
+              try {
+                this.activeRealtimeChannel.track(this.localPresencePayload).catch(() => {});
+              } catch {
+                // ignore
+              }
+            }
             if (this.queuedRealtimePayloads.length > 0 && this.activeRealtimeChannel) {
               const pending = [...this.queuedRealtimePayloads];
               this.queuedRealtimePayloads = [];
@@ -1396,6 +1439,183 @@ export class SupabaseService {
     } catch {
       // ignore if WebSocket is unavailable
     }
+  }
+
+  private static reconcileChannelPresence(): void {
+    if (!this.activeRealtimeChannel) return;
+    try {
+      const state = this.activeRealtimeChannel.presenceState<OnlinePresenceUser>();
+      const nextMap = new Map<string, OnlinePresenceUser>();
+      if (this.localPresencePayload) {
+        nextMap.set(this.localPresencePayload.userId, this.localPresencePayload);
+      }
+      for (const presences of Object.values(state)) {
+        if (!Array.isArray(presences)) continue;
+        for (const p of presences) {
+          if (p && p.userId) {
+            const existing = nextMap.get(p.userId);
+            if (!existing || (p.lastActiveAtMs || 0) >= (existing.lastActiveAtMs || 0)) {
+              nextMap.set(p.userId, p);
+            }
+          }
+        }
+      }
+      this.onlinePresenceMap = nextMap;
+      this.emitPresenceState();
+    } catch {
+      // ignore
+    }
+  }
+
+  private static emitPresenceState(): void {
+    const list = this.getOnlinePresenceUsers();
+    this.presenceListeners.forEach((cb) => {
+      try {
+        cb(list);
+      } catch {
+        // ignore
+      }
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('classroom-presence-updated', { detail: list }));
+    }
+  }
+
+  static getOnlinePresenceUsers(): OnlinePresenceUser[] {
+    const now = Date.now();
+    const merged = new Map<string, OnlinePresenceUser>();
+    this.onlinePresenceMap.forEach((u, id) => {
+      // Expire stale broadcast entries older than 3 minutes if not refreshed
+      if (now - (u.lastActiveAtMs || u.onlineAtMs || now) <= 180_000) {
+        merged.set(id, u);
+      }
+    });
+    if (this.localPresencePayload) {
+      merged.set(this.localPresencePayload.userId, this.localPresencePayload);
+    }
+    return Array.from(merged.values()).sort((a, b) => {
+      const roleWeight = (r: UserRole) => (r === 'admin' ? 0 : r === 'co_admin' ? 1 : 2);
+      const rw = roleWeight(a.role) - roleWeight(b.role);
+      if (rw !== 0) return rw;
+      return (b.lastActiveAtMs || 0) - (a.lastActiveAtMs || 0);
+    });
+  }
+
+  static isUserOnline(userId: string, username?: string): boolean {
+    return Boolean(this.getUserPresence(userId, username));
+  }
+
+  static getUserPresence(userId: string, username?: string): OnlinePresenceUser | undefined {
+    const now = Date.now();
+    const cleanUser = (username || '').trim().toLowerCase();
+    if (
+      this.localPresencePayload &&
+      (this.localPresencePayload.userId === userId ||
+        (cleanUser && (this.localPresencePayload.username || '').toLowerCase() === cleanUser))
+    ) {
+      return this.localPresencePayload;
+    }
+    if (userId) {
+      const entry = this.onlinePresenceMap.get(userId);
+      if (entry && now - (entry.lastActiveAtMs || entry.onlineAtMs || 0) <= 180_000) {
+        return entry;
+      }
+    }
+    if (cleanUser) {
+      for (const entry of this.onlinePresenceMap.values()) {
+        if (
+          (entry.username || '').toLowerCase() === cleanUser &&
+          now - (entry.lastActiveAtMs || entry.onlineAtMs || 0) <= 180_000
+        ) {
+          return entry;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  static subscribeToOnlinePresence(
+    onChange: (users: OnlinePresenceUser[]) => void
+  ): () => void {
+    this.presenceListeners.add(onChange);
+    this.ensureRealtimeChannel();
+    onChange(this.getOnlinePresenceUsers());
+    return () => {
+      this.presenceListeners.delete(onChange);
+    };
+  }
+
+  static trackUserPresence(
+    user: User | null,
+    context?: {
+      activeCourseId?: string;
+      activeCourseCode?: string;
+      activeCourseTitle?: string;
+      activeTab?: string;
+      activityLabel?: string;
+    }
+  ): void {
+    if (typeof window === 'undefined') return;
+    if (!user) {
+      const prevId = this.localPresencePayload?.userId;
+      this.localPresencePayload = null;
+      if (prevId) {
+        this.onlinePresenceMap.delete(prevId);
+        try {
+          this.localBroadcastChannel?.postMessage({ presenceLeaveUserId: prevId });
+        } catch {
+          // ignore
+        }
+      }
+      if (this.activeRealtimeChannel && this.isRealtimeChannelSubscribed) {
+        try {
+          this.activeRealtimeChannel.untrack().catch(() => {});
+        } catch {
+          // ignore
+        }
+      }
+      this.emitPresenceState();
+      return;
+    }
+
+    const width = window.innerWidth || 1024;
+    const deviceType: 'Mobile' | 'Tablet' | 'Desktop' =
+      width < 640 ? 'Mobile' : width < 1024 ? 'Tablet' : 'Desktop';
+    const now = Date.now();
+    const payload: OnlinePresenceUser = {
+      userId: user.id,
+      name: user.name,
+      username: user.username,
+      role: user.role,
+      avatar: user.role === 'admin' ? user.avatar : undefined,
+      activeCourseId: context?.activeCourseId,
+      activeCourseCode: context?.activeCourseCode,
+      activeCourseTitle: context?.activeCourseTitle,
+      activeTab: context?.activeTab,
+      activityLabel: context?.activityLabel || '🏠 ပင်မစာမျက်နှာ (Dashboard)',
+      deviceType,
+      onlineAtMs: this.localPresencePayload?.onlineAtMs || now,
+      lastActiveAtMs: now,
+    };
+
+    this.localPresencePayload = payload;
+    this.onlinePresenceMap.set(user.id, payload);
+    this.ensureRealtimeChannel();
+
+    try {
+      this.localBroadcastChannel?.postMessage({ presenceUser: payload });
+    } catch {
+      // ignore
+    }
+
+    if (this.activeRealtimeChannel && this.isRealtimeChannelSubscribed) {
+      try {
+        this.activeRealtimeChannel.track(payload).catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+    this.emitPresenceState();
   }
 
   private static triggerRealtimeListeners(meta?: {
@@ -4356,7 +4576,13 @@ export class SupabaseService {
               const parsed = JSON.parse(String(row.message));
               if (row.user_id === LIBRARY_ITEM_SYSTEM_USER_ID && parsed && parsed.id && parsed.courseId) {
                 items.push(parsed as LibraryItem);
-              } else if (row.user_id === LIBRARY_CONFIG_SYSTEM_USER_ID && parsed && parsed.courseId) {
+              } else if (
+                row.user_id === LIBRARY_CONFIG_SYSTEM_USER_ID &&
+                row.id !== 'libfeed-live-channels' &&
+                parsed &&
+                parsed.courseId &&
+                !Array.isArray(parsed.youtubeVideos)
+              ) {
                 configs.push(parsed as LibraryChannelConfig);
               }
             }
@@ -4435,6 +4661,189 @@ export class SupabaseService {
         created_at: new Date(nowMs).toISOString(),
         expires_at: new Date(expiresMs).toISOString(),
       };
+      const { error } = await supabase.from('notifications').upsert([row], { onConflict: 'id' });
+      if (!error) {
+        this.notifyRealtimePeers('library');
+      }
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Fetch shared live YouTube & TikTok channel feeds from Supabase (`id = 'libfeed-live-channels'`)
+   * so static GitHub Pages (`www.swanarhclassroom.online`) and all student devices always receive live synced videos.
+   */
+  static async getRemoteLiveChannelFeeds(forceRefresh: boolean = false): Promise<{
+    youtubeVideos: Array<{
+      videoId: string;
+      title: string;
+      publishedAt: string;
+      thumbnailUrl: string;
+      videoUrl: string;
+    }>;
+    youtubeChannelId?: string;
+    tiktokVideos: Array<{
+      videoId: string;
+      title: string;
+      publishedAt?: string;
+      timestampMs?: number;
+      thumbnailUrl?: string;
+      videoUrl: string;
+    }>;
+    updatedAtMs?: number;
+  } | null> {
+    if (this.notificationsTableStatus === 'missing') return null;
+    const cacheKey = 'library_live_channel_feeds';
+    if (!forceRefresh) {
+      const cached = this.getCachedQuery<{
+        youtubeVideos: Array<{
+          videoId: string;
+          title: string;
+          publishedAt: string;
+          thumbnailUrl: string;
+          videoUrl: string;
+        }>;
+        youtubeChannelId?: string;
+        tiktokVideos: Array<{
+          videoId: string;
+          title: string;
+          publishedAt?: string;
+          timestampMs?: number;
+          thumbnailUrl?: string;
+          videoUrl: string;
+        }>;
+        updatedAtMs?: number;
+      }>(cacheKey);
+      if (cached) return cached;
+    }
+
+    return this.dedupeGet(cacheKey, async () => {
+      try {
+        const { data, error } = await supabase
+          .from('notifications')
+          .select('id,message,created_at')
+          .eq('id', 'libfeed-live-channels')
+          .maybeSingle();
+
+        if (error || !data || !data.message) return null;
+        const parsed = JSON.parse(String(data.message));
+        const result = {
+          youtubeVideos: Array.isArray(parsed?.youtubeVideos) ? parsed.youtubeVideos : [],
+          youtubeChannelId:
+            typeof parsed?.youtubeChannelId === 'string' ? parsed.youtubeChannelId : undefined,
+          tiktokVideos: Array.isArray(parsed?.tiktokVideos) ? parsed.tiktokVideos : [],
+          updatedAtMs: typeof parsed?.updatedAtMs === 'number' ? parsed.updatedAtMs : undefined,
+        };
+        this.setCachedQuery(cacheKey, result, 10_000);
+        return result;
+      } catch {
+        return null;
+      }
+    });
+  }
+
+  /**
+   * Upsert discovered live YouTube & TikTok channel feeds to Supabase (`id = 'libfeed-live-channels'`)
+   * so all 2,000+ concurrent users across Cloud Run and static GitHub Pages immediately see newly synced videos.
+   */
+  static async upsertRemoteLiveChannelFeeds(payload: {
+    youtubeVideos?: Array<{
+      videoId: string;
+      title: string;
+      publishedAt: string;
+      thumbnailUrl: string;
+      videoUrl: string;
+    }>;
+    youtubeChannelId?: string;
+    tiktokVideos?: Array<{
+      videoId: string;
+      title: string;
+      publishedAt?: string;
+      timestampMs?: number;
+      thumbnailUrl?: string;
+      videoUrl: string;
+    }>;
+  }): Promise<boolean> {
+    if (this.notificationsTableStatus === 'missing') return false;
+    try {
+      this.invalidateClientCache('library_live_channel_feeds');
+      const existing = await this.getRemoteLiveChannelFeeds(true);
+
+      const ytMap = new Map<
+        string,
+        {
+          videoId: string;
+          title: string;
+          publishedAt: string;
+          thumbnailUrl: string;
+          videoUrl: string;
+        }
+      >();
+      [...(payload.youtubeVideos || []), ...(existing?.youtubeVideos || [])].forEach((v) => {
+        if (v && /^[a-zA-Z0-9_-]{11}$/.test(v.videoId) && !ytMap.has(v.videoId)) {
+          ytMap.set(v.videoId, v);
+        }
+      });
+
+      const ttMap = new Map<
+        string,
+        {
+          videoId: string;
+          title: string;
+          publishedAt?: string;
+          timestampMs?: number;
+          thumbnailUrl?: string;
+          videoUrl: string;
+        }
+      >();
+      [...(payload.tiktokVideos || []), ...(existing?.tiktokVideos || [])].forEach((v) => {
+        if (v && /^\d{15,22}$/.test(v.videoId)) {
+          const prev = ttMap.get(v.videoId);
+          if (!prev || (v.title && !v.title.endsWith('TikTok Video'))) {
+            ttMap.set(v.videoId, v);
+          }
+        }
+      });
+
+      const sortedTt = Array.from(ttMap.values()).sort((a, b) => {
+        try {
+          const idA = BigInt(String(a.videoId || '').replace(/\D/g, '') || '0');
+          const idB = BigInt(String(b.videoId || '').replace(/\D/g, '') || '0');
+          return idB > idA ? 1 : idB < idA ? -1 : 0;
+        } catch {
+          return 0;
+        }
+      });
+
+      const nowMs = Date.now();
+      const mergedPayload = {
+        courseId: 'GLOBAL_LIBRARY',
+        youtubeChannelId:
+          payload.youtubeChannelId || existing?.youtubeChannelId || 'UCk0VikA7fYKBuoJkI_cOxRg',
+        youtubeVideos: Array.from(ytMap.values()).slice(0, 65),
+        tiktokVideos: sortedTt.slice(0, 65),
+        updatedAtMs: nowMs,
+      };
+
+      const row = {
+        id: 'libfeed-live-channels',
+        user_id: LIBRARY_CONFIG_SYSTEM_USER_ID,
+        course_id: 'GLOBAL_LIBRARY',
+        course_code: 'LIBRARY',
+        course_title: 'Live YouTube & TikTok Channel Feeds',
+        post_id: 'LIVE_FEEDS',
+        author_name: 'System Sync',
+        author_role: 'admin',
+        title: 'Live YouTube & TikTok Feeds',
+        message: JSON.stringify(mergedPayload),
+        type: 'post',
+        is_read: true,
+        created_at: new Date(nowMs).toISOString(),
+        expires_at: new Date(nowMs + LIBRARY_ITEM_TTL_MS).toISOString(),
+      };
+
       const { error } = await supabase.from('notifications').upsert([row], { onConflict: 'id' });
       if (!error) {
         this.notifyRealtimePeers('library');
@@ -5958,7 +6367,7 @@ export class SupabaseService {
               (uId === BOOK_DELIVERY_SYSTEM_USER_ID ||
                 uId === LIBRARY_ITEM_SYSTEM_USER_ID ||
                 uId === LIBRARY_CONFIG_SYSTEM_USER_ID) &&
-              (deletedSet.has(id) || (cId && !courseIdSet.has(cId)))
+              (deletedSet.has(id) || (cId && cId !== 'GLOBAL_LIBRARY' && !courseIdSet.has(cId)))
             ) {
               orphanNotifIds.push(id);
             }

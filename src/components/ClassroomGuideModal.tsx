@@ -250,6 +250,21 @@ export const ClassroomGuideModal: React.FC<ClassroomGuideModalProps> = ({
           '🔊 မှတ်စုကို အသံထွက်ပြန်ဖတ်ပြခြင်း နှင့် .txt ထုတ်ယူခြင်း — မိမိရေးထားသော မှတ်စုကို Smart Audio Reader ဖြင့် အသံထွက်ပြန်နားထောင်နိုင်သလို၊ "Copy ကူးရန်" သို့မဟုတ် ".txt ထုတ်ယူရန်" နှိပ်၍ ဖုန်း/ကွန်ပျူတာထဲသို့ စာသားဖိုင်အဖြစ် သိမ်းဆည်းနိုင်ပါသည်။',
         ],
       },
+      {
+        id: 'stu-11',
+        stepNumber: '၁၁',
+        category: 'classroom',
+        badge: '🟢 Live Online Radar',
+        title: 'လက်ရှိ Online ရောက်နေသော ဆရာ နှင့် အတန်းဖော်များ တိုက်ရိုက်ကြည့်စနစ် (Live Online Presence Radar)',
+        accentColor: 'from-emerald-600 to-teal-600',
+        icon: <Sparkles className="w-4 h-4 text-emerald-500 shrink-0" />,
+        summary:
+          'Classroom အတွင်း လက်ရှိ Online ရောက်ရှိနေသော ဆရာများနှင့် အတန်းဖော် ကျောင်းသားများကို အချိန်နှင့်တစ်ပြေးညီ တိုက်ရိုက်ကြည့်ရှုနိုင်သော စနစ် ဖြစ်ပါသည်။',
+        bullets: [
+          '🟢 Live Online Radar ဖွင့်ရန် — ပင်မစာမျက်နှာ (Dashboard) သို့မဟုတ် အပေါ်ဆုံး Navbar / Menu ရှိ အစိမ်းရောင် "🟢 Online (X ဦး)" ခလုတ်ကို နှိပ်ပါ။',
+          '👥 အတန်းဖော်များ၏ Online Status — အတန်းထဲရှိ "People" Tab တွင်လည်း လက်ရှိ Online ဝင်နေသော ဆရာများနှင့် အတန်းဖော်များ၏ ဘေး၌ အစိမ်းရောင် "🟢 Online Now" အမှတ်အသား တိုက်ရိုက်ပေါ်နေပြီး "🟢 Online (X ဦး)" ခလုတ်ကိုနှိပ်၍ Online ရောက်နေသူများကိုသာ သီးသန့် စစ်ထုတ်ကြည့်ရှုနိုင်ပါသည်။',
+        ],
+      },
     ],
     []
   );
@@ -438,6 +453,22 @@ export const ClassroomGuideModal: React.FC<ClassroomGuideModalProps> = ({
           '🪪 3D Digital Academic ID Card — ပင်မစာမျက်နှာ သို့မဟုတ် Navbar ရှိ "🪪 Digital ID ကတ်" ကိုနှိပ်၍ ရှေ့/နောက် 3D လှန်ကြည့်နိုင်သော သက်သေခံကတ်ပြားကို ကြည့်ရှုနိုင်ပါသည်။ ကတ်အရောင် (၃) မျိုး ပြောင်းလဲနိုင်ပြီး QR Verification Code နှင့်တကွ "📥 ID ကတ် ပုံထုတ်ယူမည် (Download PNG)" ဖြင့် High-Resolution PNG ပုံ ထုတ်ယူနိုင်ပါသည်။',
           '📓 ကိုယ်ပိုင် မှတ်စုစာအုပ်ငယ် (Personal Study Notebook) — "📓 မှတ်စုစာအုပ်" ကိုနှိပ်၍ သင်ကြားရေးအစီအစဉ်များ၊ အတန်းလိုက် မှတ်သားစရာများ၊ Checklist (To-Do) များကို ကတ်အရောင် (၅) မျိုးဖြင့် စနစ်တကျ မှတ်သားထားနိုင်ပါသည်။',
           '🔊 အသံထွက်ဖတ်ပြခြင်း နှင့် .txt ထုတ်ယူခြင်း — မှတ်စုစာအုပ်ထဲရှိ စာသားများကို Smart Audio Reader ဖြင့် အသံထွက်နားထောင်နိုင်သလို Copy ကူးခြင်း သို့မဟုတ် `.txt` ဖိုင်အဖြစ် ဒေါင်းလုဒ်ဆွဲသိမ်းဆည်းခြင်းများ ပြုလုပ်နိုင်ပါသည်။',
+        ],
+      },
+      {
+        id: 'tch-12',
+        stepNumber: '၁၂',
+        category: 'classroom',
+        badge: '🟢 Live Online Radar',
+        title: 'လက်ရှိ Online ရောက်နေသော ကျောင်းသား/ဆရာ စာရင်း တိုက်ရိုက်ကြည့်စနစ် (Live Online Presence & Active Classroom Radar)',
+        accentColor: 'from-emerald-600 to-teal-600',
+        icon: <Sparkles className="w-4 h-4 text-emerald-500 shrink-0" />,
+        summary:
+          'Zoom စာသင်ချိန်အတွင်း Classroom ပေါ်သို့ အမှန်တကယ် Online ရောက်ရှိနေသော ကျောင်းသားများနှင့် Offline ဖြစ်နေသူများကို အချိန်နှင့်တစ်ပြေးညီ စစ်ဆေးနိုင်သော စနစ် ဖြစ်ပါသည်။',
+        bullets: [
+          '🟢 Live Online Radar ဖွင့်ရန် — ပင်မစာမျက်နှာ သို့မဟုတ် Navbar ထိပ်ရှိ အစိမ်းရောင် "🟢 Online (X ဦး)" ခလုတ်ကိုနှိပ်၍ လက်ရှိ Online ဝင်နေသူ စုစုပေါင်း၊ အတန်းအလိုက် Online ဝင်နေသူများ၊ အသုံးပြုနေသည့် စက် (Mobile / Tablet / Computer) နှင့် လက်ရှိကြည့်ရှုနေသော အတန်း/စာမျက်နှာကို တိုက်ရိုက် စစ်ဆေးနိုင်ပါသည်။',
+          '⚪ Offline ဖြစ်နေသူများ စစ်ဆေးခြင်း — Live Online Radar ထဲရှိ "⚪ Offline ဖြစ်နေသူ" Tab ကိုနှိပ်၍ အတန်းအလိုက် လက်ရှိ Classroom ပေါ်သို့ မရောက်သေးသော ကျောင်းသားစာရင်းကို ချက်ချင်း ခွဲထုတ်ကြည့်ရှုနိုင်ပါသည်။',
+          '📋 Attendance & People Tab တွင် တိုက်ရိုက်မြင်ရခြင်း — အတန်းထဲရှိ "Attendance" (Roll Call စာရင်း) နှင့် "People" Tab တို့တွင်လည်း လက်ရှိ Online ဝင်နေသော ကျောင်းသားတိုင်း၏ အမည်ဘေး၌ အစိမ်းရောင် "🟢 Online" အမှတ်အသား အလိုအလျောက် ပေါ်နေပါသည်။',
         ],
       },
     ],

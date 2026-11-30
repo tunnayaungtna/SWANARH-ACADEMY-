@@ -158,6 +158,71 @@ async function startServer() {
     }
   >();
   const ytVideoTitleCache = new Map<string, string>();
+  let latestSyncedYtVideos: Array<{
+    videoId: string;
+    title: string;
+    publishedAt: string;
+    thumbnailUrl: string;
+    videoUrl: string;
+  }> = [];
+  let latestSyncedTtVideos: Array<{
+    videoId: string;
+    title: string;
+    publishedAt?: string;
+    timestampMs?: number;
+    thumbnailUrl?: string;
+    videoUrl: string;
+  }> = [];
+  let latestSyncedYtChannelId = 'UCk0VikA7fYKBuoJkI_cOxRg';
+  let lastSupabaseFeedPushAt = 0;
+
+  async function pushLiveFeedsToSupabase(forcePush: boolean = false): Promise<void> {
+    if (latestSyncedYtVideos.length === 0 && latestSyncedTtVideos.length === 0) return;
+    const now = Date.now();
+    if (!forcePush && now - lastSupabaseFeedPushAt < 30_000) return;
+    lastSupabaseFeedPushAt = now;
+    try {
+      const expiresMs = now + 365 * 24 * 60 * 60 * 1000;
+      const row = {
+        id: 'libfeed-live-channels',
+        user_id: 'SYSTEM_LIBRARY_CONFIG',
+        course_id: 'GLOBAL_LIBRARY',
+        course_code: 'LIBRARY_FEED',
+        course_title: 'Live Channel Video Feeds',
+        post_id: 'LIVE_FEEDS',
+        author_name: 'System Sync',
+        author_role: 'admin',
+        title: 'Live YouTube & TikTok Channel Feeds',
+        message: JSON.stringify({
+          id: 'libfeed-live-channels',
+          youtubeChannelId: latestSyncedYtChannelId,
+          youtubeVideos: latestSyncedYtVideos.slice(0, 45),
+          tiktokVideos: latestSyncedTtVideos.slice(0, 45),
+          updatedAtMs: now,
+        }),
+        type: 'post',
+        is_read: true,
+        created_at: new Date(now).toISOString(),
+        expires_at: new Date(expiresMs).toISOString(),
+      };
+      await fetchWithTimeout(
+        `${parsedTargetOrigin}/rest/v1/notifications?on_conflict=id`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: SUPABASE_DEFAULT_KEY,
+            Authorization: `Bearer ${SUPABASE_DEFAULT_KEY}`,
+            Prefer: 'resolution=merge-duplicates',
+          },
+          body: JSON.stringify([row]),
+        },
+        8_000
+      );
+    } catch {
+      // ignore background cloud push failure
+    }
+  }
 
   app.get('/api/youtube-feed', async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -359,6 +424,11 @@ async function startServer() {
       };
       if (videos.length > 0) {
         ytFeedCache.set(cacheKey, payload);
+        if (isSwanarhDefault) {
+          latestSyncedYtVideos = videos;
+          latestSyncedYtChannelId = payload.channelId || latestSyncedYtChannelId;
+          pushLiveFeedsToSupabase(force).catch(() => {});
+        }
       }
       res.status(200).json({ ok: videos.length > 0, ...payload });
     } catch (err: unknown) {
@@ -592,11 +662,167 @@ async function startServer() {
       };
       if (videos.length > 0) {
         ttFeedCache.set(cleanHandle, payload);
+        if (cleanHandle.toLowerCase() === 'dr..si.thu.aung.s') {
+          latestSyncedTtVideos = videos;
+          pushLiveFeedsToSupabase(force).catch(() => {});
+        }
       }
       res.status(200).json({ ok: videos.length > 0, ...payload });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(200).json({ ok: false, videos: [], message: msg });
+    }
+  });
+
+  // Resolve any YouTube or TikTok Video Link (including mobile vt.tiktok.com / vm.tiktok.com short links)
+  app.get('/api/resolve-video-link', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const rawUrl = String(req.query.url || '').trim();
+      if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+        res.status(400).json({ ok: false, message: 'Invalid video URL.' });
+        return;
+      }
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase();
+      const isTikTokHost =
+        host === 'tiktok.com' ||
+        host.endsWith('.tiktok.com');
+      const isYouTubeHost =
+        host === 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host === 'youtu.be';
+
+      if (!isTikTokHost && !isYouTubeHost) {
+        res.status(400).json({ ok: false, message: 'Only YouTube and TikTok URLs are supported.' });
+        return;
+      }
+
+      let finalUrl = rawUrl;
+      if (isTikTokHost && !/\/video\/\d{15,22}/.test(finalUrl)) {
+        try {
+          const redirRes = await fetchWithTimeout(finalUrl, {
+            method: 'GET',
+            redirect: 'follow',
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            },
+          });
+          if (redirRes.url) {
+            finalUrl = redirRes.url;
+          }
+        } catch {
+          // ignore redirect error
+        }
+      }
+
+      if (isTikTokHost) {
+        const m = finalUrl.match(/\/video\/(\d{15,22})/) || finalUrl.match(/\/v\/(\d{15,22})/);
+        let videoId = m && m[1] ? m[1] : '';
+        let title = '';
+        let thumbnailUrl = '';
+        let authorName = 'Dr. Si Thu Aung';
+        try {
+          const oeRes = await fetchWithTimeout(
+            `https://www.tiktok.com/oembed?url=${encodeURIComponent(finalUrl)}`
+          );
+          if (oeRes.ok) {
+            const oe = (await oeRes.json()) as {
+              title?: string;
+              thumbnail_url?: string;
+              author_name?: string;
+              embed_product_id?: string;
+            };
+            if (oe.title) title = String(oe.title).trim();
+            if (oe.thumbnail_url) thumbnailUrl = String(oe.thumbnail_url).trim();
+            if (oe.author_name) authorName = String(oe.author_name).trim();
+            if (!videoId && oe.embed_product_id && /^\d{15,22}$/.test(oe.embed_product_id)) {
+              videoId = oe.embed_product_id;
+            }
+          }
+        } catch {
+          // ignore
+        }
+        if (!videoId) {
+          res.status(200).json({ ok: false, message: 'Could not extract TikTok video ID.' });
+          return;
+        }
+        const tsMs = getTikTokVideoTimestampMs(videoId);
+        const publishedAt = tsMs
+          ? new Date(tsMs).toLocaleDateString('en-US', {
+              month: 'short',
+              day: 'numeric',
+              year: 'numeric',
+            })
+          : undefined;
+        res.status(200).json({
+          ok: true,
+          platform: 'tiktok',
+          videoId,
+          title: title || 'Dr. Si Thu Aung (@dr..si.thu.aung.s) TikTok သင်ခန်းစာ',
+          authorName,
+          thumbnailUrl: thumbnailUrl || undefined,
+          timestampMs: tsMs || undefined,
+          publishedAt,
+          videoUrl: `https://www.tiktok.com/@dr..si.thu.aung.s/video/${videoId}`,
+        });
+        return;
+      }
+
+      // YouTube resolution
+      const ytPatterns = [
+        /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/|youtube\.com\/live\/)([a-zA-Z0-9_-]{11})/i,
+        /[?&]v=([a-zA-Z0-9_-]{11})/i,
+      ];
+      let ytId = '';
+      for (const p of ytPatterns) {
+        const m = finalUrl.match(p);
+        if (m && m[1]) {
+          ytId = m[1];
+          break;
+        }
+      }
+      if (!ytId) {
+        res.status(200).json({ ok: false, message: 'Could not extract YouTube video ID.' });
+        return;
+      }
+      let ytTitle = ytVideoTitleCache.get(ytId) || '';
+      let authorName = 'SwanArh Academy';
+      try {
+        const oeRes = await fetchWithTimeout(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(
+            `https://www.youtube.com/watch?v=${ytId}`
+          )}&format=json`
+        );
+        if (oeRes.ok) {
+          const oe = (await oeRes.json()) as { title?: string; author_name?: string };
+          if (oe.title) {
+            ytTitle = String(oe.title).trim();
+            ytVideoTitleCache.set(ytId, ytTitle);
+          }
+          if (oe.author_name) authorName = String(oe.author_name).trim();
+        }
+      } catch {
+        // ignore
+      }
+      res.status(200).json({
+        ok: true,
+        platform: 'youtube',
+        videoId: ytId,
+        title: ytTitle || 'SwanArh Academy YouTube သင်ခန်းစာ',
+        authorName,
+        publishedAt: new Date().toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        }),
+        thumbnailUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+        videoUrl: `https://www.youtube.com/watch?v=${ytId}`,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(200).json({ ok: false, message: msg });
     }
   });
 
