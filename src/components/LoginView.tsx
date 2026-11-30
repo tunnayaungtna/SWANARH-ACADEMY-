@@ -20,17 +20,20 @@ import {
   Award,
   BookOpen,
   RefreshCw,
+  Send,
 } from 'lucide-react';
 
 interface LoginViewProps {
   onLoginSuccess: (user: User) => void;
   onOpenArchitecture?: () => void;
+  onOpenTelegramHotline?: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
   onLoginSuccess,
+  onOpenTelegramHotline,
   theme,
   onToggleTheme,
 }) => {
@@ -192,6 +195,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenTelegramHotline && (
+              <button
+                type="button"
+                onClick={onOpenTelegramHotline}
+                className="neu-btn flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl text-xs font-extrabold text-sky-700 dark:text-sky-400 cursor-pointer whitespace-nowrap"
+                title="✈️ Telegram Hotline Channel (Classroom Error သို့မဟုတ် အကောင့်အခက်အခဲရှိပါက ဆက်သွယ်ရန်)"
+              >
+                <Send className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                <span>Telegram Hotline</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleUpdateLoginApp}
@@ -496,13 +510,30 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </button>
               </form>
 
-              {/* Recessed Neumorphic Notice about Account Creation */}
-              <div className="neu-inset p-4 rounded-2xl text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                <span className="font-bold text-slate-900 dark:text-white">
-                  အကောင့်သစ်ဖွင့်ခြင်း သတ်မှတ်ချက်:{' '}
-                </span>
-                ကျောင်းသားကိုယ်တိုင် အကောင့်သစ် ဖွင့်ခွင့်မရှိပါ။ <strong>Admin</strong> နှင့်{' '}
-                <strong>Co-Admin</strong> ဆရာများကသာ ကျောင်းသားအသစ် စာရင်းသွင်းပေးရင်း တစ်ခါတည်း အကောင့်နှင့် သင်တန်းများ သတ်မှတ်ပေးပါသည်။
+              {/* Recessed Neumorphic Notice about Account Creation & Telegram Hotline Support */}
+              <div className="neu-inset p-4 rounded-2xl text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed space-y-2.5">
+                <div>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    အကောင့်သစ်ဖွင့်ခြင်း သတ်မှတ်ချက်:{' '}
+                  </span>
+                  ကျောင်းသားကိုယ်တိုင် အကောင့်သစ် ဖွင့်ခွင့်မရှိပါ။ <strong>Admin</strong> နှင့်{' '}
+                  <strong>Co-Admin</strong> ဆရာများကသာ ကျောင်းသားအသစ် စာရင်းသွင်းပေးရင်း တစ်ခါတည်း အကောင့်နှင့် သင်တန်းများ သတ်မှတ်ပေးပါသည်။
+                </div>
+                {onOpenTelegramHotline && (
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      ⚠️ Login ဝင်မရခြင်း သို့မဟုတ် Classroom Error ကြုံတွေ့ပါက -
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenTelegramHotline}
+                      className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold transition-colors flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-2xs"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>✈️ Telegram Hotline သို့ ဆက်သွယ်ရန်</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Clean Unboxed Security Footer */}

@@ -357,6 +357,30 @@ export interface RealtimeBookDeliveryPatch {
   record?: BookDeliveryRecord;
 }
 
+export interface RealtimeQuizPatch {
+  type: 'quiz_upsert' | 'quiz_delete' | 'quiz_submission_upsert' | 'quiz_submission_delete';
+  quizId?: string;
+  courseId?: string;
+  studentId?: string;
+  submissionId?: string;
+  quiz?: Quiz;
+  submission?: QuizSubmission;
+  statusUpdatedAtMs?: number;
+}
+
+export interface RealtimeCoursePatch {
+  type: 'course_upsert' | 'course_delete';
+  courseId?: string;
+  course?: Course;
+}
+
+export interface RealtimePostPatch {
+  type: 'post_upsert' | 'post_delete';
+  postId?: string;
+  courseId?: string;
+  post?: CoursePost;
+}
+
 export interface NotificationItem {
   id: string;
   userId: string;
@@ -475,3 +499,18 @@ export interface OnlinePresenceUser {
   onlineAtMs: number;
   lastActiveAtMs: number;
 }
+
+export interface TelegramHotlineConfig {
+  enabled: boolean;
+  channelTitle: string;
+  telegramUrl: string; // e.g. https://t.me/swanarhacademy or @username
+  telegramHandle?: string; // e.g. @swanarhacademy
+  backupTelegramUrl?: string; // Optional secondary admin/support Telegram link
+  viberOrPhone?: string; // Optional backup phone / Viber number
+  operatingHours?: string;
+  welcomeMessage: string;
+  updatedAt?: string;
+  updatedAtMs?: number;
+  updatedBy?: string;
+}
+

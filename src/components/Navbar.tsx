@@ -32,6 +32,7 @@ import {
   Award,
   NotebookPen,
   Radio,
+  Send,
 } from 'lucide-react';
 import { OFFICIAL_ACADEMY_WEBSITE_URL } from './OfficialWebsiteModal';
 
@@ -50,6 +51,7 @@ interface NavbarProps {
   onOpenDigitalIdCard?: () => void;
   onOpenStudyNotebook?: () => void;
   onOpenOnlineRadar?: () => void;
+  onOpenTelegramHotline?: () => void;
   onlineCount?: number;
   onResetData: () => void;
   onNavigateHome: () => void;
@@ -79,6 +81,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenDigitalIdCard,
   onOpenStudyNotebook,
   onOpenOnlineRadar,
+  onOpenTelegramHotline,
   onlineCount = 1,
   onResetData: _onResetData,
   onNavigateHome,
@@ -402,6 +405,23 @@ export const Navbar: React.FC<NavbarProps> = ({
               </span>
               <span className="hidden md:inline">Online</span>
               <span className="font-mono">{Math.max(1, onlineCount)}</span>
+            </button>
+          )}
+
+          {/* Telegram Hotline Channel & Error Support Button */}
+          {onOpenTelegramHotline && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowUserDropdown(false);
+                setShowNotifications(false);
+                onOpenTelegramHotline();
+              }}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-50/95 dark:bg-sky-950/75 hover:bg-sky-100 dark:hover:bg-sky-900/80 border border-sky-300/80 dark:border-sky-700/80 text-sky-800 dark:text-sky-300 text-[11px] font-extrabold shadow-2xs transition-all cursor-pointer shrink-0"
+              title="✈️ Telegram Hotline Channel (Classroom Error သို့မဟုတ် အကောင့်အခက်အခဲရှိပါက ဆက်သွယ်ရန်)"
+            >
+              <Send className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+              <span className="hidden sm:inline">Hotline</span>
             </button>
           )}
 
@@ -780,6 +800,26 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </div>
                       <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-mono font-extrabold shrink-0">
                         {Math.max(1, onlineCount)} ဦး
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Telegram Hotline Channel (Error & Support) */}
+                  {onOpenTelegramHotline && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowUserDropdown(false);
+                        onOpenTelegramHotline();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 p-2.5 rounded-xl text-xs text-sky-900 dark:text-sky-200 bg-sky-50/90 dark:bg-sky-950/55 hover:bg-sky-100 dark:hover:bg-sky-900/65 border border-sky-300/70 dark:border-sky-700/70 transition-colors cursor-pointer font-extrabold min-w-0"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Send className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                        <span className="truncate">✈️ Telegram Hotline (Error ဆက်သွယ်ရန်)</span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-extrabold shrink-0">
+                        Support
                       </span>
                     </button>
                   )}

@@ -125,6 +125,12 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
     };
 
     syncCourseLiveState(true);
+    ClassroomDB.syncQuizzesFromCloud(true).then((changed) => {
+      if (mounted && changed) {
+        setLiveTick((t) => t + 1);
+        onRefresh();
+      }
+    });
     ClassroomDB.syncPrivateNotesFromCloud(false).then((changed) => {
       if (mounted && changed) {
         setLiveTick((t) => t + 1);
@@ -132,7 +138,17 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
       }
     });
 
-    const attTimer = setInterval(() => syncCourseLiveState(false), 5_000);
+    const attTimer = setInterval(() => syncCourseLiveState(false), 15_000);
+    const quizTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        ClassroomDB.syncQuizzesFromCloud(false).then((changed) => {
+          if (mounted && changed) {
+            setLiveTick((t) => t + 1);
+            onRefresh();
+          }
+        });
+      }
+    }, 25_000);
     const notesTimer = setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine !== false) {
         ClassroomDB.syncPrivateNotesFromCloud(false).then((changed) => {
@@ -145,6 +161,8 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
     }, 30_000);
 
     window.addEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
+    window.addEventListener('quiz-realtime-updated', handleRealtimeAttendanceUpdated);
+    window.addEventListener('classroom-realtime-sync', handleRealtimeAttendanceUpdated);
     window.addEventListener('attendance-opened-remotely', handleRemoteAttendanceOpened);
     window.addEventListener('attendance-closed-remotely', handleRemoteAttendanceClosed);
 
@@ -152,8 +170,11 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
       mounted = false;
       if (toastTimer) clearTimeout(toastTimer);
       clearInterval(attTimer);
+      clearInterval(quizTimer);
       clearInterval(notesTimer);
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
+      window.removeEventListener('quiz-realtime-updated', handleRealtimeAttendanceUpdated);
+      window.removeEventListener('classroom-realtime-sync', handleRealtimeAttendanceUpdated);
       window.removeEventListener('attendance-opened-remotely', handleRemoteAttendanceOpened);
       window.removeEventListener('attendance-closed-remotely', handleRemoteAttendanceClosed);
     };

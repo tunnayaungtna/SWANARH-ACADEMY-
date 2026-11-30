@@ -28,6 +28,7 @@ import {
   Download,
   Edit3,
   RotateCcw,
+  RefreshCw,
   Search,
   Copy,
   UserCheck,
@@ -87,16 +88,58 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
 
   const [, setAttendanceTick] = useState(0);
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [lastSyncedLabel, setLastSyncedLabel] = useState<string>(() =>
+    new Date().toLocaleTimeString('en-US', {
+      timeZone: 'Asia/Yangon',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    })
+  );
 
-  // Real-time multi-device Attendance & Leave Request synchronization (instant WebSocket patch + 5s delta verification)
+  const updateSyncedTimestamp = () => {
+    setLastSyncedLabel(
+      new Date().toLocaleTimeString('en-US', {
+        timeZone: 'Asia/Yangon',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true,
+      })
+    );
+  };
+
+  const handleManualAttendanceSync = async () => {
+    if (isSyncingCloud) return;
+    setIsSyncingCloud(true);
+    try {
+      await Promise.all([
+        ClassroomDB.syncAttendanceFromCloud(true),
+        ClassroomDB.syncPrivateNotesFromCloud(true),
+      ]);
+      updateSyncedTimestamp();
+      setAttendanceTick((t) => t + 1);
+      onRefresh();
+      showToast('✅ Attendance စာရင်းအားလုံး နောက်ဆုံးအခြေအနေ (Up to Date) Sync လုပ်ပြီးပါပြီ!');
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
+
+  // Real-time multi-device Attendance & Leave Request synchronization (instant WebSocket patch + 4s delta verification)
   useEffect(() => {
     let mounted = true;
     const syncNow = (forcePull: boolean = false) => {
       if (document.visibilityState === 'visible' && navigator.onLine !== false) {
         ClassroomDB.syncAttendanceFromCloud(forcePull).then((changed) => {
-          if (mounted && changed) {
-            setAttendanceTick((t) => t + 1);
-            onRefresh();
+          if (mounted) {
+            updateSyncedTimestamp();
+            if (changed) {
+              setAttendanceTick((t) => t + 1);
+              onRefresh();
+            }
           }
         });
         if (forcePull || isInstructor) {
@@ -114,6 +157,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       const detail = (ev as CustomEvent)?.detail as { courseId?: string } | undefined;
       if (detail?.courseId && detail.courseId !== course.id) return;
       setEditingStudentSessionIds({});
+      updateSyncedTimestamp();
       showToast(
         '🔒 ဆရာ (Admin / Co-Admin) မှ Attendance ပိတ်လိုက်ပြီဖြစ်သောကြောင့် နှိပ်၍ မရနိုင်တော့ပါ။'
       );
@@ -124,6 +168,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       if (!mounted) return;
       const detail = (ev as CustomEvent)?.detail as { courseId?: string } | undefined;
       if (detail?.courseId && detail.courseId !== course.id) return;
+      updateSyncedTimestamp();
       if (!isInstructor) {
         showToast('🟢 ဆရာ (Admin / Co-Admin) မှ Attendance ဖွင့်ပေးလိုက်ပါပြီ! ယခု Present နှိပ်နိုင်ပါပြီ။');
       }
@@ -132,22 +177,35 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     };
     const handleRealtimeAttendanceUpdate = () => {
       if (!mounted) return;
+      updateSyncedTimestamp();
       setAttendanceTick((t) => t + 1);
       onRefresh();
     };
     const handleRealtimePrivateNote = () => {
       if (!mounted) return;
+      updateSyncedTimestamp();
       setAttendanceTick((t) => t + 1);
       onRefresh();
     };
+    const handleGlobalRealtimeSync = () => {
+      if (!mounted) return;
+      syncNow(true);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncNow(true);
+      }
+    };
     syncNow(true);
-    const pollIntervalMs = 5_000;
+    const pollIntervalMs = 10_000;
     const timer = setInterval(() => syncNow(false), pollIntervalMs);
     window.addEventListener('attendance-closed-remotely', handleRemoteClosed);
     window.addEventListener('attendance-opened-remotely', handleRemoteOpened);
     window.addEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdate);
     window.addEventListener('private-note-realtime-update', handleRealtimePrivateNote);
     window.addEventListener('classroom-presence-updated', handleRealtimeAttendanceUpdate);
+    window.addEventListener('classroom-realtime-sync', handleGlobalRealtimeSync);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       mounted = false;
       clearInterval(timer);
@@ -156,6 +214,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdate);
       window.removeEventListener('private-note-realtime-update', handleRealtimePrivateNote);
       window.removeEventListener('classroom-presence-updated', handleRealtimeAttendanceUpdate);
+      window.removeEventListener('classroom-realtime-sync', handleGlobalRealtimeSync);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [course.id, isInstructor]);
 
@@ -572,6 +632,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       <span>သိရှိ လိုက်နာပါမည်</span>
                     </span>
                   )}
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-mono font-bold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>Up to Date · {lastSyncedLabel}</span>
+                  </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   သင်တန်းဆင်းလက်မှတ် (Official Certificate) ရရှိရန် အတန်းတက်ရောက်မှု အနည်းဆုံး{' '}
@@ -579,7 +643,17 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </p>
               </div>
 
-              <div className="flex items-center gap-3 self-start md:self-auto">
+              <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto">
+                <button
+                  type="button"
+                  onClick={handleManualAttendanceSync}
+                  disabled={isSyncingCloud}
+                  className="px-3 py-2 rounded-xl neu-btn text-xs font-extrabold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  title="Attendance စာရင်းအားလုံး နောက်ဆုံးအခြေအနေ (Up to Date) ရယူရန်"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingCloud ? 'Syncing...' : 'Sync Attendance'}</span>
+                </button>
                 <div className="text-right">
                   <div className="text-2xl font-extrabold font-mono text-indigo-600 dark:text-indigo-400">
                     {myStats.percentage}%
@@ -1117,8 +1191,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </button>
               </div>
 
-              {/* Right Quick Actions: Active Open Status + Toggle New Session Form */}
+              {/* Right Quick Actions: Live Up-to-Date Sync + Active Open Status + Toggle New Session Form */}
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleManualAttendanceSync}
+                  disabled={isSyncingCloud}
+                  className="px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/80 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border border-slate-200 dark:border-slate-700 text-indigo-700 dark:text-indigo-300 text-[11px] font-extrabold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  title="Attendance စာရင်းအားလုံး နောက်ဆုံးအခြေအနေ (Up to Date) ရယူရန်"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingCloud ? 'Syncing...' : 'Sync Up to Date'}</span>
+                  <span className="hidden sm:inline text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
+                    ({lastSyncedLabel})
+                  </span>
+                </button>
+
                 {openSessions.length > 0 && (
                   <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-300 dark:border-emerald-700">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />

@@ -493,30 +493,42 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
     return () => clearInterval(timer);
   }, []);
 
-  // Sync quizzes and submissions from cloud when opening tab
+  // Sync quizzes and submissions from cloud when opening tab + 0ms Realtime patch listener + 6s forced live sync
   useEffect(() => {
     let mounted = true;
-    ClassroomDB.syncQuizzesFromCloud(true).then((changed) => {
-      if (mounted && changed) {
-        setRefreshTick((t) => t + 1);
-        onRefresh();
-      }
-    });
+    const pullLatestQuizzes = (force: boolean = true) => {
+      if (navigator.onLine === false) return;
+      ClassroomDB.syncQuizzesFromCloud(force).then((changed) => {
+        if (mounted && changed) {
+          setRefreshTick((t) => t + 1);
+          onRefresh();
+        }
+      });
+    };
+
+    pullLatestQuizzes(true);
 
     const handleRealtimeSync = () => {
       if (mounted) {
         setRefreshTick((t) => t + 1);
+        onRefresh();
       }
     };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && mounted) {
+        setRefreshTick((t) => t + 1);
+        pullLatestQuizzes(true);
+      }
+    };
+
     window.addEventListener('classroom-realtime-sync', handleRealtimeSync);
+    window.addEventListener('quiz-realtime-updated', handleRealtimeSync);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        ClassroomDB.syncQuizzesFromCloud(false).then((changed) => {
-          if (mounted && changed) {
-            setRefreshTick((t) => t + 1);
-          }
-        });
+        pullLatestQuizzes(false);
       }
     }, 15_000);
 
@@ -524,6 +536,8 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
       mounted = false;
       clearInterval(interval);
       window.removeEventListener('classroom-realtime-sync', handleRealtimeSync);
+      window.removeEventListener('quiz-realtime-updated', handleRealtimeSync);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [course.id]);
 

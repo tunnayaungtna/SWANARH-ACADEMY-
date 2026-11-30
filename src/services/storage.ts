@@ -18,6 +18,9 @@ import {
   AttendanceRecord,
   RealtimeAttendancePatch,
   RealtimePrivateNotePatch,
+  RealtimeQuizPatch,
+  RealtimeCoursePatch,
+  RealtimePostPatch,
   AuditLogEntry,
   AuditLogCategory,
   AuditLogSeverity,
@@ -31,6 +34,7 @@ import {
   LibraryItemType,
   LibraryAccessRules,
   LibraryChannelConfig,
+  TelegramHotlineConfig,
 } from '../types/classroom';
 import {
   SupabaseService,
@@ -107,6 +111,19 @@ const STORAGE_KEYS = {
   BOOK_DELIVERY_SENDER: 'classroom_book_delivery_sender_v1',
   LIBRARY_ITEMS: 'classroom_library_items_v1',
   LIBRARY_CHANNEL_CONFIGS: 'classroom_library_channel_configs_v1',
+  TELEGRAM_HOTLINE_CONFIG: 'classroom_telegram_hotline_config_v1',
+};
+
+const DEFAULT_TELEGRAM_HOTLINE_CONFIG: TelegramHotlineConfig = {
+  enabled: true,
+  channelTitle: 'SwanArh Classroom Telegram Hotline Channel',
+  telegramUrl: 'https://t.me/swanarhhotline',
+  telegramHandle: '@swanarhhotline',
+  backupTelegramUrl: '',
+  viberOrPhone: '+95 9 758 143 998',
+  operatingHours: 'နေ့စဉ် နံနက် ၉:၀၀ နာရီ မှ ည ၁၀:၀၀ နာရီ အထိ (Daily 9:00 AM – 10:00 PM)',
+  welcomeMessage:
+    'Classroom အသုံးပြုရာတွင် Login ဝင်မရခြင်း၊ Attendance နှိပ်မရခြင်း၊ Exam ဖြေဆိုရာတွင် Error တစ်စုံတစ်ရာ ကြုံတွေ့ရပါက အောက်ပါ Telegram Hotline Channel (t.me/swanarhhotline) သို့ တိုက်ရိုက် ဆက်သွယ်ပြောကြားနိုင်ပါသည်။',
 };
 
 // Rate limiting in-memory / storage tracker
@@ -4744,7 +4761,7 @@ export class ClassroomDB {
         const wantCourses = targetTables ? targetTables.has('courses') : true;
         const wantPosts = targetTables ? targetTables.has('posts') : true;
         const wantAssignments = targetTables ? targetTables.has('assignments') : shouldFetchCatalog;
-        const wantQuizzes = targetTables ? targetTables.has('quizzes') : shouldFetchCatalog;
+        const wantQuizzes = targetTables ? targetTables.has('quizzes') : true;
         const wantAttendance = targetTables ? targetTables.has('attendance') : true;
         // On background polls for students, skip querying notifications table every time since 30-min post notifications are synthesized locally from posts
         const wantNotifications = targetTables
@@ -5166,7 +5183,7 @@ export class ClassroomDB {
           localCourses.forEach((c) => {
             if (!cloudActive || remoteCourseIds.has(c.id) || this.isRecentLocalWrite(c.id)) {
               courseMap.set(c.id, c);
-            } else {
+            } else if (!isStudentLightweight) {
               // Course was deleted on another device!
               newlyDiscoveredRemoteDeletions.push(c.id);
               deletedSet.add(c.id);
@@ -5174,8 +5191,14 @@ export class ClassroomDB {
           });
 
           remoteCourses.forEach((rc) => {
-            if (deletedSet.has(rc.id)) {
-              if (!isStudentLightweight && !this.purgedRemoteIds.has(rc.id)) {
+            if (isStudentLightweight) {
+              // Students never delete courses; ensure active remote courses are never hidden by stale deleted_ids
+              if (deletedSet.has(rc.id)) {
+                deletedSet.delete(rc.id);
+                this.unmarkDeletedId(rc.id);
+              }
+            } else if (deletedSet.has(rc.id)) {
+              if (!this.purgedRemoteIds.has(rc.id)) {
                 this.purgedRemoteIds.add(rc.id);
                 SupabaseService.deleteCourse(rc.id).catch(() => {});
               }
@@ -5240,7 +5263,7 @@ export class ClassroomDB {
               if (isRecentWrite && !isInitialDemo) {
                 postsToPushToCloud.push(p);
               }
-            } else {
+            } else if (!isStudentLightweight) {
               // Post was previously confirmed in Supabase and deleted on another device
               newlyDiscoveredRemoteDeletions.push(p.id);
               deletedSet.add(p.id);
@@ -5248,8 +5271,16 @@ export class ClassroomDB {
           });
 
           remotePosts.forEach((rp) => {
-            if (rp.id === 'post-103' || deletedSet.has(rp.id) || deletedSet.has(rp.courseId)) {
-              if (!isStudentLightweight && !this.purgedRemoteIds.has(rp.id)) {
+            if (rp.id === 'post-103') return;
+            if (isStudentLightweight) {
+              if (deletedSet.has(rp.id) || deletedSet.has(rp.courseId)) {
+                deletedSet.delete(rp.id);
+                deletedSet.delete(rp.courseId);
+                this.unmarkDeletedId(rp.id);
+                this.unmarkDeletedId(rp.courseId);
+              }
+            } else if (deletedSet.has(rp.id) || deletedSet.has(rp.courseId)) {
+              if (!this.purgedRemoteIds.has(rp.id)) {
                 this.purgedRemoteIds.add(rp.id);
                 SupabaseService.deletePost(rp.id).catch(() => {});
               }
@@ -5401,13 +5432,22 @@ export class ClassroomDB {
           localAssignments.forEach((a) => {
             if (remoteAssIds.has(a.id) || this.isRecentLocalWrite(a.id)) {
               assMap.set(a.id, a);
-            } else {
+            } else if (!isStudentLightweight) {
               newlyDiscoveredRemoteDeletions.push(a.id);
               deletedSet.add(a.id);
             }
           });
           remoteAssignments.forEach((ra) => {
-            if (deletedSet.has(ra.id) || deletedSet.has(ra.courseId)) return;
+            if (isStudentLightweight) {
+              if (deletedSet.has(ra.id) || deletedSet.has(ra.courseId)) {
+                deletedSet.delete(ra.id);
+                deletedSet.delete(ra.courseId);
+                this.unmarkDeletedId(ra.id);
+                this.unmarkDeletedId(ra.courseId);
+              }
+            } else if (deletedSet.has(ra.id) || deletedSet.has(ra.courseId)) {
+              return;
+            }
             const existing = assMap.get(ra.id);
             assMap.set(ra.id, { ...existing, ...ra });
           });
@@ -5427,22 +5467,70 @@ export class ClassroomDB {
           const prevJson = JSON.stringify(localQuizzes);
           const quizMap = new Map<string, Quiz>();
           localQuizzes.forEach((q) => {
-            if (remoteQuizIds.has(q.id) || this.isRecentLocalWrite(q.id)) {
+            if (
+              remoteQuizIds.has(q.id) ||
+              this.isRecentLocalWrite(q.id, 20_000) ||
+              this.isRecentLocalWrite(`quiz-open:${q.id}`, 20_000)
+            ) {
               quizMap.set(q.id, q);
-            } else {
+            } else if (!isStudentLightweight) {
               newlyDiscoveredRemoteDeletions.push(q.id);
               deletedSet.add(q.id);
             }
           });
           remoteQuizzes.forEach((rq) => {
-            if (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) return;
+            if (isStudentLightweight) {
+              // Students can NEVER delete quizzes or courses; ensure any quiz in Supabase is NEVER hidden by stale deleted_ids!
+              if (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) {
+                deletedSet.delete(rq.id);
+                deletedSet.delete(rq.courseId);
+                this.unmarkDeletedId(rq.id);
+                this.unmarkDeletedId(rq.courseId);
+              }
+            } else if (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) {
+              if (rq.isOpen !== false && !this.isRecentLocalWrite(rq.id, 15_000)) {
+                deletedSet.delete(rq.id);
+                deletedSet.delete(rq.courseId);
+                this.unmarkDeletedId(rq.id);
+                this.unmarkDeletedId(rq.courseId);
+              } else {
+                return;
+              }
+            }
             const existing = quizMap.get(rq.id);
-            quizMap.set(rq.id, { ...existing, ...rq });
+            const isRecentQuizToggle =
+              this.isRecentLocalWrite(rq.id, 15_000) ||
+              this.isRecentLocalWrite(`quiz-open:${rq.id}`, 15_000);
+            const localStatusMs = existing?.statusUpdatedAtMs || 0;
+            const remoteStatusMs = rq.statusUpdatedAtMs || 0;
+            const useLocalRecent = Boolean(
+              existing && isRecentQuizToggle && localStatusMs >= remoteStatusMs
+            );
+            quizMap.set(rq.id, {
+              ...existing,
+              ...rq,
+              ...(useLocalRecent
+                ? {
+                    isOpen: existing!.isOpen,
+                    scheduledOpenAt: existing!.scheduledOpenAt,
+                    scheduledCloseAt: existing!.scheduledCloseAt,
+                    statusUpdatedAtMs: Math.max(localStatusMs, remoteStatusMs),
+                  }
+                : {
+                    isOpen: rq.isOpen !== false,
+                    scheduledOpenAt: rq.scheduledOpenAt,
+                    scheduledCloseAt: rq.scheduledCloseAt,
+                    statusUpdatedAtMs: Math.max(remoteStatusMs, localStatusMs) || rq.createdAtMs,
+                  }),
+            });
           });
           const mergedQuizzes = Array.from(quizMap.values());
           if (JSON.stringify(mergedQuizzes) !== prevJson) {
             this.setItem(STORAGE_KEYS.QUIZZES, mergedQuizzes);
             updated = true;
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
+            }
           }
         }
 
@@ -5723,9 +5811,16 @@ export class ClassroomDB {
           }
         }
       } else {
-        // Session is OPEN: preserve all existing check-in records and heal any concurrent cloud overwrite
+        // Session is OPEN: preserve all existing check-in records and heal any concurrent cloud overwrite,
+        // while always allowing an instructor's authoritative override (`checkedInBy === 'instructor'`) to win on student devices!
         if (existing?.records) {
           for (const [stuId, localRec] of Object.entries(existing.records)) {
+            const remoteRec = ratt.records?.[stuId];
+            const instructorOverrodeOnCloud =
+              !isInstructorForAtt && remoteRec?.checkedInBy === 'instructor';
+            if (instructorOverrodeOnCloud) {
+              continue;
+            }
             if (
               this.isRecentLocalWrite(`att-rec:${ratt.id}:${stuId}`, 120_000) ||
               (!mergedRecords[stuId] &&
@@ -6028,6 +6123,238 @@ export class ClassroomDB {
   }
 
   /**
+   * Applies incoming Realtime WebSocket quiz & exam submission patches directly into localStorage in 0ms
+   * so creating/editing an Exam, opening/closing an Exam (isOpen), or submitting/resetting an Exam
+   * updates simultaneously across 100% of Student, Co-Admin, and Admin devices without waiting for HTTP polling.
+   */
+  static applyRealtimeQuizPatches(patches?: RealtimeQuizPatch[]): boolean {
+    if (!Array.isArray(patches) || patches.length === 0) return false;
+    const currentActor = this.getCurrentUser();
+    const isInstructorActor = Boolean(
+      currentActor && (currentActor.role === 'admin' || currentActor.role === 'co_admin')
+    );
+    const deletedSet = new Set(this.getDeletedIds());
+    let deletedSetModified = false;
+    let changed = false;
+
+    const currentQuizzes = this.getItem<Quiz[]>(STORAGE_KEYS.QUIZZES, INITIAL_QUIZZES).filter(
+      (q) => !deletedSet.has(q.id)
+    );
+    const prevQuizzesJson = JSON.stringify(currentQuizzes);
+    const quizMap = new Map<string, Quiz>();
+    currentQuizzes.forEach((q) => quizMap.set(q.id, q));
+
+    const currentSubs = this.getItem<QuizSubmission[]>(
+      STORAGE_KEYS.QUIZ_SUBMISSIONS,
+      INITIAL_QUIZ_SUBMISSIONS
+    ).filter((s) => !deletedSet.has(s.id));
+    const prevSubsJson = JSON.stringify(currentSubs);
+    const subMap = new Map<string, QuizSubmission>();
+    currentSubs.forEach((s) => subMap.set(s.id, s));
+
+    for (const patch of patches) {
+      if (!patch) continue;
+      if (patch.type === 'quiz_upsert' && patch.quiz && patch.quiz.id) {
+        const incoming = patch.quiz;
+        if (deletedSet.has(incoming.id) || deletedSet.has(incoming.courseId)) {
+          deletedSet.delete(incoming.id);
+          deletedSet.delete(incoming.courseId);
+          deletedSetModified = true;
+        }
+        const prev = quizMap.get(incoming.id);
+        const incomingStatusMs = incoming.statusUpdatedAtMs || patch.statusUpdatedAtMs || Date.now();
+        const prevStatusMs = prev?.statusUpdatedAtMs || 0;
+        const resolvedStatusMs = Math.max(incomingStatusMs, prevStatusMs) || Date.now();
+        const useIncomingOpenState = incomingStatusMs >= prevStatusMs;
+
+        const mergedQuiz: Quiz = {
+          ...prev,
+          ...incoming,
+          isOpen: useIncomingOpenState ? incoming.isOpen !== false : prev!.isOpen !== false,
+          scheduledOpenAt: useIncomingOpenState ? incoming.scheduledOpenAt : prev?.scheduledOpenAt,
+          scheduledCloseAt: useIncomingOpenState ? incoming.scheduledCloseAt : prev?.scheduledCloseAt,
+          statusUpdatedAtMs: resolvedStatusMs,
+        };
+        this.markLocalWrite(incoming.id);
+        this.markLocalWrite(`quiz-open:${incoming.id}`);
+        quizMap.set(incoming.id, mergedQuiz);
+      } else if (patch.type === 'quiz_delete' && patch.quizId) {
+        quizMap.delete(patch.quizId);
+        deletedSet.add(patch.quizId);
+        deletedSetModified = true;
+      } else if (patch.type === 'quiz_submission_upsert' && patch.submission && patch.submission.id) {
+        const incomingSub = patch.submission;
+        if (
+          !isInstructorActor &&
+          currentActor &&
+          incomingSub.studentId !== currentActor.id
+        ) {
+          continue;
+        }
+        if (deletedSet.has(incomingSub.id)) {
+          deletedSet.delete(incomingSub.id);
+          deletedSetModified = true;
+        }
+        const prevSub = subMap.get(incomingSub.id);
+        if (
+          !prevSub ||
+          (incomingSub.submittedAtMs || Date.now()) >= (prevSub.submittedAtMs || 0)
+        ) {
+          this.markLocalWrite(incomingSub.id);
+          subMap.set(incomingSub.id, {
+            ...prevSub,
+            ...incomingSub,
+            courseId: incomingSub.courseId || prevSub?.courseId || '',
+          });
+        }
+      } else if (patch.type === 'quiz_submission_delete' && patch.submissionId) {
+        subMap.delete(patch.submissionId);
+        deletedSet.add(patch.submissionId);
+        deletedSetModified = true;
+        // Also clear any local locked StudentExamSession if this submission belonged to the current student
+        if (currentActor && patch.submissionId.endsWith(`_${currentActor.id}`)) {
+          const allSessions = this.getItem<Record<string, StudentExamSession>>(
+            STORAGE_KEYS.STUDENT_EXAM_SESSIONS,
+            {}
+          );
+          let sessChanged = false;
+          for (const k of Object.keys(allSessions)) {
+            if (k.endsWith(`__${currentActor.id}`)) {
+              delete allSessions[k];
+              sessChanged = true;
+            }
+          }
+          if (sessChanged) {
+            this.setItem(STORAGE_KEYS.STUDENT_EXAM_SESSIONS, allSessions);
+          }
+        }
+      }
+    }
+
+    if (deletedSetModified) {
+      this.setItem(STORAGE_KEYS.DELETED_IDS, Array.from(deletedSet));
+    }
+
+    const updatedQuizzes = Array.from(quizMap.values()).sort(
+      (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+    );
+    if (JSON.stringify(updatedQuizzes) !== prevQuizzesJson) {
+      this.setItem(STORAGE_KEYS.QUIZZES, updatedQuizzes);
+      changed = true;
+    }
+
+    const updatedSubs = Array.from(subMap.values());
+    if (JSON.stringify(updatedSubs) !== prevSubsJson) {
+      this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, updatedSubs);
+      changed = true;
+    }
+
+    if (changed && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
+    }
+    return changed;
+  }
+
+  /**
+   * Applies incoming Realtime WebSocket course patches (new courses, edited courses, student enrollments) in 0ms.
+   */
+  static applyRealtimeCoursePatches(patches?: RealtimeCoursePatch[]): boolean {
+    if (!Array.isArray(patches) || patches.length === 0) return false;
+    const deletedSet = new Set(this.getDeletedIds());
+    let deletedSetModified = false;
+    const currentCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES).filter(
+      (c) => !deletedSet.has(c.id)
+    );
+    const prevJson = JSON.stringify(currentCourses);
+    const courseMap = new Map<string, Course>();
+    currentCourses.forEach((c) => courseMap.set(c.id, c));
+
+    for (const patch of patches) {
+      if (!patch) continue;
+      if (patch.type === 'course_upsert' && patch.course && patch.course.id) {
+        const incoming = patch.course;
+        if (deletedSet.has(incoming.id)) {
+          deletedSet.delete(incoming.id);
+          deletedSetModified = true;
+        }
+        const prev = courseMap.get(incoming.id);
+        this.markLocalWrite(incoming.id);
+        courseMap.set(incoming.id, {
+          ...prev,
+          ...incoming,
+          bannerImage: incoming.bannerImage || prev?.bannerImage || '',
+          sortOrder: incoming.sortOrder ?? prev?.sortOrder,
+        });
+      } else if (patch.type === 'course_delete' && patch.courseId) {
+        courseMap.delete(patch.courseId);
+        deletedSet.add(patch.courseId);
+        deletedSetModified = true;
+      }
+    }
+
+    if (deletedSetModified) {
+      this.setItem(STORAGE_KEYS.DELETED_IDS, Array.from(deletedSet));
+    }
+
+    const merged = this.sortCoursesByCustomOrder(Array.from(courseMap.values()));
+    if (JSON.stringify(merged) !== prevJson) {
+      this.setItem(STORAGE_KEYS.COURSES, merged);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Applies incoming Realtime WebSocket stream post patches (announcements, materials, comments, likes, pins) in 0ms.
+   */
+  static applyRealtimePostPatches(patches?: RealtimePostPatch[]): boolean {
+    if (!Array.isArray(patches) || patches.length === 0) return false;
+    const deletedSet = new Set(this.getDeletedIds());
+    let deletedSetModified = false;
+    const currentPosts = this.getItem<CoursePost[]>(STORAGE_KEYS.POSTS, INITIAL_POSTS).filter(
+      (p) => p.id !== 'post-103' && !deletedSet.has(p.id)
+    );
+    const prevJson = JSON.stringify(currentPosts);
+    const postMap = new Map<string, CoursePost>();
+    currentPosts.forEach((p) => postMap.set(p.id, p));
+
+    for (const patch of patches) {
+      if (!patch) continue;
+      if (patch.type === 'post_upsert' && patch.post && patch.post.id) {
+        const incoming = patch.post;
+        if (deletedSet.has(incoming.id) || deletedSet.has(incoming.courseId)) {
+          deletedSet.delete(incoming.id);
+          deletedSet.delete(incoming.courseId);
+          deletedSetModified = true;
+        }
+        const prev = postMap.get(incoming.id);
+        this.markLocalWrite(incoming.id);
+        postMap.set(incoming.id, {
+          ...prev,
+          ...incoming,
+        });
+      } else if (patch.type === 'post_delete' && patch.postId) {
+        postMap.delete(patch.postId);
+        deletedSet.add(patch.postId);
+        deletedSetModified = true;
+      }
+    }
+
+    if (deletedSetModified) {
+      this.setItem(STORAGE_KEYS.DELETED_IDS, Array.from(deletedSet));
+    }
+
+    const merged = Array.from(postMap.values()).sort(
+      (a, b) => this.getPostSortTimestamp(b) - this.getPostSortTimestamp(a)
+    );
+    if (JSON.stringify(merged) !== prevJson) {
+      this.setItem(STORAGE_KEYS.POSTS, merged);
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Returns YYYY-MM-DD in the device's local timezone (avoids UTC lag in Myanmar where midnight-6:30am UTC is still yesterday!)
    */
   static getLocalTodayIso(d: Date = new Date()): string {
@@ -6066,10 +6393,10 @@ export class ClassroomDB {
       return false;
     }
     const now = Date.now();
-    if (!force && now - this.lastAttendanceSyncAt < 3_000) {
+    if (!force && now - this.lastAttendanceSyncAt < 1_500) {
       return false;
     }
-    if (force && now - this.lastAttendanceSyncAt < 350 && !this.activeAttendanceSyncPromise) {
+    if (force && now - this.lastAttendanceSyncAt < 250 && !this.activeAttendanceSyncPromise) {
       return false;
     }
     if (this.activeAttendanceSyncPromise) {
@@ -7636,6 +7963,21 @@ export class ClassroomDB {
     const existing = allSessions[key];
     if (!existing) return null;
 
+    // If the student has no submission (e.g. teacher reset their attempt from another device or reopened the exam with a newer statusUpdatedAtMs),
+    // automatically clear any stale locked/expired session so the student can immediately take the exam!
+    const hasSubmission = this.getQuizSubmissions(quiz.id, studentId).length > 0;
+    if (
+      !hasSubmission &&
+      (existing.isLockedOut ||
+        (quiz.isOpen !== false &&
+          (quiz.statusUpdatedAtMs || 0) > (existing.quizStatusUpdatedAtMs || 0) &&
+          Date.now() >= existing.expiresAtMs))
+    ) {
+      delete allSessions[key];
+      this.setItem(STORAGE_KEYS.STUDENT_EXAM_SESSIONS, allSessions);
+      return null;
+    }
+
     // If the teacher updated the quiz durationMinutes after the student started (while still active), adjust expiresAtMs proportionally
     const targetDuration = Math.max(1, Number(quiz.durationMinutes) || 20);
     if (existing.durationMinutes !== targetDuration && !existing.isLockedOut) {
@@ -7862,18 +8204,22 @@ export class ClassroomDB {
     const nextQuizzes = isEditing
       ? quizzes.map((q) => (q.id === quizId ? savedQuiz : q))
       : [savedQuiz, ...quizzes];
+    this.unmarkDeletedId(quizId);
+    this.unmarkDeletedId(savedQuiz.courseId);
     this.setItem(STORAGE_KEYS.QUIZZES, nextQuizzes);
     this.markLocalWrite(quizId);
+    this.markLocalWrite(`quiz-open:${quizId}`);
 
     // Update course totalQuizzes count
     const courses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
     const courseQuizzesCount = nextQuizzes.filter((q) => q.courseId === savedQuiz.courseId).length;
     const targetCourse = courses.find((c) => c.id === savedQuiz.courseId);
+    let updatedCourse: Course | undefined = targetCourse;
     if (targetCourse) {
-      const updatedCourse: Course = { ...targetCourse, totalQuizzes: courseQuizzesCount };
+      updatedCourse = { ...targetCourse, totalQuizzes: courseQuizzesCount };
       this.setItem(
         STORAGE_KEYS.COURSES,
-        courses.map((c) => (c.id === updatedCourse.id ? updatedCourse : c))
+        courses.map((c) => (c.id === updatedCourse!.id ? updatedCourse! : c))
       );
       try {
         SupabaseService.upsertCourse(updatedCourse).catch(() => {});
@@ -7883,9 +8229,17 @@ export class ClassroomDB {
     }
 
     try {
-      SupabaseService.upsertQuiz(savedQuiz).catch(() => {});
+      SupabaseService.upsertQuiz(savedQuiz, updatedCourse).catch(() => {});
     } catch {
       // ignore
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('quiz-realtime-updated', {
+          detail: { courseId: savedQuiz.courseId, quiz: savedQuiz },
+        })
+      );
     }
 
     // Broadcast notification when creating a new quiz or data form
@@ -7961,12 +8315,11 @@ export class ClassroomDB {
     let scheduledOpenAt = target.scheduledOpenAt;
     let scheduledCloseAt = target.scheduledCloseAt;
     if (nextIsOpen) {
-      const openMs = this.parseQuizScheduleMs(scheduledOpenAt, tzMode);
+      // When Admin/Co-Admin manually clicks "နှိပ်၍ ဖွင့်မည် (Open Exam)", ALWAYS clear scheduledOpenAt
+      // so slight phone clock drift between teacher and students never traps any student in "အချိန်ဇယားဖြင့် ဖွင့်မည်"!
+      scheduledOpenAt = undefined;
       const closeMs = this.parseQuizScheduleMs(scheduledCloseAt, tzMode);
-      if (!Number.isNaN(openMs) && openMs > nowMs) {
-        scheduledOpenAt = undefined;
-      }
-      if (!Number.isNaN(closeMs) && closeMs <= nowMs) {
+      if (!Number.isNaN(closeMs) && closeMs <= nowMs + 5 * 60 * 1000) {
         scheduledCloseAt = undefined;
       }
     }
@@ -7979,52 +8332,62 @@ export class ClassroomDB {
       statusUpdatedAtMs: nowMs,
     };
 
+    this.unmarkDeletedId(quizId);
+    this.unmarkDeletedId(updated.courseId);
     this.setItem(
       STORAGE_KEYS.QUIZZES,
       quizzes.map((q) => (q.id === quizId ? updated : q))
     );
     this.markLocalWrite(quizId);
+    this.markLocalWrite(`quiz-open:${quizId}`);
+
+    const courses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
+    const targetCourse = courses.find((c) => c.id === updated.courseId);
 
     try {
-      SupabaseService.upsertQuiz(updated).catch(() => {});
+      SupabaseService.upsertQuiz(updated, targetCourse).catch(() => {});
     } catch {
       // ignore
     }
 
-    if (nextIsOpen) {
-      const courses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
-      const targetCourse = courses.find((c) => c.id === updated.courseId);
-      if (targetCourse) {
-        const cleanCount = (updated.questions || []).filter(
-          (q) => q && q.id !== '__quiz_meta__'
-        ).length;
-        const newNotif: NotificationItem = {
-          id: `notif-quiz-open-${nowMs}`,
-          userId: 'COURSE_BROADCAST',
-          courseId: targetCourse.id,
-          courseCode: targetCourse.code,
-          courseTitle: targetCourse.title,
-          authorName: currentUser.name,
-          authorRole: currentUser.role,
-          title: `🟢 ${targetCourse.code}: Exam Room ဖွင့်လိုက်ပါပြီ — "${updated.title}"`,
-          message: `မေးခွန်း (${cleanCount}) ပုဒ် · ဖြေဆိုချိန် ${updated.durationMinutes} မိနစ် — ယခု ဝင်ရောက်ဖြေဆိုနိုင်ပါပြီ!`,
-          type: 'quiz',
-          targetTab: 'quizzes',
-          isRead: false,
-          createdAt: 'Just now',
-          createdAtMs: nowMs,
-          expiresAtMs: nowMs + 30 * 60 * 1000,
-        };
-        const existingNotifs = this.getItem<NotificationItem[]>(
-          STORAGE_KEYS.NOTIFICATIONS,
-          INITIAL_NOTIFICATIONS
-        );
-        this.setItem(STORAGE_KEYS.NOTIFICATIONS, [newNotif, ...existingNotifs]);
-        try {
-          SupabaseService.upsertNotifications([newNotif]).catch(() => {});
-        } catch {
-          // ignore
-        }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('quiz-realtime-updated', {
+          detail: { courseId: updated.courseId, quiz: updated },
+        })
+      );
+    }
+
+    if (nextIsOpen && targetCourse) {
+      const cleanCount = (updated.questions || []).filter(
+        (q) => q && q.id !== '__quiz_meta__'
+      ).length;
+      const newNotif: NotificationItem = {
+        id: `notif-quiz-open-${nowMs}`,
+        userId: 'COURSE_BROADCAST',
+        courseId: targetCourse.id,
+        courseCode: targetCourse.code,
+        courseTitle: targetCourse.title,
+        authorName: currentUser.name,
+        authorRole: currentUser.role,
+        title: `🟢 ${targetCourse.code}: Exam Room ဖွင့်လိုက်ပါပြီ — "${updated.title}"`,
+        message: `မေးခွန်း (${cleanCount}) ပုဒ် · ဖြေဆိုချိန် ${updated.durationMinutes} မိနစ် — ယခု ဝင်ရောက်ဖြေဆိုနိုင်ပါပြီ!`,
+        type: 'quiz',
+        targetTab: 'quizzes',
+        isRead: false,
+        createdAt: 'Just now',
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + 30 * 60 * 1000,
+      };
+      const existingNotifs = this.getItem<NotificationItem[]>(
+        STORAGE_KEYS.NOTIFICATIONS,
+        INITIAL_NOTIFICATIONS
+      );
+      this.setItem(STORAGE_KEYS.NOTIFICATIONS, [newNotif, ...existingNotifs]);
+      try {
+        SupabaseService.upsertNotifications([newNotif]).catch(() => {});
+      } catch {
+        // ignore
       }
     }
 
@@ -8380,6 +8743,9 @@ export class ClassroomDB {
   ): Promise<boolean> {
     try {
       const loggedUser = this.getCurrentUser();
+      const isInstructor = Boolean(
+        loggedUser && (loggedUser.role === 'admin' || loggedUser.role === 'co_admin')
+      );
       const studentFilterId =
         loggedUser && loggedUser.role === 'student' ? loggedUser.id : undefined;
 
@@ -8394,8 +8760,19 @@ export class ClassroomDB {
 
       let changed = false;
       const deletedSet = new Set(this.getDeletedIds());
+      let deletedSetModified = false;
 
       if (remoteQuizzes !== null) {
+        if (!isInstructor) {
+          remoteQuizzes.forEach((rq) => {
+            if (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) {
+              deletedSet.delete(rq.id);
+              deletedSet.delete(rq.courseId);
+              deletedSetModified = true;
+            }
+          });
+        }
+
         const localQuizzes = this.getItem<Quiz[]>(STORAGE_KEYS.QUIZZES, INITIAL_QUIZZES).filter(
           (q) => !deletedSet.has(q.id) && !deletedSet.has(q.courseId)
         );
@@ -8404,18 +8781,55 @@ export class ClassroomDB {
         const quizMap = new Map<string, Quiz>();
 
         localQuizzes.forEach((q) => {
-          if (remoteIds.has(q.id) || this.isRecentLocalWrite(q.id)) {
+          if (
+            remoteIds.has(q.id) ||
+            this.isRecentLocalWrite(q.id, 20_000) ||
+            this.isRecentLocalWrite(`quiz-open:${q.id}`, 20_000)
+          ) {
             quizMap.set(q.id, q);
           }
         });
         remoteQuizzes.forEach((rq) => {
-          if (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) return;
+          if (isInstructor && (deletedSet.has(rq.id) || deletedSet.has(rq.courseId))) {
+            if (rq.isOpen !== false && !this.isRecentLocalWrite(rq.id, 15_000)) {
+              deletedSet.delete(rq.id);
+              deletedSet.delete(rq.courseId);
+              deletedSetModified = true;
+            } else {
+              return;
+            }
+          }
           const existing = quizMap.get(rq.id);
-          if (existing && this.isRecentLocalWrite(rq.id)) return;
-          quizMap.set(rq.id, { ...existing, ...rq });
+          const isRecentQuizToggle =
+            this.isRecentLocalWrite(rq.id, 15_000) ||
+            this.isRecentLocalWrite(`quiz-open:${rq.id}`, 15_000);
+          const localStatusMs = existing?.statusUpdatedAtMs || 0;
+          const remoteStatusMs = rq.statusUpdatedAtMs || 0;
+          const useLocalRecent = Boolean(
+            existing && isRecentQuizToggle && localStatusMs >= remoteStatusMs
+          );
+          quizMap.set(rq.id, {
+            ...existing,
+            ...rq,
+            ...(useLocalRecent
+              ? {
+                  isOpen: existing!.isOpen,
+                  scheduledOpenAt: existing!.scheduledOpenAt,
+                  scheduledCloseAt: existing!.scheduledCloseAt,
+                  statusUpdatedAtMs: Math.max(localStatusMs, remoteStatusMs),
+                }
+              : {
+                  isOpen: rq.isOpen !== false,
+                  scheduledOpenAt: rq.scheduledOpenAt,
+                  scheduledCloseAt: rq.scheduledCloseAt,
+                  statusUpdatedAtMs: Math.max(remoteStatusMs, localStatusMs) || rq.createdAtMs,
+                }),
+          });
         });
 
-        const merged = Array.from(quizMap.values());
+        const merged = Array.from(quizMap.values()).sort(
+          (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+        );
         if (JSON.stringify(merged) !== prevJson) {
           this.setItem(STORAGE_KEYS.QUIZZES, merged);
           changed = true;
@@ -8442,7 +8856,13 @@ export class ClassroomDB {
           if (deletedSet.has(rs.id) || deletedSet.has(rs.quizId)) return;
           if (studentFilterId && rs.studentId !== studentFilterId) return;
           const existing = subMap.get(rs.id);
-          if (existing && this.isRecentLocalWrite(rs.id)) return;
+          if (
+            existing &&
+            this.isRecentLocalWrite(rs.id, 15_000) &&
+            (existing.submittedAtMs || 0) >= (rs.submittedAtMs || 0)
+          ) {
+            return;
+          }
           subMap.set(rs.id, {
             ...existing,
             ...rs,
@@ -8455,6 +8875,14 @@ export class ClassroomDB {
           this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, mergedSubs);
           changed = true;
         }
+      }
+
+      if (deletedSetModified) {
+        this.setItem(STORAGE_KEYS.DELETED_IDS, Array.from(deletedSet));
+      }
+
+      if (changed && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
       }
 
       return changed;
@@ -12019,6 +12447,161 @@ export class ClassroomDB {
 
     return course.enrolledStudentIds.length;
   }
+
+  /**
+   * Returns the active Telegram Hotline & Error Support Channel configuration.
+   */
+  static getTelegramHotlineConfig(): TelegramHotlineConfig {
+    const stored = this.getItem<Partial<TelegramHotlineConfig> | null>(
+      STORAGE_KEYS.TELEGRAM_HOTLINE_CONFIG,
+      null
+    );
+    if (!stored || typeof stored !== 'object') {
+      return { ...DEFAULT_TELEGRAM_HOTLINE_CONFIG };
+    }
+    const rawUrl = (stored.telegramUrl || '').trim();
+    const isLegacyDefault =
+      !rawUrl || rawUrl === 'https://t.me/swanarhacademy' || rawUrl === '@swanarhacademy';
+    const resolvedUrl = isLegacyDefault
+      ? DEFAULT_TELEGRAM_HOTLINE_CONFIG.telegramUrl
+      : rawUrl;
+    const rawHandle = (stored.telegramHandle || '').trim();
+    const resolvedHandle =
+      !rawHandle || rawHandle === '@swanarhacademy'
+        ? DEFAULT_TELEGRAM_HOTLINE_CONFIG.telegramHandle
+        : rawHandle;
+
+    return {
+      ...DEFAULT_TELEGRAM_HOTLINE_CONFIG,
+      ...stored,
+      channelTitle:
+        (stored.channelTitle || '').trim() || DEFAULT_TELEGRAM_HOTLINE_CONFIG.channelTitle,
+      telegramUrl: resolvedUrl,
+      telegramHandle: resolvedHandle,
+      welcomeMessage:
+        (stored.welcomeMessage || '').trim() || DEFAULT_TELEGRAM_HOTLINE_CONFIG.welcomeMessage,
+    };
+  }
+
+  /**
+   * Normalizes any Telegram input (`@username`, `t.me/username`, `https://t.me/...`) into a valid `https://t.me/...` URL.
+   */
+  static normalizeTelegramUrl(rawInput: string): string {
+    const trimmed = (rawInput || '').trim();
+    if (!trimmed) return 'https://t.me/swanarhhotline';
+    if (/^https?:\/\/(t\.me|telegram\.me)\//i.test(trimmed)) {
+      return trimmed;
+    }
+    if (/^(t\.me|telegram\.me)\//i.test(trimmed)) {
+      return `https://${trimmed}`;
+    }
+    const handleClean = trimmed.replace(/^@+/, '').replace(/^https?:\/+/i, '').replace(/^(t\.me|telegram\.me)\//i, '').replace(/\s+/g, '');
+    if (handleClean) {
+      return `https://t.me/${handleClean}`;
+    }
+    return 'https://t.me/swanarhhotline';
+  }
+
+  /**
+   * Saves updated Telegram Hotline & Error Support Channel configuration locally and syncs to Supabase Cloud immediately.
+   */
+  static saveTelegramHotlineConfig(
+    partial: Partial<TelegramHotlineConfig>,
+    actor?: User | null
+  ): TelegramHotlineConfig {
+    const current = this.getTelegramHotlineConfig();
+    const nowMs = Date.now();
+    const nowLabel = new Date(nowMs).toLocaleString('en-US', {
+      timeZone: 'Asia/Yangon',
+      month: 'short',
+      day: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+    const rawUrl = (partial.telegramUrl ?? current.telegramUrl).trim();
+    const normalizedUrl = this.normalizeTelegramUrl(rawUrl);
+    const derivedHandle =
+      (partial.telegramHandle ?? current.telegramHandle ?? '').trim() ||
+      (normalizedUrl.includes('t.me/')
+        ? `@${normalizedUrl.split('t.me/')[1]?.split(/[/?#]/)[0] || 'swanarhacademy'}`
+        : '@swanarhacademy');
+
+    const updated: TelegramHotlineConfig = {
+      ...current,
+      ...partial,
+      enabled: partial.enabled !== undefined ? Boolean(partial.enabled) : current.enabled,
+      channelTitle:
+        (partial.channelTitle ?? current.channelTitle).trim() ||
+        DEFAULT_TELEGRAM_HOTLINE_CONFIG.channelTitle,
+      telegramUrl: normalizedUrl,
+      telegramHandle: derivedHandle.startsWith('@') ? derivedHandle : `@${derivedHandle}`,
+      backupTelegramUrl: (partial.backupTelegramUrl ?? current.backupTelegramUrl ?? '').trim(),
+      viberOrPhone: (partial.viberOrPhone ?? current.viberOrPhone ?? '').trim(),
+      operatingHours: (partial.operatingHours ?? current.operatingHours ?? '').trim(),
+      welcomeMessage:
+        (partial.welcomeMessage ?? current.welcomeMessage).trim() ||
+        DEFAULT_TELEGRAM_HOTLINE_CONFIG.welcomeMessage,
+      updatedAt: `${nowLabel} MMT`,
+      updatedAtMs: nowMs,
+      updatedBy: actor?.name || current.updatedBy || 'Admin',
+    };
+
+    this.markLocalWrite('telegram-hotline-cfg');
+    this.setItem(STORAGE_KEYS.TELEGRAM_HOTLINE_CONFIG, updated);
+
+    try {
+      SupabaseService.upsertRemoteTelegramHotlineConfig(updated).catch(() => {});
+    } catch {
+      // ignore
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('telegram-hotline-updated', { detail: updated }));
+    }
+
+    return updated;
+  }
+
+  /**
+   * Pulls the latest Telegram Hotline & Error Support Channel configuration from Supabase Cloud.
+   */
+  static async syncTelegramHotlineFromCloud(forceRefresh: boolean = false): Promise<boolean> {
+    try {
+      if (this.isRecentLocalWrite('telegram-hotline-cfg', 10_000) && !forceRefresh) {
+        return false;
+      }
+      const remote = await SupabaseService.getRemoteTelegramHotlineConfig(forceRefresh);
+      if (!remote) return false;
+      const local = this.getItem<TelegramHotlineConfig | null>(
+        STORAGE_KEYS.TELEGRAM_HOTLINE_CONFIG,
+        null
+      );
+      if (
+        !local ||
+        (remote.updatedAtMs || 0) > (local.updatedAtMs || 0) ||
+        JSON.stringify(remote) !== JSON.stringify(local)
+      ) {
+        if (
+          local &&
+          (local.updatedAtMs || 0) > (remote.updatedAtMs || 0) &&
+          this.isRecentLocalWrite('telegram-hotline-cfg', 15_000)
+        ) {
+          return false;
+        }
+        this.setItem(STORAGE_KEYS.TELEGRAM_HOTLINE_CONFIG, remote);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('telegram-hotline-updated', { detail: remote }));
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
 }
+
 
 

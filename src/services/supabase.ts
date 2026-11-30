@@ -13,6 +13,9 @@ import {
   AttendanceRecord,
   RealtimeAttendancePatch,
   RealtimePrivateNotePatch,
+  RealtimeQuizPatch,
+  RealtimeCoursePatch,
+  RealtimePostPatch,
   NotificationItem,
   AuditLogEntry,
   PrivateNote,
@@ -20,6 +23,7 @@ import {
   LibraryItem,
   LibraryChannelConfig,
   OnlinePresenceUser,
+  TelegramHotlineConfig,
 } from '../types/classroom';
 import { encryptPassword } from '../utils/passwordCrypto';
 import {
@@ -986,6 +990,9 @@ export class SupabaseService {
       deletedEmails?: string[];
       attendancePatches?: RealtimeAttendancePatch[];
       privateNotePatches?: RealtimePrivateNotePatch[];
+      quizPatches?: RealtimeQuizPatch[];
+      coursePatches?: RealtimeCoursePatch[];
+      postPatches?: RealtimePostPatch[];
     }) => void
   >();
   private static activeRealtimeChannel: ReturnType<typeof supabase.channel> | null = null;
@@ -998,6 +1005,9 @@ export class SupabaseService {
   private static pendingTargetUserIds = new Set<string>();
   private static pendingAttendancePatches: RealtimeAttendancePatch[] = [];
   private static pendingPrivateNotePatches: RealtimePrivateNotePatch[] = [];
+  private static pendingQuizPatches: RealtimeQuizPatch[] = [];
+  private static pendingCoursePatches: RealtimeCoursePatch[] = [];
+  private static pendingPostPatches: RealtimePostPatch[] = [];
   private static ignoredRealtimeDeleteIds = new Set<string>();
   // Outbound broadcast coalescer & visibility auto-pause to keep Realtime Messages < 5% of quota
   private static outboundBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1008,6 +1018,9 @@ export class SupabaseService {
   private static pendingOutboundDeletedEmails = new Set<string>();
   private static pendingOutboundAttendancePatches: RealtimeAttendancePatch[] = [];
   private static pendingOutboundPrivateNotePatches: RealtimePrivateNotePatch[] = [];
+  private static pendingOutboundQuizPatches: RealtimeQuizPatch[] = [];
+  private static pendingOutboundCoursePatches: RealtimeCoursePatch[] = [];
+  private static pendingOutboundPostPatches: RealtimePostPatch[] = [];
   private static lastBroadcastSentByKind = new Map<string, number>();
   private static visibilityListenerRegistered = false;
   private static hiddenDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1122,6 +1135,9 @@ export class SupabaseService {
             deletedEmails?: string[];
             attendancePatches?: RealtimeAttendancePatch[];
             privateNotePatches?: RealtimePrivateNotePatch[];
+            quizPatches?: RealtimeQuizPatch[];
+            coursePatches?: RealtimeCoursePatch[];
+            postPatches?: RealtimePostPatch[];
             presenceUser?: OnlinePresenceUser;
             presenceLeaveUserId?: string;
           };
@@ -1182,6 +1198,9 @@ export class SupabaseService {
             deletedEmails?: string[];
             attendancePatches?: RealtimeAttendancePatch[];
             privateNotePatches?: RealtimePrivateNotePatch[];
+            quizPatches?: RealtimeQuizPatch[];
+            coursePatches?: RealtimeCoursePatch[];
+            postPatches?: RealtimePostPatch[];
           };
           this.triggerRealtimeListeners(data);
         })
@@ -1301,13 +1320,34 @@ export class SupabaseService {
           'postgres_changes',
           { event: '*', schema: 'public', table: 'quizzes' },
           (pgPayload) => {
-            const eventType = String(pgPayload?.eventType || '').toUpperCase();
-            if (eventType === 'DELETE') {
-              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
-              if (delId) {
-                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+            try {
+              const eventType = String(pgPayload?.eventType || '').toUpperCase();
+              if (eventType === 'DELETE') {
+                const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+                if (delId) {
+                  this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                  return;
+                }
+              }
+              const row = (pgPayload?.new || {}) as Record<string, unknown>;
+              if (row && row.id && row.course_id) {
+                const liveQuiz = this.decodeQuizRow(row);
+                this.triggerRealtimeListeners({
+                  kind: 'quiz',
+                  quizPatches: [
+                    {
+                      type: 'quiz_upsert',
+                      quizId: liveQuiz.id,
+                      courseId: liveQuiz.courseId,
+                      quiz: liveQuiz,
+                      statusUpdatedAtMs: liveQuiz.statusUpdatedAtMs || Date.now(),
+                    },
+                  ],
+                });
                 return;
               }
+            } catch {
+              // ignore malformed postgres_changes quiz payload
             }
             this.triggerRealtimeListeners({ kind: 'quiz' });
           }
@@ -1627,6 +1667,9 @@ export class SupabaseService {
     deletedEmails?: string[];
     attendancePatches?: RealtimeAttendancePatch[];
     privateNotePatches?: RealtimePrivateNotePatch[];
+    quizPatches?: RealtimeQuizPatch[];
+    coursePatches?: RealtimeCoursePatch[];
+    postPatches?: RealtimePostPatch[];
   }): void {
     if (Array.isArray(meta?.kinds) && meta.kinds.length > 0) {
       meta.kinds.forEach((k) => {
@@ -1719,14 +1762,30 @@ export class SupabaseService {
     if (Array.isArray(meta?.privateNotePatches) && meta.privateNotePatches.length > 0) {
       this.pendingPrivateNotePatches.push(...meta.privateNotePatches);
     }
+    if (Array.isArray(meta?.quizPatches) && meta.quizPatches.length > 0) {
+      this.pendingQuizPatches.push(...meta.quizPatches);
+    }
+    if (Array.isArray(meta?.coursePatches) && meta.coursePatches.length > 0) {
+      this.pendingCoursePatches.push(...meta.coursePatches);
+    }
+    if (Array.isArray(meta?.postPatches) && meta.postPatches.length > 0) {
+      this.pendingPostPatches.push(...meta.postPatches);
+    }
 
-    // Ultra-fast Pro Plan Realtime Debounce: 15ms for embedded patches, 45ms for all other classroom updates
+    // Ultra-fast Pro Plan Realtime Debounce: 15ms for embedded patches, 40ms for all other classroom updates
     const isEmbeddedPatchRealtime =
       this.pendingAttendancePatches.length > 0 ||
       this.pendingPrivateNotePatches.length > 0 ||
+      this.pendingQuizPatches.length > 0 ||
+      this.pendingCoursePatches.length > 0 ||
+      this.pendingPostPatches.length > 0 ||
       this.pendingKinds.has('attendance') ||
       this.pendingKinds.has('attendance_checkin') ||
-      this.pendingKinds.has('private_note');
+      this.pendingKinds.has('private_note') ||
+      this.pendingKinds.has('quiz') ||
+      this.pendingKinds.has('quiz_submission') ||
+      this.pendingKinds.has('course') ||
+      this.pendingKinds.has('post');
 
     if (this.realtimeDebounceTimer) {
       clearTimeout(this.realtimeDebounceTimer);
@@ -1758,6 +1817,12 @@ export class SupabaseService {
             this.pendingPrivateNotePatches.length > 0
               ? [...this.pendingPrivateNotePatches]
               : undefined,
+          quizPatches:
+            this.pendingQuizPatches.length > 0 ? [...this.pendingQuizPatches] : undefined,
+          coursePatches:
+            this.pendingCoursePatches.length > 0 ? [...this.pendingCoursePatches] : undefined,
+          postPatches:
+            this.pendingPostPatches.length > 0 ? [...this.pendingPostPatches] : undefined,
         };
         this.pendingKinds.clear();
         this.pendingTargetUserIds.clear();
@@ -1766,6 +1831,9 @@ export class SupabaseService {
         this.pendingDeletedEmails.clear();
         this.pendingAttendancePatches = [];
         this.pendingPrivateNotePatches = [];
+        this.pendingQuizPatches = [];
+        this.pendingCoursePatches = [];
+        this.pendingPostPatches = [];
 
         this.realtimeListeners.forEach((cb) => {
           try {
@@ -1775,7 +1843,7 @@ export class SupabaseService {
           }
         });
       },
-      isEmbeddedPatchRealtime ? 15 : 45
+      isEmbeddedPatchRealtime ? 15 : 40
     );
   }
 
@@ -1789,6 +1857,9 @@ export class SupabaseService {
       deletedEmails?: string[];
       attendancePatches?: RealtimeAttendancePatch[];
       privateNotePatches?: RealtimePrivateNotePatch[];
+      quizPatches?: RealtimeQuizPatch[];
+      coursePatches?: RealtimeCoursePatch[];
+      postPatches?: RealtimePostPatch[];
     }) => void
   ): () => void {
     this.realtimeListeners.add(onChange);
@@ -1807,6 +1878,9 @@ export class SupabaseService {
       deletedEmails?: string[];
       attendancePatches?: RealtimeAttendancePatch[];
       privateNotePatches?: RealtimePrivateNotePatch[];
+      quizPatches?: RealtimeQuizPatch[];
+      coursePatches?: RealtimeCoursePatch[];
+      postPatches?: RealtimePostPatch[];
     }
   ): void {
     if (typeof window === 'undefined') return;
@@ -1822,6 +1896,9 @@ export class SupabaseService {
       ...(meta?.privateNotePatches?.length
         ? { privateNotePatches: meta.privateNotePatches }
         : {}),
+      ...(meta?.quizPatches?.length ? { quizPatches: meta.quizPatches } : {}),
+      ...(meta?.coursePatches?.length ? { coursePatches: meta.coursePatches } : {}),
+      ...(meta?.postPatches?.length ? { postPatches: meta.postPatches } : {}),
     };
     try {
       if (this.localBroadcastChannel) {
@@ -1833,14 +1910,14 @@ export class SupabaseService {
 
     // SUPABASE PRO PLAN INSTANT REALTIME SYNC:
     // Both Admin/Co-Admin AND Student browsers broadcast all classroom actions immediately
-    // (posts, comments, likes, attendance check-ins, private notes, exam submissions, assignment submissions, book deliveries, library updates)
+    // (posts, comments, likes, attendance check-ins, private notes, exams, exam submissions, assignment submissions, book deliveries, library updates)
     // so every connected user sees changes live in <40ms!
     const currentRole = this.getLoggedUserRole();
     if (!currentRole) {
       return;
     }
 
-    // Coalesce rapid micro-bursts within 25-40ms while sending every user action immediately
+    // Coalesce rapid micro-bursts within 15-30ms while sending every user action immediately
     this.pendingOutboundKinds.add(kind);
     if (Array.isArray(meta?.targetUserIds)) {
       meta.targetUserIds.forEach((id) => {
@@ -1868,13 +1945,28 @@ export class SupabaseService {
     if (Array.isArray(meta?.privateNotePatches) && meta.privateNotePatches.length > 0) {
       this.pendingOutboundPrivateNotePatches.push(...meta.privateNotePatches);
     }
+    if (Array.isArray(meta?.quizPatches) && meta.quizPatches.length > 0) {
+      this.pendingOutboundQuizPatches.push(...meta.quizPatches);
+    }
+    if (Array.isArray(meta?.coursePatches) && meta.coursePatches.length > 0) {
+      this.pendingOutboundCoursePatches.push(...meta.coursePatches);
+    }
+    if (Array.isArray(meta?.postPatches) && meta.postPatches.length > 0) {
+      this.pendingOutboundPostPatches.push(...meta.postPatches);
+    }
 
-    const isAttendanceToggle = kind === 'attendance' || kind === 'attendance_checkin';
+    const isInstantToggle =
+      kind === 'attendance' ||
+      kind === 'attendance_checkin' ||
+      kind === 'quiz' ||
+      kind === 'quiz_submission' ||
+      kind === 'course' ||
+      kind === 'post';
     const now = Date.now();
     const lastSent = this.lastBroadcastSentByKind.get(kind) || 0;
-    const minIntervalMs = isAttendanceToggle ? 15 : 40;
+    const minIntervalMs = isInstantToggle ? 15 : 35;
     const delayMs = Math.max(
-      isAttendanceToggle ? 10 : 25,
+      isInstantToggle ? 10 : 20,
       minIntervalMs - (now - lastSent)
     );
 
@@ -1910,6 +2002,15 @@ export class SupabaseService {
         ...(this.pendingOutboundPrivateNotePatches.length > 0
           ? { privateNotePatches: [...this.pendingOutboundPrivateNotePatches] }
           : {}),
+        ...(this.pendingOutboundQuizPatches.length > 0
+          ? { quizPatches: [...this.pendingOutboundQuizPatches] }
+          : {}),
+        ...(this.pendingOutboundCoursePatches.length > 0
+          ? { coursePatches: [...this.pendingOutboundCoursePatches] }
+          : {}),
+        ...(this.pendingOutboundPostPatches.length > 0
+          ? { postPatches: [...this.pendingOutboundPostPatches] }
+          : {}),
       };
 
       const sentAt = Date.now();
@@ -1921,6 +2022,9 @@ export class SupabaseService {
       this.pendingOutboundDeletedEmails.clear();
       this.pendingOutboundAttendancePatches = [];
       this.pendingOutboundPrivateNotePatches = [];
+      this.pendingOutboundQuizPatches = [];
+      this.pendingOutboundCoursePatches = [];
+      this.pendingOutboundPostPatches = [];
 
       try {
         if (this.activeRealtimeChannel && this.isRealtimeChannelSubscribed) {
@@ -1933,7 +2037,7 @@ export class SupabaseService {
             .catch(() => {});
         } else {
           this.queuedRealtimePayloads.push(coalescedPayload);
-          if (this.queuedRealtimePayloads.length > 20) {
+          if (this.queuedRealtimePayloads.length > 25) {
             this.queuedRealtimePayloads.shift();
           }
           this.ensureRealtimeChannel();
@@ -3365,11 +3469,93 @@ export class SupabaseService {
     ];
   }
 
+  private static decodeQuizRow(row: Record<string, unknown>): Quiz {
+    const rawQuestions: QuizQuestion[] = Array.isArray(row.questions) ? row.questions : [];
+    let meta: {
+      description?: string;
+      itemType?: 'exam' | 'data_form';
+      formFields?: Quiz['formFields'];
+      allowStudentEditSubmission?: boolean;
+      mode?: 'exam' | 'practice';
+      enableFlashcards?: boolean;
+      showAnswersImmediately?: boolean;
+      shuffleQuestions?: boolean;
+      shuffleOptions?: boolean;
+      isOpen?: boolean;
+      scheduledOpenAt?: string;
+      scheduledCloseAt?: string;
+      timezoneMode?: 'MMT' | 'LOCAL';
+      statusUpdatedAtMs?: number;
+      dueNotice?: string;
+      createdBy?: string;
+      createdAt?: string;
+      createdAtMs?: number;
+    } = {};
+
+    const cleanQuestions = rawQuestions.filter((q) => {
+      if (q && q.id === '__quiz_meta__' && typeof q.question === 'string') {
+        try {
+          meta = JSON.parse(q.question);
+        } catch {
+          // ignore malformed meta
+        }
+        return false;
+      }
+      return Boolean(q && q.id);
+    });
+
+    const rowCreatedMs = row.created_at ? new Date(String(row.created_at)).getTime() : undefined;
+    const createdAtMs =
+      typeof meta.createdAtMs === 'number' && Number.isFinite(meta.createdAtMs)
+        ? meta.createdAtMs
+        : rowCreatedMs && !isNaN(rowCreatedMs)
+        ? rowCreatedMs
+        : undefined;
+
+    return {
+      id: String(row.id),
+      courseId: String(row.course_id),
+      title: String(row.title || ''),
+      description: meta.description || 'Auto-Graded Assessment & Flashcards',
+      durationMinutes: Number(row.time_limit_minutes) || 20,
+      passingScore: typeof row.passing_score === 'number' ? row.passing_score : 60,
+      itemType: meta.itemType === 'data_form' ? 'data_form' : 'exam',
+      formFields: Array.isArray(meta.formFields) ? meta.formFields : undefined,
+      allowStudentEditSubmission: meta.allowStudentEditSubmission !== false,
+      mode: meta.mode === 'practice' ? 'practice' : 'exam',
+      enableFlashcards: meta.enableFlashcards !== false,
+      showAnswersImmediately: meta.showAnswersImmediately !== false,
+      shuffleQuestions: Boolean(meta.shuffleQuestions),
+      shuffleOptions: Boolean(meta.shuffleOptions),
+      isOpen: meta.isOpen !== false,
+      scheduledOpenAt: meta.scheduledOpenAt || undefined,
+      scheduledCloseAt: meta.scheduledCloseAt || undefined,
+      timezoneMode: meta.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT',
+      statusUpdatedAtMs: meta.statusUpdatedAtMs || createdAtMs,
+      dueNotice: meta.dueNotice || undefined,
+      createdBy: meta.createdBy || undefined,
+      createdAt:
+        meta.createdAt ||
+        (createdAtMs
+          ? new Date(createdAtMs).toLocaleDateString('en-US', {
+              month: 'short',
+              day: 'numeric',
+              year: 'numeric',
+            })
+          : undefined),
+      createdAtMs,
+      questions: cleanQuestions,
+    };
+  }
+
   /**
-   * Fetch all quizzes from Supabase (with 3-minute Client-Side Cache TTL)
+   * Fetch all quizzes from Supabase (with fast 8-second Client-Side Cache TTL so exam open/close updates never lag)
    */
   static async getRemoteQuizzes(forceRefresh: boolean = false): Promise<Quiz[] | null> {
-    if (!forceRefresh) {
+    if (forceRefresh) {
+      this.invalidateClientCache('quizzes');
+      this.inflightGetRequests.delete('quizzes:all');
+    } else {
       const cached = this.getCachedQuery<Quiz[]>('quizzes:all');
       if (cached) return cached;
     }
@@ -3382,85 +3568,10 @@ export class SupabaseService {
           .limit(200);
         if (error || !data) return null;
 
-        const mapped: Quiz[] = data.map((row) => {
-          const rawQuestions: QuizQuestion[] = Array.isArray(row.questions) ? row.questions : [];
-          let meta: {
-            description?: string;
-            itemType?: 'exam' | 'data_form';
-            formFields?: Quiz['formFields'];
-            allowStudentEditSubmission?: boolean;
-            mode?: 'exam' | 'practice';
-            enableFlashcards?: boolean;
-            showAnswersImmediately?: boolean;
-            shuffleQuestions?: boolean;
-            shuffleOptions?: boolean;
-            isOpen?: boolean;
-            scheduledOpenAt?: string;
-            scheduledCloseAt?: string;
-            timezoneMode?: 'MMT' | 'LOCAL';
-            statusUpdatedAtMs?: number;
-            dueNotice?: string;
-            createdBy?: string;
-            createdAt?: string;
-            createdAtMs?: number;
-          } = {};
-
-          const cleanQuestions = rawQuestions.filter((q) => {
-            if (q && q.id === '__quiz_meta__' && typeof q.question === 'string') {
-              try {
-                meta = JSON.parse(q.question);
-              } catch {
-                // ignore malformed meta
-              }
-              return false;
-            }
-            return Boolean(q && q.id);
-          });
-
-          const rowCreatedMs = row.created_at ? new Date(String(row.created_at)).getTime() : undefined;
-          const createdAtMs =
-            typeof meta.createdAtMs === 'number' && Number.isFinite(meta.createdAtMs)
-              ? meta.createdAtMs
-              : rowCreatedMs && !isNaN(rowCreatedMs)
-              ? rowCreatedMs
-              : undefined;
-
-          return {
-            id: String(row.id),
-            courseId: String(row.course_id),
-            title: String(row.title || ''),
-            description: meta.description || 'Auto-Graded Assessment & Flashcards',
-            durationMinutes: row.time_limit_minutes ?? 20,
-            passingScore: row.passing_score ?? 60,
-            itemType: meta.itemType === 'data_form' ? 'data_form' : 'exam',
-            formFields: Array.isArray(meta.formFields) ? meta.formFields : undefined,
-            allowStudentEditSubmission: meta.allowStudentEditSubmission !== false,
-            mode: meta.mode === 'practice' ? 'practice' : 'exam',
-            enableFlashcards: meta.enableFlashcards !== false,
-            showAnswersImmediately: meta.showAnswersImmediately !== false,
-            shuffleQuestions: Boolean(meta.shuffleQuestions),
-            shuffleOptions: Boolean(meta.shuffleOptions),
-            isOpen: meta.isOpen !== false,
-            scheduledOpenAt: meta.scheduledOpenAt || undefined,
-            scheduledCloseAt: meta.scheduledCloseAt || undefined,
-            timezoneMode: meta.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT',
-            statusUpdatedAtMs: meta.statusUpdatedAtMs || createdAtMs,
-            dueNotice: meta.dueNotice || undefined,
-            createdBy: meta.createdBy || undefined,
-            createdAt:
-              meta.createdAt ||
-              (createdAtMs
-                ? new Date(createdAtMs).toLocaleDateString('en-US', {
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                  })
-                : undefined),
-            createdAtMs,
-            questions: cleanQuestions,
-          };
-        });
-        this.setCachedQuery('quizzes:all', mapped, 180_000);
+        const mapped: Quiz[] = data.map((row) =>
+          this.decodeQuizRow(row as unknown as Record<string, unknown>)
+        );
+        this.setCachedQuery('quizzes:all', mapped, 12_000);
         return mapped;
       } catch {
         return null;
@@ -3604,7 +3715,14 @@ export class SupabaseService {
       courseIds && courseIds.length > 0 ? courseIds.slice().sort().join(',') : 'all'
     }:${useDeltaRecords ? 'delta' : 'full'}:${forStudentId || 'inst'}`;
     const cacheKey = `attendance:${scopeKey}`;
-    if (!forceRefresh) {
+    if (forceRefresh) {
+      this.invalidateClientCache('attendance');
+      for (const k of Array.from(this.inflightGetRequests.keys())) {
+        if (k.startsWith('attendance:')) {
+          this.inflightGetRequests.delete(k);
+        }
+      }
+    } else {
       const cached = this.getCachedQuery<AttendanceSession[]>(cacheKey);
       if (cached) return cached;
     }
@@ -3656,8 +3774,7 @@ export class SupabaseService {
             // 1. Session is not in local storage yet (`!localKnown`)
             // 2. Session's Open/Close state (`isOpen`) changed
             // 3. Session's `statusUpdatedAtMs` timestamp changed (Instructor opened/closed or marked a student)
-            // 4. For Instructors (or Students who haven't checked in yet): `recordCount` or `recordHash` changed
-            //    (Students who ALREADY checked in do NOT need to re-download 90+ classmates' records every time another student checks in!)
+            // 4. `recordHash` or `recordCount` changed
             if (
               !localKnown ||
               localKnown.isOpen !== rowIsOpen ||
@@ -3666,8 +3783,7 @@ export class SupabaseService {
               (!studentAlreadyCheckedInLocally &&
                 decodedState.recordCount !== undefined &&
                 localRecCount !== decodedState.recordCount) ||
-              (!studentAlreadyCheckedInLocally &&
-                decodedState.recordHash !== undefined &&
+              (decodedState.recordHash !== undefined &&
                 localRecHash !== decodedState.recordHash) ||
               (rowIsOpen && !decodedState.statusUpdatedAtMs)
             ) {
@@ -3734,7 +3850,7 @@ export class SupabaseService {
             records: cleanRecords,
           };
         });
-        this.setCachedQuery(cacheKey, mappedSessions, 10_000);
+        this.setCachedQuery(cacheKey, mappedSessions, 8_000);
         return mappedSessions;
       } catch {
         return null;
@@ -4579,6 +4695,7 @@ export class SupabaseService {
               } else if (
                 row.user_id === LIBRARY_CONFIG_SYSTEM_USER_ID &&
                 row.id !== 'libfeed-live-channels' &&
+                row.id !== 'sys-telegram-hotline-config-v1' &&
                 parsed &&
                 parsed.courseId &&
                 !Array.isArray(parsed.youtubeVideos)
@@ -4849,6 +4966,95 @@ export class SupabaseService {
         this.notifyRealtimePeers('library');
       }
       return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Fetch shared Telegram Hotline & Error Support Channel config from Supabase (`id = 'sys-telegram-hotline-config-v1'`)
+   */
+  static async getRemoteTelegramHotlineConfig(
+    forceRefresh: boolean = false
+  ): Promise<TelegramHotlineConfig | null> {
+    if (this.notificationsTableStatus === 'missing') return null;
+    const cacheKey = 'telegram_hotline_config_v1';
+    if (forceRefresh) {
+      this.invalidateClientCache('telegram_hotline');
+      this.inflightGetRequests.delete(cacheKey);
+    } else {
+      const cached = this.getCachedQuery<TelegramHotlineConfig>(cacheKey);
+      if (cached) return cached;
+    }
+
+    return this.dedupeGet(cacheKey, async () => {
+      try {
+        const { data, error } = await supabase
+          .from('notifications')
+          .select('id,message,created_at')
+          .eq('id', 'sys-telegram-hotline-config-v1')
+          .maybeSingle();
+
+        if (error || !data || !data.message) return null;
+        const parsed = JSON.parse(String(data.message)) as TelegramHotlineConfig;
+        if (!parsed || typeof parsed.telegramUrl !== 'string') return null;
+        this.setCachedQuery(cacheKey, parsed, 8_000);
+        return parsed;
+      } catch {
+        return null;
+      }
+    });
+  }
+
+  /**
+   * Upsert Telegram Hotline & Error Support Channel config to Supabase (`id = 'sys-telegram-hotline-config-v1'`)
+   * and broadcast immediately to all connected students & teachers.
+   */
+  static async upsertRemoteTelegramHotlineConfig(
+    config: TelegramHotlineConfig
+  ): Promise<boolean> {
+    if (this.notificationsTableStatus === 'missing') return false;
+    try {
+      this.invalidateClientCache('telegram_hotline');
+      this.inflightGetRequests.delete('telegram_hotline_config_v1');
+      const nowMs = config.updatedAtMs || Date.now();
+      const stampedConfig: TelegramHotlineConfig = {
+        ...config,
+        updatedAtMs: nowMs,
+      };
+
+      // Broadcast immediately in 0ms
+      this.notifyRealtimePeers('all');
+
+      const row = {
+        id: 'sys-telegram-hotline-config-v1',
+        user_id: LIBRARY_CONFIG_SYSTEM_USER_ID,
+        course_id: 'GLOBAL_HOTLINE',
+        course_code: 'HOTLINE',
+        course_title: 'Telegram Hotline & Error Support Config',
+        post_id: 'TELEGRAM_HOTLINE',
+        author_name: config.updatedBy || 'Admin',
+        author_role: 'admin',
+        title: config.channelTitle || 'Telegram Hotline Channel',
+        message: JSON.stringify(stampedConfig),
+        type: 'post',
+        is_read: true,
+        created_at: new Date(nowMs).toISOString(),
+        expires_at: new Date(nowMs + LIBRARY_ITEM_TTL_MS).toISOString(),
+      };
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { error } = await supabase.from('notifications').upsert([row], { onConflict: 'id' });
+        if (!error) {
+          this.invalidateClientCache('telegram_hotline');
+          this.notifyRealtimePeers('all');
+          return true;
+        }
+        if (attempt < 1) {
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+      return false;
     } catch {
       return false;
     }
@@ -5196,6 +5402,14 @@ export class SupabaseService {
    */
   static async upsertCourse(course: Course): Promise<{ success: boolean; error?: string }> {
     try {
+      const coursePatch: RealtimeCoursePatch = {
+        type: 'course_upsert',
+        courseId: course.id,
+        course,
+      };
+      this.invalidateClientCache('courses');
+      this.notifyRealtimePeers('course', { coursePatches: [coursePatch] });
+
       const row = {
         id: course.id,
         code: course.code,
@@ -5222,7 +5436,7 @@ export class SupabaseService {
       }
       this.recordSignature(sigKey, row);
       this.invalidateClientCache('courses');
-      this.notifyRealtimePeers('course');
+      this.notifyRealtimePeers('course', { coursePatches: [coursePatch] });
       return { success: true };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -5402,16 +5616,23 @@ export class SupabaseService {
    */
   static async upsertPost(post: CoursePost, parentCourse?: Course): Promise<boolean> {
     try {
+      const postPatch: RealtimePostPatch = {
+        type: 'post_upsert',
+        postId: post.id,
+        courseId: post.courseId,
+        post,
+      };
       const row = this.formatPostRow(post, false);
       const sigKey = `post:${post.id}`;
       if (!this.hasChangedSignature(sigKey, row)) {
         return true;
       }
       this.invalidateClientCache('posts');
+      this.notifyRealtimePeers('post', { postPatches: [postPatch] });
       const { error } = await supabase.from('posts').upsert(row, { onConflict: 'id' });
       if (!error) {
         this.recordSignature(sigKey, row);
-        this.notifyRealtimePeers('post');
+        this.notifyRealtimePeers('post', { postPatches: [postPatch] });
         return true;
       }
 
@@ -5425,7 +5646,7 @@ export class SupabaseService {
         const { error: retryFkErr } = await supabase.from('posts').upsert(row, { onConflict: 'id' });
         if (!retryFkErr) {
           this.recordSignature(sigKey, row);
-          this.notifyRealtimePeers('post');
+          this.notifyRealtimePeers('post', { postPatches: [postPatch] });
           return true;
         }
       }
@@ -5435,7 +5656,7 @@ export class SupabaseService {
       const { error: coreErr } = await supabase.from('posts').upsert(coreRow, { onConflict: 'id' });
       if (!coreErr) {
         this.recordSignature(sigKey, row);
-        this.notifyRealtimePeers('post');
+        this.notifyRealtimePeers('post', { postPatches: [postPatch] });
         return true;
       }
 
@@ -5567,26 +5788,57 @@ export class SupabaseService {
   }
 
   /**
-   * Upsert a quiz to Supabase SQL database
+   * Upsert a quiz to Supabase SQL database with 0ms Realtime embedded patch broadcast + 3-attempt retry
+   * so all Student, Co-Admin, and Admin devices see newly created/edited/opened/closed Exams simultaneously.
    */
-  static async upsertQuiz(quiz: Quiz): Promise<boolean> {
+  static async upsertQuiz(quiz: Quiz, parentCourse?: Course): Promise<boolean> {
+    const statusTs = quiz.statusUpdatedAtMs || Date.now();
+    const stampedQuiz: Quiz = {
+      ...quiz,
+      statusUpdatedAtMs: statusTs,
+    };
+    const quizPatch: RealtimeQuizPatch = {
+      type: 'quiz_upsert',
+      quizId: stampedQuiz.id,
+      courseId: stampedQuiz.courseId,
+      quiz: stampedQuiz,
+      statusUpdatedAtMs: statusTs,
+    };
+
     try {
       this.invalidateClientCache('quizzes');
-      const { error } = await supabase.from('quizzes').upsert(
-        {
-          id: quiz.id,
-          course_id: quiz.courseId,
-          title: quiz.title,
-          time_limit_minutes: quiz.durationMinutes || 20,
-          passing_score: quiz.passingScore ?? 60,
-          questions: this.encodeQuizQuestionsWithMeta(quiz),
-        },
-        { onConflict: 'id' }
-      );
-      if (!error) {
-        this.notifyRealtimePeers('quiz');
+      // 1. Broadcast 0ms embedded Realtime WebSocket patch immediately so all online students/teachers update in <40ms!
+      this.notifyRealtimePeers('quiz', { quizPatches: [quizPatch] });
+
+      const row = {
+        id: stampedQuiz.id,
+        course_id: stampedQuiz.courseId,
+        title: stampedQuiz.title,
+        time_limit_minutes: stampedQuiz.durationMinutes || 20,
+        passing_score: stampedQuiz.passingScore ?? 60,
+        questions: this.encodeQuizQuestionsWithMeta(stampedQuiz),
+      };
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { error } = await supabase.from('quizzes').upsert(row, { onConflict: 'id' });
+        if (!error) {
+          this.invalidateClientCache('quizzes');
+          this.notifyRealtimePeers('quiz', { quizPatches: [quizPatch] });
+          return true;
+        }
+        // If foreign key violation on course_id (23503), ensure parentCourse is upserted first
+        if (
+          parentCourse &&
+          (error.code === '23503' ||
+            (error.message && error.message.toLowerCase().includes('foreign key')))
+        ) {
+          await this.upsertCourse(parentCourse);
+        }
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+        }
       }
-      return !error;
+      return false;
     } catch {
       return false;
     }
@@ -5599,10 +5851,17 @@ export class SupabaseService {
     try {
       this.invalidateClientCache('quizzes');
       this.invalidateClientCache('quiz_submissions');
+      this.notifyRealtimePeers('delete', {
+        deletedIds: [quizId],
+        quizPatches: [{ type: 'quiz_delete', quizId }],
+      });
       await supabase.from('quiz_submissions').delete().eq('quiz_id', quizId);
       const { error } = await supabase.from('quizzes').delete().eq('id', quizId);
       if (!error) {
-        this.notifyRealtimePeers('delete', { deletedIds: [quizId] });
+        this.notifyRealtimePeers('delete', {
+          deletedIds: [quizId],
+          quizPatches: [{ type: 'quiz_delete', quizId }],
+        });
       }
       return !error;
     } catch {
@@ -5616,8 +5875,18 @@ export class SupabaseService {
    * so retakes overwrite the existing row and never bloat Supabase database storage.
    */
   static async upsertQuizSubmission(sub: QuizSubmission): Promise<boolean> {
+    const subPatch: RealtimeQuizPatch = {
+      type: 'quiz_submission_upsert',
+      quizId: sub.quizId,
+      courseId: sub.courseId,
+      studentId: sub.studentId,
+      submissionId: sub.id,
+      submission: sub,
+    };
     try {
       this.invalidateClientCache('quiz_submissions');
+      this.notifyRealtimePeers('quiz_submission', { quizPatches: [subPatch] });
+
       const answersPayload: Record<string, unknown> = {
         ...(sub.answers || {}),
         __sub_meta__: {
@@ -5636,22 +5905,29 @@ export class SupabaseService {
           submittedAtMs: sub.submittedAtMs || Date.now(),
         },
       };
-      const { error } = await supabase.from('quiz_submissions').upsert(
-        {
-          id: sub.id,
-          quiz_id: sub.quizId,
-          student_id: sub.studentId,
-          score: sub.score,
-          passed: sub.passed,
-          answers: answersPayload,
-          submitted_at: new Date(sub.submittedAtMs || Date.now()).toISOString(),
-        },
-        { onConflict: 'id' }
-      );
-      if (!error) {
-        this.notifyRealtimePeers('quiz_submission');
+      const row = {
+        id: sub.id,
+        quiz_id: sub.quizId,
+        student_id: sub.studentId,
+        score: sub.score,
+        passed: sub.passed,
+        answers: answersPayload,
+        submitted_at: new Date(sub.submittedAtMs || Date.now()).toISOString(),
+      };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { error } = await supabase
+          .from('quiz_submissions')
+          .upsert(row, { onConflict: 'id' });
+        if (!error) {
+          this.invalidateClientCache('quiz_submissions');
+          this.notifyRealtimePeers('quiz_submission', { quizPatches: [subPatch] });
+          return true;
+        }
+        if (attempt < 1) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
       }
-      return !error;
+      return false;
     } catch {
       return false;
     }
@@ -5663,12 +5939,19 @@ export class SupabaseService {
   static async deleteQuizSubmission(submissionId: string): Promise<boolean> {
     try {
       this.invalidateClientCache('quiz_submissions');
+      this.notifyRealtimePeers('delete', {
+        deletedIds: [submissionId],
+        quizPatches: [{ type: 'quiz_submission_delete', submissionId }],
+      });
       const { error } = await supabase
         .from('quiz_submissions')
         .delete()
         .eq('id', submissionId);
       if (!error) {
-        this.notifyRealtimePeers('delete', { deletedIds: [submissionId] });
+        this.notifyRealtimePeers('delete', {
+          deletedIds: [submissionId],
+          quizPatches: [{ type: 'quiz_submission_delete', submissionId }],
+        });
       }
       return !error;
     } catch {
@@ -5799,24 +6082,44 @@ export class SupabaseService {
         }
       }
 
+      // Broadcast 0ms embedded patch immediately before HTTP round-trip so all devices update instantaneously
+      this.notifyRealtimePeers('attendance', {
+        attendancePatches: [
+          {
+            type: 'session_upsert',
+            sessionId: sessionToEncode.id,
+            courseId: sessionToEncode.courseId,
+            session: sessionToEncode,
+            statusUpdatedAtMs: resolvedStatusMs,
+          },
+        ],
+      });
+
       let writeOk = false;
-      const { error } = await supabase
-        .from('attendance_sessions')
-        .upsert(row, { onConflict: 'id' });
-      if (!error) {
-        writeOk = true;
-      } else if (existingRow) {
-        // If only updating an existing row, try targeted .update() as fallback
-        const { error: updErr } = await supabase
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { error } = await supabase
           .from('attendance_sessions')
-          .update({
-            is_open: resolvedIsOpen,
-            opened_by: encodeAttendanceOpenedBy(sessionToEncode),
-            records: mergedRecords,
-          })
-          .eq('id', session.id);
-        if (!updErr) {
+          .upsert(row, { onConflict: 'id' });
+        if (!error) {
           writeOk = true;
+          break;
+        } else if (existingRow) {
+          // If only updating an existing row, try targeted .update() as fallback
+          const { error: updErr } = await supabase
+            .from('attendance_sessions')
+            .update({
+              is_open: resolvedIsOpen,
+              opened_by: encodeAttendanceOpenedBy(sessionToEncode),
+              records: mergedRecords,
+            })
+            .eq('id', session.id);
+          if (!updErr) {
+            writeOk = true;
+            break;
+          }
+        }
+        if (attempt < 1) {
+          await new Promise((r) => setTimeout(r, 400));
         }
       }
 

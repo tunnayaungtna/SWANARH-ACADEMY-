@@ -24,6 +24,7 @@ import { SelectionDictionaryTrigger } from './components/SelectionDictionaryTrig
 import { DigitalIdCardModal } from './components/DigitalIdCardModal';
 import { StudyNotebookModal } from './components/StudyNotebookModal';
 import { LiveOnlineRadarModal } from './components/LiveOnlineRadarModal';
+import { TelegramHotlineModal } from './components/TelegramHotlineModal';
 import {
   dispatchDeviceNotification,
   DeviceAlertPayload,
@@ -55,6 +56,7 @@ import {
   X,
   Award,
   NotebookPen,
+  Send,
 } from 'lucide-react';
 
 export default function App() {
@@ -101,6 +103,7 @@ export default function App() {
   const [showDigitalIdCardModal, setShowDigitalIdCardModal] = useState(false);
   const [showStudyNotebookModal, setShowStudyNotebookModal] = useState(false);
   const [showOnlineRadarModal, setShowOnlineRadarModal] = useState(false);
+  const [showTelegramHotlineModal, setShowTelegramHotlineModal] = useState(false);
   const [onlineUsers, setOnlineUsers] = useState<OnlinePresenceUser[]>(() =>
     SupabaseService.getOnlinePresenceUsers()
   );
@@ -131,6 +134,7 @@ export default function App() {
   useBackHandler(showDigitalIdCardModal, () => setShowDigitalIdCardModal(false));
   useBackHandler(showStudyNotebookModal, () => setShowStudyNotebookModal(false));
   useBackHandler(showOnlineRadarModal, () => setShowOnlineRadarModal(false));
+  useBackHandler(showTelegramHotlineModal, () => setShowTelegramHotlineModal(false));
 
   const handleOpenDictionary = (initialWord?: string) => {
     setDictionaryInitialQuery(initialWord ? initialWord.trim() : '');
@@ -244,20 +248,6 @@ export default function App() {
     // Instant Realtime Broadcast + Postgres Changes subscription across all accounts & devices
     // Smartly routes each Realtime event to the affected table(s) and dispatches live update events to active modals/tabs
     const unsubscribeRealtime = SupabaseService.subscribeToRealtimeChanges((payload) => {
-      const deletedChanged = ClassroomDB.applyRemoteDeletions(payload);
-      const attPatchChanged = ClassroomDB.applyRealtimeAttendancePatches(
-        payload?.attendancePatches
-      );
-      const notePatchChanged = ClassroomDB.applyRealtimePrivateNotePatches(
-        payload?.privateNotePatches
-      );
-      if (deletedChanged || attPatchChanged || notePatchChanged) {
-        refreshData();
-      }
-      if (navigator.onLine === false) return;
-      const loggedUser = ClassroomDB.getCurrentUser();
-      if (!loggedUser) return;
-
       const kinds =
         payload?.kinds && payload.kinds.length > 0
           ? payload.kinds
@@ -271,6 +261,36 @@ export default function App() {
           new CustomEvent('classroom-realtime-sync', { detail: { kinds } })
         );
       };
+
+      const deletedChanged = ClassroomDB.applyRemoteDeletions(payload);
+      const attPatchChanged = ClassroomDB.applyRealtimeAttendancePatches(
+        payload?.attendancePatches
+      );
+      const notePatchChanged = ClassroomDB.applyRealtimePrivateNotePatches(
+        payload?.privateNotePatches
+      );
+      const quizPatchChanged = ClassroomDB.applyRealtimeQuizPatches(
+        payload?.quizPatches
+      );
+      const coursePatchChanged = ClassroomDB.applyRealtimeCoursePatches(
+        payload?.coursePatches
+      );
+      const postPatchChanged = ClassroomDB.applyRealtimePostPatches(
+        payload?.postPatches
+      );
+      if (
+        deletedChanged ||
+        attPatchChanged ||
+        notePatchChanged ||
+        quizPatchChanged ||
+        coursePatchChanged ||
+        postPatchChanged
+      ) {
+        notifyActiveComponents();
+      }
+      if (navigator.onLine === false) return;
+      const loggedUser = ClassroomDB.getCurrentUser();
+      if (!loggedUser) return;
 
       if (kinds.includes('library') || kinds.includes('all')) {
         ClassroomDB.syncLibraryFromCloud(undefined, true).then((libChanged) => {
@@ -291,9 +311,18 @@ export default function App() {
       }
 
       if (kinds.includes('quiz') || kinds.includes('quiz_submission') || kinds.includes('all')) {
-        ClassroomDB.syncQuizzesFromCloud(true).then((qzChanged) => {
-          if (qzChanged) notifyActiveComponents();
-        });
+        const hasQuizPatches = Boolean(payload?.quizPatches && payload.quizPatches.length > 0);
+        if (hasQuizPatches) {
+          setTimeout(() => {
+            ClassroomDB.syncQuizzesFromCloud(true).then((qzChanged) => {
+              if (qzChanged) notifyActiveComponents();
+            });
+          }, 350);
+        } else {
+          ClassroomDB.syncQuizzesFromCloud(true).then((qzChanged) => {
+            if (qzChanged) notifyActiveComponents();
+          });
+        }
         if (
           kinds.length === 1 &&
           (kinds[0] === 'quiz' || kinds[0] === 'quiz_submission')
@@ -897,6 +926,7 @@ export default function App() {
             });
           }}
           onOpenArchitecture={() => setShowArchitectureModal(true)}
+          onOpenTelegramHotline={() => setShowTelegramHotlineModal(true)}
           theme={theme}
           onToggleTheme={handleToggleTheme}
         />
@@ -905,6 +935,16 @@ export default function App() {
             <SecurityArchitectureModal
               isOpen={showArchitectureModal}
               onClose={() => setShowArchitectureModal(false)}
+            />
+          </Suspense>
+        )}
+        {showTelegramHotlineModal && (
+          <Suspense fallback={null}>
+            <TelegramHotlineModal
+              isOpen={showTelegramHotlineModal}
+              onClose={() => setShowTelegramHotlineModal(false)}
+              currentUser={null}
+              activeCourse={null}
             />
           </Suspense>
         )}
@@ -931,6 +971,7 @@ export default function App() {
           onOpenDigitalIdCard={() => setShowDigitalIdCardModal(true)}
           onOpenStudyNotebook={() => setShowStudyNotebookModal(true)}
           onOpenOnlineRadar={() => setShowOnlineRadarModal(true)}
+          onOpenTelegramHotline={() => setShowTelegramHotlineModal(true)}
           onlineCount={Math.max(1, onlineUsers.length)}
           onResetData={handleResetData}
           onNavigateHome={() => setSelectedCourse(null)}
@@ -1181,6 +1222,15 @@ export default function App() {
                       <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
                     </span>
                     <span className="truncate">🟢 Online ({Math.max(1, onlineUsers.length)} ဦး)</span>
+                  </button>
+
+                  <button
+                    onClick={() => setShowTelegramHotlineModal(true)}
+                    className="neu-btn flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 text-sky-800 dark:text-sky-300 text-xs font-extrabold rounded-xl cursor-pointer border border-sky-500/30 bg-sky-50/45 dark:bg-sky-950/35 sm:flex-1 lg:flex-initial"
+                    title="✈️ Telegram Hotline Channel (Classroom Error သို့မဟုတ် အကောင့်အခက်အခဲရှိပါက ဆက်သွယ်ရန်)"
+                  >
+                    <Send className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span className="truncate">✈️ Telegram Hotline</span>
                   </button>
 
                   {currentUser.role === 'student' && currentUser.rulesAccepted && (
@@ -1837,6 +1887,16 @@ export default function App() {
             allUsers={allUsers}
             courses={courses}
             onlineUsers={onlineUsers}
+            activeCourse={selectedCourse}
+          />
+        )}
+
+        {/* Telegram Hotline Channel & Classroom Error Support Modal */}
+        {showTelegramHotlineModal && (
+          <TelegramHotlineModal
+            isOpen={showTelegramHotlineModal}
+            onClose={() => setShowTelegramHotlineModal(false)}
+            currentUser={currentUser}
             activeCourse={selectedCourse}
           />
         )}
