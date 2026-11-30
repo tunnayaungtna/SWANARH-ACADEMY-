@@ -205,6 +205,10 @@ export default function App() {
           currentUrl.searchParams.delete('wake');
           window.history.replaceState({}, '', currentUrl.toString());
         }
+        if (sessionStorage.getItem('swanarh_wake_update_sync')) {
+          isWakeUpdateReload = true;
+          sessionStorage.removeItem('swanarh_wake_update_sync');
+        }
       } catch {
         // ignore
       }
@@ -213,6 +217,9 @@ export default function App() {
       if (loggedUser) {
         if (isWakeUpdateReload) {
           ClassroomDB.purgeStaleCacheAndForceSync().then(() => {
+            if (!ClassroomDB.getCurrentUser()) {
+              ClassroomDB.setCurrentUser(loggedUser);
+            }
             refreshData();
           });
         } else {

@@ -56,15 +56,28 @@ export async function performQuickUpdateAndSync(
 
 /**
  * Performs a full application shell & Service Worker cache refresh while wiping stale
- * classroom caches and preserving the user's login session and attendance check-in ledger.
+ * classroom caches and strictly preserving the user's login session and attendance check-in ledger.
  */
 export async function performFullAppVersionUpdate(
-  _onDataRefreshed?: () => void
+  onDataRefreshed?: () => void
 ): Promise<void> {
+  const snapshotUser = ClassroomDB.getCurrentUser();
   try {
-    // Clear stale local/query caches in 0ms before reloading; the reloaded page (?wake=)
-    // immediately executes a single authoritative purgeStaleCacheAndForceSync() pass!
+    // 1. Lock and re-seal the current user session while clearing stale query/cache markers
     ClassroomDB.prepareStaleCachePurgeForReload();
+
+    // 2. Pull authoritative cloud state (Courses, Posts, Library, Attendance, Profiles) while preserving session
+    await ClassroomDB.purgeStaleCacheAndForceSync().catch(() => false);
+
+    // 3. Re-verify session integrity after cloud sync so the user is NEVER logged out
+    if (snapshotUser && !ClassroomDB.getCurrentUser()) {
+      ClassroomDB.setCurrentUser(snapshotUser);
+    }
+
+    if (onDataRefreshed) {
+      onDataRefreshed();
+    }
+
     if (typeof window !== 'undefined') {
       if ('serviceWorker' in navigator) {
         const registrations = await navigator.serviceWorker.getRegistrations();
@@ -83,13 +96,25 @@ export async function performFullAppVersionUpdate(
         await Promise.allSettled(keys.map((k) => caches.delete(k)));
       }
 
+      // Final session seal check right before navigation reload
+      if (snapshotUser && !ClassroomDB.getCurrentUser()) {
+        ClassroomDB.setCurrentUser(snapshotUser);
+      }
+
       const url = new URL(window.location.href);
       url.searchParams.set('wake', String(Date.now()));
       window.location.replace(url.toString());
     }
   } catch {
+    if (snapshotUser && !ClassroomDB.getCurrentUser()) {
+      ClassroomDB.setCurrentUser(snapshotUser);
+    }
+    if (onDataRefreshed) {
+      onDataRefreshed();
+    }
     if (typeof window !== 'undefined') {
       window.location.reload();
     }
   }
 }
+

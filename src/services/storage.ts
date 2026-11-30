@@ -1335,9 +1335,62 @@ export class ClassroomDB {
     const storedUser = this.getItem<User | null>(STORAGE_KEYS.CURRENT_USER, null);
     if (!storedUser || !storedUser.id) return null;
 
+    let storedSeal = '';
+    try {
+      storedSeal = localStorage.getItem(STORAGE_KEYS.SESSION_SEAL) || '';
+    } catch {
+      this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
+      return null;
+    }
+
+    const storedUserSealValid =
+      Boolean(storedSeal) &&
+      (verifySessionIntegritySeal(
+        storedUser.id,
+        storedUser.role,
+        storedUser.username,
+        storedSeal
+      ) ||
+        verifySessionIntegritySeal(
+          storedUser.id,
+          storedUser.role,
+          (storedUser.username || '').trim().toLowerCase(),
+          storedSeal
+        ));
+
     // Verify user still exists in database and verify HMAC-SHA256 Session Seal against DevTools role tampering
     const allUsers = this.getAllUsers();
-    const freshUser = allUsers.find((u) => u.id === storedUser.id);
+    const storedUName = (storedUser.username || '').trim().replace(/^@+/, '').toLowerCase();
+    const storedEmail = (storedUser.email || '').trim().toLowerCase();
+
+    let freshUser =
+      allUsers.find((u) => u.id === storedUser.id) ||
+      allUsers.find((u) => {
+        if (u.role !== storedUser.role) return false;
+        const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
+        const uEmail = (u.email || '').trim().toLowerCase();
+        if (storedUName && storedUName !== 'user' && uName === storedUName) return true;
+        if (storedEmail && uEmail === storedEmail) return true;
+        return false;
+      });
+
+    // Self-heal: if storedUser has a valid cryptographic SESSION_SEAL (not logged out via logout() or forceLocalLogoutWithReason()),
+    // but was temporarily filtered or missing from STORAGE_KEYS.USERS during an Update App & Sync pass, restore storedUser!
+    if (!freshUser && storedUserSealValid) {
+      this.unmarkDeletedId(storedUser.id);
+      this.unmarkDeletedUserMeta(storedUser.username, storedUser.email);
+      const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
+      const existingRaw = rawUsers.find((u) => u.id === storedUser.id);
+      const restoredUser: User = existingRaw
+        ? { ...existingRaw, ...storedUser, role: storedUser.role }
+        : { ...storedUser };
+      const nextUsers = existingRaw
+        ? rawUsers.map((u) => (u.id === storedUser.id ? restoredUser : u))
+        : [...rawUsers, restoredUser];
+      this.setItem(STORAGE_KEYS.USERS, nextUsers);
+      freshUser = restoredUser;
+    }
+
     if (!freshUser || storedUser.role !== freshUser.role) {
       this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
       try {
@@ -1349,26 +1402,51 @@ export class ClassroomDB {
       return null;
     }
 
-    try {
-      const storedSeal = localStorage.getItem(STORAGE_KEYS.SESSION_SEAL);
-      if (
-        !storedSeal ||
-        !verifySessionIntegritySeal(
+    const freshUserSealValid =
+      Boolean(storedSeal) &&
+      (verifySessionIntegritySeal(
+        freshUser.id,
+        freshUser.role,
+        freshUser.username,
+        storedSeal
+      ) ||
+        verifySessionIntegritySeal(
           freshUser.id,
           freshUser.role,
-          freshUser.username,
+          (freshUser.username || '').trim().toLowerCase(),
           storedSeal
-        )
-      ) {
-        // Session or role was tampered with or missing seal in DevTools localStorage!
-        this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
+        ));
+
+    if (!freshUserSealValid && !storedUserSealValid) {
+      // Session or role was tampered with or missing seal in DevTools localStorage!
+      this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
+      try {
         localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
         localStorage.removeItem(STORAGE_KEYS.SESSION_SEAL);
-        return null;
+      } catch {
+        // ignore
       }
-    } catch {
-      this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
       return null;
+    }
+
+    // Keep CURRENT_USER and SESSION_SEAL aligned if freshUser had its canonical ID or username normalized during cloud sync
+    if (
+      !freshUserSealValid ||
+      freshUser.id !== storedUser.id ||
+      freshUser.username !== storedUser.username
+    ) {
+      const { password: _p, ...safeSessionUser } = freshUser;
+      this.setItem(STORAGE_KEYS.CURRENT_USER, safeSessionUser);
+      try {
+        const refreshedSeal = computeSessionIntegritySeal(
+          freshUser.id,
+          freshUser.role,
+          freshUser.username
+        );
+        localStorage.setItem(STORAGE_KEYS.SESSION_SEAL, refreshedSeal);
+      } catch {
+        // ignore
+      }
     }
 
     const { password: _pwd, ...safeUser } = freshUser;
@@ -1385,6 +1463,8 @@ export class ClassroomDB {
         // ignore
       }
     } else {
+      this.unmarkDeletedId(user.id);
+      this.unmarkDeletedUserMeta(user.username, user.email);
       const { password: _pwd, ...safeSessionUser } = user;
       this.setItem(STORAGE_KEYS.CURRENT_USER, safeSessionUser);
       try {
@@ -1689,16 +1769,14 @@ export class ClassroomDB {
     this.setCurrentUser(stampedUser);
     SupabaseService.resumeRealtimeConnection();
     if (stampedUser.role === 'student') {
-      // Only write to Supabase if the student's activeDeviceId actually changed (saves 1 SQL UPDATE on every repeat login!)
-      if (!isSameStudentDeviceSession) {
-        try {
-          SupabaseService.upsertProfile(stampedUser, false, {
-            silentRealtime: true,
-            sessionLockOnly: true,
-          }).catch(() => {});
-        } catch {
-          // ignore
-        }
+      // Always persist the student's activeDeviceId to Supabase on login so 'Update App & Sync' never sees a stale LOGGED_OUT state
+      try {
+        SupabaseService.upsertProfile(stampedUser, true, {
+          silentRealtime: true,
+          sessionLockOnly: true,
+        }).catch(() => {});
+      } catch {
+        // ignore
       }
     } else if (stampedUser.role === 'admin' || stampedUser.role === 'co_admin') {
       this.recordAuditLog({
@@ -4249,6 +4327,7 @@ export class ClassroomDB {
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem('classroom_pull_ts_v1');
+        localStorage.removeItem('classroom_os_pull_meta_v2');
       } catch {
         // ignore
       }
@@ -4256,8 +4335,9 @@ export class ClassroomDB {
   }
 
   /**
-   * Clears stale local/query caches and student deletion markers in 0ms without making network calls.
-   * Used right before a full browser reload so the post-reload boot performs a single clean pull.
+   * Clears stale local/query caches and student deletion markers in 0ms without making network calls,
+   * while strictly locking and re-sealing the currently logged-in user's session so "Update App & Sync"
+   * NEVER triggers an accidental auto-logout.
    */
   static prepareStaleCachePurgeForReload(): void {
     const loggedUser = this.getCurrentUser();
@@ -4269,11 +4349,60 @@ export class ClassroomDB {
         localStorage.removeItem('classroom_cloud_confirmed_att_v1');
         localStorage.removeItem('classroom_cloud_confirmed_posts_v1');
         localStorage.removeItem('classroom_cloud_confirmed_users_v1');
+        localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_ATTENDANCE);
+        localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_POSTS);
+        localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_USERS);
+        localStorage.removeItem(STORAGE_KEYS.KICK_REASON);
+        sessionStorage.setItem('swanarh_wake_update_sync', String(Date.now()));
         if (!loggedUser || loggedUser.role === 'student') {
           this.setItem(STORAGE_KEYS.DELETED_IDS, []);
         }
       } catch {
         // ignore
+      }
+    }
+
+    if (loggedUser) {
+      this.unmarkDeletedId(loggedUser.id);
+      this.unmarkDeletedUserMeta(loggedUser.username, loggedUser.email);
+      const localDeviceId = this.getDeviceId();
+      const sessionToken =
+        this.getSessionToken() ||
+        loggedUser.activeSessionToken ||
+        this.generateAndSaveSessionToken();
+      const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
+      const existingIdx = rawUsers.findIndex((u) => u.id === loggedUser.id);
+      const baseUser = existingIdx >= 0 ? rawUsers[existingIdx] : loggedUser;
+      const protectedUser: User = {
+        ...baseUser,
+        ...loggedUser,
+        password: baseUser.password || loggedUser.password,
+        ...(loggedUser.role === 'student'
+          ? {
+              activeDeviceId: localDeviceId,
+              activeSessionToken: sessionToken,
+              sessionUpdatedAtMs: Date.now(),
+            }
+          : {}),
+      };
+      if (existingIdx >= 0) {
+        rawUsers[existingIdx] = protectedUser;
+      } else {
+        rawUsers.push(protectedUser);
+      }
+      this.setItem(STORAGE_KEYS.USERS, rawUsers);
+      this.markLocalWrite(protectedUser.id);
+      this.setCurrentUser(protectedUser);
+
+      if (protectedUser.role === 'student') {
+        try {
+          SupabaseService.upsertProfile(protectedUser, true, {
+            silentRealtime: true,
+            sessionLockOnly: true,
+          }).catch(() => {});
+        } catch {
+          // ignore
+        }
       }
     }
   }
@@ -4284,8 +4413,23 @@ export class ClassroomDB {
    * delta signatures, and student check-in ledger, then pulls fresh authoritative state from Supabase in 1 pass.
    */
   static async purgeStaleCacheAndForceSync(): Promise<boolean> {
+    const snapshotUser = this.getCurrentUser();
     this.prepareStaleCachePurgeForReload();
-    const pulled = await this.pullFromSupabase({ force: true, cleanReplace: true });
+    const [pulled] = await Promise.all([
+      this.pullFromSupabase({ force: true, cleanReplace: true }),
+      this.syncLibraryFromCloud(undefined, true).catch(() => false),
+      this.syncBookDeliveriesFromCloud(true).catch(() => false),
+    ]);
+    if (snapshotUser && !this.getCurrentUser()) {
+      // Guarantee that an explicit "Update App & Sync" action never drops the active user session
+      try {
+        localStorage.removeItem(STORAGE_KEYS.KICK_REASON);
+      } catch {
+        // ignore
+      }
+      this.markLocalWrite(snapshotUser.id);
+      this.setCurrentUser(snapshotUser);
+    }
     return Boolean(pulled);
   }
 
@@ -4391,6 +4535,7 @@ export class ClassroomDB {
             const isUnconfirmedNewUser =
               !this.isInitialDemoUserId(u.id) && !cloudConfirmedUsers.has(u.id);
             if (
+              u.id === loggedUser?.id ||
               remoteProfileIds.has(u.id) ||
               this.isRecentLocalWrite(u.id) ||
               isUnconfirmedNewUser ||
@@ -4423,9 +4568,22 @@ export class ClassroomDB {
               if (u.email) newlyDeletedEmails.push(u.email);
             }
           });
+          const loggedUNameOnly = (loggedUser?.username || '').trim().replace(/^@+/, '').toLowerCase();
+          const loggedEmailOnly = (loggedUser?.email || '').trim().toLowerCase();
           remoteProfiles.forEach((ru) => {
-            if (this.isUserDeleted(ru, deletedSet, deletedMeta)) return;
-            const existing = userMap.get(ru.id);
+            const isLoggedAccountMatch =
+              Boolean(loggedUser) &&
+              (ru.id === loggedUser!.id ||
+                (ru.role === loggedUser!.role &&
+                  ((loggedUNameOnly &&
+                    loggedUNameOnly !== 'user' &&
+                    (ru.username || '').trim().replace(/^@+/, '').toLowerCase() ===
+                      loggedUNameOnly) ||
+                    (loggedEmailOnly &&
+                      (ru.email || '').trim().toLowerCase() === loggedEmailOnly))));
+            if (!isLoggedAccountMatch && this.isUserDeleted(ru, deletedSet, deletedMeta)) return;
+            const existing =
+              userMap.get(ru.id) || (isLoggedAccountMatch && loggedUser ? userMap.get(loggedUser.id) : undefined);
             const resolvedAvatar =
               ru.role !== 'admin'
                 ? ''
@@ -4438,7 +4596,7 @@ export class ClassroomDB {
               : ru.mustChangePassword !== undefined
               ? Boolean(ru.mustChangePassword)
               : Boolean(existing?.mustChangePassword);
-            userMap.set(ru.id, {
+            const mergedProfile: User = {
               ...existing,
               ...ru,
               activeDeviceId: ru.activeDeviceId,
@@ -4456,7 +4614,12 @@ export class ClassroomDB {
                 ru.role,
                 ru.id
               ),
-            });
+            };
+            userMap.set(ru.id, mergedProfile);
+            if (isLoggedAccountMatch && loggedUser && ru.id !== loggedUser.id) {
+              userMap.delete(loggedUser.id);
+              this.setCurrentUser(mergedProfile);
+            }
           });
           if (newlyDiscoveredRemoteDeletions.length > 0) {
             this.recordDeletedIds(newlyDiscoveredRemoteDeletions);
@@ -4791,6 +4954,7 @@ export class ClassroomDB {
             if (
               !cloudActive ||
               isFreshUnseededRemoteDb ||
+              u.id === loggedUser?.id ||
               remoteProfileIds.has(u.id) ||
               this.isRecentLocalWrite(u.id) ||
               isUnconfirmedNewUser ||
@@ -4824,18 +4988,32 @@ export class ClassroomDB {
             }
           });
 
+          const loggedUName = (loggedUser?.username || '').trim().replace(/^@+/, '').toLowerCase();
+          const loggedEmail = (loggedUser?.email || '').trim().toLowerCase();
+
           remoteProfiles.forEach((ru) => {
-            if (deletedSet.has(ru.id)) {
+            const isLoggedAccountMatch =
+              Boolean(loggedUser) &&
+              (ru.id === loggedUser!.id ||
+                (ru.role === loggedUser!.role &&
+                  ((loggedUName &&
+                    loggedUName !== 'user' &&
+                    (ru.username || '').trim().replace(/^@+/, '').toLowerCase() === loggedUName) ||
+                    (loggedEmail && (ru.email || '').trim().toLowerCase() === loggedEmail))));
+
+            if (!isLoggedAccountMatch && deletedSet.has(ru.id)) {
               if (!isStudentLightweight && !this.purgedRemoteIds.has(ru.id)) {
                 this.purgedRemoteIds.add(ru.id);
                 SupabaseService.deleteProfile(ru.id, ru.username, ru.email).catch(() => {});
               }
               return;
             }
-            if (this.isUserDeleted(ru, deletedSet, deletedMeta)) {
+            if (!isLoggedAccountMatch && this.isUserDeleted(ru, deletedSet, deletedMeta)) {
               return;
             }
-            const existing = userMap.get(ru.id);
+            const existing =
+              userMap.get(ru.id) ||
+              (isLoggedAccountMatch && loggedUser ? userMap.get(loggedUser.id) : undefined);
             const resolvedAvatar =
               ru.role !== 'admin'
                 ? ''
@@ -4868,6 +5046,10 @@ export class ClassroomDB {
               ),
             };
             userMap.set(ru.id, mergedProfile);
+            if (isLoggedAccountMatch && loggedUser && ru.id !== loggedUser.id) {
+              userMap.delete(loggedUser.id);
+              this.setCurrentUser(mergedProfile);
+            }
             latestAvatarByUserId.set(ru.id, resolvedAvatar);
           });
           const merged = Array.from(userMap.values());
@@ -4885,34 +5067,64 @@ export class ClassroomDB {
         }
 
         // Single-Device Session Verification:
-        // - Deleted accounts are logged out for any role.
+        // - Explicitly deleted accounts are logged out via Realtime `applyRemoteDeletions`.
         // - Single-Device Lock (1 Account = 1 Device Only) is enforced STRICTLY for 'student' accounts only!
         // - Admin and Co-Admin accounts can stay logged in on multiple devices simultaneously.
-        if (loggedUser) {
+        const currentActiveUser = this.getCurrentUser() || loggedUser;
+        if (currentActiveUser) {
+          const activeUName = (currentActiveUser.username || '')
+            .trim()
+            .replace(/^@+/, '')
+            .toLowerCase();
+          const activeEmail = (currentActiveUser.email || '').trim().toLowerCase();
           const remoteUserForSession =
-            (remoteProfiles && remoteProfiles.find((ru) => ru.id === loggedUser.id)) ||
+            (remoteProfiles &&
+              remoteProfiles.find((ru) => {
+                if (ru.id === currentActiveUser.id) return true;
+                if (ru.role !== currentActiveUser.role) return false;
+                const ruName = (ru.username || '').trim().replace(/^@+/, '').toLowerCase();
+                const ruEmail = (ru.email || '').trim().toLowerCase();
+                if (activeUName && activeUName !== 'user' && ruName === activeUName) return true;
+                if (activeEmail && ruEmail === activeEmail) return true;
+                return false;
+              })) ||
             singleLoggedProfile;
 
           if (
             remoteProfiles &&
             remoteProfiles.length > 0 &&
             !remoteUserForSession &&
-            !this.isRecentLocalWrite(loggedUser.id)
+            !cleanReplace &&
+            !this.isRecentLocalWrite(currentActiveUser.id)
           ) {
-            this.forceLocalLogoutWithReason(
-              'သင်၏ အကောင့်သည် စနစ်မှ ဖယ်ရှားခံထားရသဖြင့် အလိုအလျောက် Logout ထွက်ပေးထားပါသည်။'
-            );
-            updated = true;
-          } else if (remoteUserForSession && loggedUser.role === 'student') {
+            // If the logged-in account is missing from remoteProfiles (e.g. initial/local profile not yet in Supabase),
+            // push it to Supabase instead of falsely logging out the active user!
+            if (!deletedSet.has(currentActiveUser.id)) {
+              try {
+                const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
+                const fullLocalUser =
+                  rawUsers.find((u) => u.id === currentActiveUser.id) || currentActiveUser;
+                SupabaseService.upsertProfile(fullLocalUser, true, {
+                  silentRealtime: true,
+                }).catch(() => {});
+              } catch {
+                // ignore
+              }
+            }
+          } else if (remoteUserForSession && currentActiveUser.role === 'student') {
             const localDeviceId = this.getDeviceId();
             const remoteDevId = remoteUserForSession.activeDeviceId || '';
 
-            if (!remoteDevId) {
-              // Claim single-device lock for existing student session
+            if (
+              !remoteDevId ||
+              remoteDevId === 'LOGGED_OUT' ||
+              cleanReplace
+            ) {
+              // Claim or re-confirm single-device lock for the active student session on this device
               const token = this.getSessionToken() || this.generateAndSaveSessionToken();
               const allUsers = this.getAllUsers();
-              const idx = allUsers.findIndex((u) => u.id === loggedUser.id);
-              const fullUser = idx >= 0 ? allUsers[idx] : loggedUser;
+              const idx = allUsers.findIndex((u) => u.id === currentActiveUser.id);
+              const fullUser = idx >= 0 ? allUsers[idx] : currentActiveUser;
               const claimedUser: User = {
                 ...fullUser,
                 avatar: '',
@@ -4926,21 +5138,13 @@ export class ClassroomDB {
               }
               this.markLocalWrite(claimedUser.id);
               this.setCurrentUser(claimedUser);
-              SupabaseService.upsertProfile(claimedUser, false, {
+              SupabaseService.upsertProfile(claimedUser, true, {
                 silentRealtime: true,
                 sessionLockOnly: true,
               }).catch(() => {});
             } else if (
-              remoteDevId === 'LOGGED_OUT' &&
-              !this.isRecentLocalWrite(loggedUser.id)
-            ) {
-              this.forceLocalLogoutWithReason(
-                'သင်၏ အကောင့်သည် Logout ပြုလုပ်ထားသဖြင့် ကျေးဇူးပြု၍ ပြန်လည်ဝင်ရောက်ပေးပါ။'
-              );
-              updated = true;
-            } else if (
               remoteDevId !== localDeviceId &&
-              !this.isRecentLocalWrite(loggedUser.id)
+              !this.isRecentLocalWrite(currentActiveUser.id)
             ) {
               this.forceLocalLogoutWithReason(
                 'သင်၏ ကျောင်းသားအကောင့်ကို အခြားစက် (Device) တစ်ခုတွင် Login ဝင်ရောက်သုံးစွဲနေသဖြင့် လုံခြုံရေးစည်းမျဉ်း (1 Student Account = 1 Device Only) အရ ဤစက်မှ အလိုအလျောက် ထွက်ပေးထားပါသည်။'
