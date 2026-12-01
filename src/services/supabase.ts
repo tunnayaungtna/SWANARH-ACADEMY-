@@ -675,7 +675,7 @@ DELETE FROM public.assignment_submissions WHERE assignment_id NOT IN (SELECT id 
 DELETE FROM public.quizzes WHERE course_id NOT IN (SELECT id FROM public.courses);
 DELETE FROM public.quiz_submissions WHERE quiz_id NOT IN (SELECT id FROM public.quizzes) OR student_id NOT IN (SELECT id FROM public.profiles);
 DELETE FROM public.attendance_sessions WHERE course_id NOT IN (SELECT id FROM public.courses);
-DELETE FROM public.notifications WHERE course_id NOT IN (SELECT id FROM public.courses) OR (user_id NOT IN ('SYSTEM_AUDIT_LOG', 'SYSTEM_PRIVATE_NOTE') AND (user_id NOT IN (SELECT id FROM public.profiles) OR expires_at <= now()));
+DELETE FROM public.notifications WHERE user_id NOT IN ('SYSTEM_AUDIT_LOG', 'SYSTEM_PRIVATE_NOTE', 'SYSTEM_BOOK_DELIVERY', 'SYSTEM_LIBRARY_ITEM', 'SYSTEM_LIBRARY_CONFIG', 'COURSE_BROADCAST') AND (course_id NOT IN (SELECT id FROM public.courses) OR user_id NOT IN (SELECT id FROM public.profiles) OR expires_at <= now());
 
 -- Strip redundant Base64 avatars from posts, profiles, and submissions to cut Egress by 96%
 UPDATE public.posts SET author_avatar = '' WHERE author_avatar IS NOT NULL AND author_avatar <> '';
@@ -6690,7 +6690,7 @@ export class SupabaseService {
           if (
             deletedSet.has(id) ||
             (cId && !courseIdSet.has(cId)) ||
-            (uId && !userIdSet.has(uId)) ||
+            (uId && uId !== 'COURSE_BROADCAST' && !userIdSet.has(uId)) ||
             (pId && validPostIds.size > 0 && !validPostIds.has(pId))
           ) {
             orphanNotifIds.push(id);

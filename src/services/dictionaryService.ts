@@ -1,6 +1,4 @@
-import { EN_MM_DICTIONARY, DictionaryEntry } from '../data/enMmDictionary';
-import { EXTRA_EN_MM_ENTRIES } from '../data/enMmExtraLexicon';
-import { CORE_EN_MM_LEXICON } from '../data/coreEnMmLexicon';
+import type { DictionaryEntry } from '../data/enMmDictionary';
 
 const OXFORD_CACHE_STORAGE_KEY = 'swanarh_oxford_dict_cache_v3';
 
@@ -42,50 +40,75 @@ export interface OxfordDictionaryData {
   wordForms?: string[];
 }
 
-// Lazy singleton cache so 0ms is spent at app startup before the user opens the dictionary
+// Lazy singleton cache so 0ms and 0 KB are loaded at app startup before the user opens the dictionary
 let _masterStaticDictionaryCache: DictionaryEntry[] | null = null;
 let _staticHeadwordMapCache: Map<string, DictionaryEntry> | null = null;
+let _staticDictionaryLoadPromise: Promise<DictionaryEntry[]> | null = null;
 
-function ensureStaticDictionaryInitialized(): {
-  list: DictionaryEntry[];
-  map: Map<string, DictionaryEntry>;
-} {
+/**
+ * Dynamically imports `enMmDictionary.ts`, `enMmExtraLexicon.ts`, and `coreEnMmLexicon.ts`
+ * only when the Dictionary modal is opened, keeping the initial bundle light.
+ */
+export async function loadStaticDictionary(): Promise<DictionaryEntry[]> {
   if (_masterStaticDictionaryCache && _staticHeadwordMapCache) {
-    return {
-      list: _masterStaticDictionaryCache,
-      map: _staticHeadwordMapCache,
-    };
+    return _masterStaticDictionaryCache;
   }
-  const map = new Map<string, DictionaryEntry>();
-  const combined = [
-    ...EN_MM_DICTIONARY,
-    ...EXTRA_EN_MM_ENTRIES,
-    ...CORE_EN_MM_LEXICON,
-  ];
-  const unique: DictionaryEntry[] = [];
-  for (const item of combined) {
-    const key = item.en.trim().toLowerCase();
-    if (!map.has(key)) {
-      map.set(key, item);
-      unique.push(item);
-    }
+  if (_staticDictionaryLoadPromise) {
+    return _staticDictionaryLoadPromise;
   }
-  unique.sort((a, b) => {
-    const ak = a.en.toLowerCase();
-    const bk = b.en.toLowerCase();
-    return ak < bk ? -1 : ak > bk ? 1 : 0;
-  });
-  _masterStaticDictionaryCache = unique;
-  _staticHeadwordMapCache = map;
-  return { list: unique, map };
+
+  _staticDictionaryLoadPromise = Promise.all([
+    import('../data/enMmDictionary'),
+    import('../data/enMmExtraLexicon'),
+    import('../data/coreEnMmLexicon'),
+  ])
+    .then(([enMmMod, extraMod, coreMod]) => {
+      const map = new Map<string, DictionaryEntry>();
+      const combined = [
+        ...(enMmMod.EN_MM_DICTIONARY || []),
+        ...(extraMod.EXTRA_EN_MM_ENTRIES || []),
+        ...(coreMod.CORE_EN_MM_LEXICON || []),
+      ];
+      const unique: DictionaryEntry[] = [];
+      for (const item of combined) {
+        const key = item.en.trim().toLowerCase();
+        if (!map.has(key)) {
+          map.set(key, item);
+          unique.push(item);
+        }
+      }
+      unique.sort((a, b) => {
+        const ak = a.en.toLowerCase();
+        const bk = b.en.toLowerCase();
+        return ak < bk ? -1 : ak > bk ? 1 : 0;
+      });
+      _masterStaticDictionaryCache = unique;
+      _staticHeadwordMapCache = map;
+      return unique;
+    })
+    .catch((err) => {
+      console.warn('[DictionaryService] Failed to lazy-load static lexicon chunks:', err);
+      _staticDictionaryLoadPromise = null;
+      return _masterStaticDictionaryCache || [];
+    });
+
+  return _staticDictionaryLoadPromise;
 }
 
 export function getMasterStaticDictionary(): DictionaryEntry[] {
-  return ensureStaticDictionaryInitialized().list;
+  if (!_masterStaticDictionaryCache) {
+    void loadStaticDictionary();
+    return [];
+  }
+  return _masterStaticDictionaryCache;
 }
 
 export function getInstantStaticEntry(word: string): DictionaryEntry | undefined {
-  return ensureStaticDictionaryInitialized().map.get(word.trim().toLowerCase());
+  if (!_staticHeadwordMapCache) {
+    void loadStaticDictionary();
+    return undefined;
+  }
+  return _staticHeadwordMapCache.get(word.trim().toLowerCase());
 }
 
 export function containsMyanmarScript(text: string): boolean {
@@ -640,6 +663,7 @@ export async function fetchOxfordDictionaryEntry(
   if (!query) return null;
 
   ensureOxfordCacheLoaded();
+  await loadStaticDictionary();
   const cacheKey = query.toLowerCase();
   const existingStatic = getInstantStaticEntry(cacheKey);
 
