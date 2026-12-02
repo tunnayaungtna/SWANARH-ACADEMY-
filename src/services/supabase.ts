@@ -25,7 +25,7 @@ import {
   OnlinePresenceUser,
   TelegramHotlineConfig,
 } from '../types/classroom';
-import { encryptPassword } from '../utils/passwordCrypto';
+import { encryptPassword, verifyPassword } from '../utils/passwordCrypto';
 import {
   resolveAvatarUrl,
   toCloudAvatarKeyOrUrl,
@@ -7132,76 +7132,42 @@ export class SupabaseService {
   }
 
   /**
-   * Sign In with Supabase Auth
+   * Sign In directly against the Supabase `profiles` table (supporting both Username and Email login)
    */
   static async signInWithSupabase(
-    email: string,
+    identifier: string,
     password: string
   ): Promise<{ user: User | null; error?: string }> {
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password: password.trim(),
-      });
-
-      if (error) {
-        return { user: null, error: error.message };
-      }
-
-      if (data?.user) {
-        // Fetch matching profile using selective columns
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('id,name,username,email,role,phone,avatar,title,gender,address,rules_accepted,rules_accepted_at')
-          .eq('email', email.trim())
-          .maybeSingle();
-
-        if (profile) {
-          const decoded = decodeTitleAndRules(
-            profile.title,
-            profile.rules_accepted,
-            profile.rules_accepted_at
-          );
-          const resolvedRole = (profile.role as UserRole) || 'student';
-          return {
-            user: {
-              id: profile.id,
-              name: profile.name,
-              username: profile.username,
-              email: profile.email,
-              role: resolvedRole,
-              phone: profile.phone || '',
-              avatar: resolvedRole === 'admin' ? resolveAvatarUrl(profile.avatar) : '',
-              title: decoded.title,
-              gender: profile.gender || undefined,
-              address: profile.address || undefined,
-              rulesAccepted: decoded.rulesAccepted,
-              rulesAcceptedAt: decoded.rulesAcceptedAt,
-              mustChangePassword: decoded.mustChangePassword,
-              passwordChangedAt: decoded.passwordChangedAt,
-            },
-          };
-        }
-
-        // Fallback user from auth metadata
-        const meta = data.user.user_metadata || {};
+      const cleanId = (identifier || '').trim();
+      const cleanPwd = (password || '').trim();
+      if (!cleanId || !cleanPwd) {
         return {
-          user: {
-            id: data.user.id,
-            name: meta.name || data.user.email?.split('@')[0] || 'User',
-            username: meta.username || data.user.email?.split('@')[0] || 'user',
-            email: data.user.email || email,
-            role: (meta.role as UserRole) || 'student',
-            phone: meta.phone || '',
-            avatar: meta.avatar || DEFAULT_FALLBACK_AVATAR,
-            title: meta.title || undefined,
-            gender: meta.gender || undefined,
-            address: meta.address || undefined,
-          },
+          user: null,
+          error: 'Username သို့မဟုတ် Email နှင့် Password ပြည့်စုံစွာ ရိုက်ထည့်ပေးပါ။',
         };
       }
 
-      return { user: null, error: 'No user returned from Supabase Auth.' };
+      const candidates = await this.getRemoteCandidateProfiles(cleanId, true);
+      if (!candidates || candidates.length === 0) {
+        return {
+          user: null,
+          error:
+            'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။',
+        };
+      }
+
+      for (const candidate of candidates) {
+        if (candidate.password && verifyPassword(cleanPwd, candidate.password, candidate.role)) {
+          return { user: candidate };
+        }
+      }
+
+      return {
+        user: null,
+        error:
+          'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။',
+      };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return { user: null, error: msg };
