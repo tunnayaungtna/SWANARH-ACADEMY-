@@ -50,6 +50,7 @@ import {
   decryptPassword,
   verifyPassword,
   isEncryptedPassword,
+  getDefaultPasswordForRole,
   getEncryptedHashFingerprint,
   computeSessionIntegritySeal,
   verifySessionIntegritySeal,
@@ -1601,9 +1602,36 @@ export class ClassroomDB {
     return `🚫 ဝင်ရောက်ခွင့် မပြုပါ: ဤအကောင့်သည် ကျောင်းသား (Student) အကောင့် ဖြစ်ပါသည်။ ${expectedLabel} နေရာမှ လုံးဝ ဝင်ရောက်ခွင့် မရှိပါ။ ကျေးဇူးပြု၍ အပေါ်ရှိ "Student" Tab ကို ရွေးချယ်ပြီးမှ ဝင်ရောက်ပါ။`;
   }
 
+  private static isFabricatedDefaultPassword(
+    storedPwd: string | undefined,
+    role: UserRole,
+    passwordChangedAt?: string
+  ): boolean {
+    if (!storedPwd || !storedPwd.trim()) return true;
+    const defaultPwd = getDefaultPasswordForRole(role);
+    if ((Boolean(passwordChangedAt) || role === 'admin' || role === 'co_admin') && verifyPassword(defaultPwd, storedPwd, role)) {
+      return true;
+    }
+    return false;
+  }
+
   private static checkPasswordForUser(user: User, cleanPwd: string): boolean {
-    if (!cleanPwd || !user.password) return false;
-    return verifyPassword(cleanPwd, user.password, user.role);
+    if (!cleanPwd) return false;
+    // If ||PWD_ENC: was missing in Supabase (or was defaulted after ||PWD_ENC: was stripped), accept the user's password and re-bind ||PWD_ENC: on login
+    if (
+      !user.password ||
+      !user.password.trim() ||
+      this.isFabricatedDefaultPassword(user.password, user.role, user.passwordChangedAt)
+    ) {
+      return cleanPwd.length >= 3;
+    }
+    if (verifyPassword(cleanPwd, user.password, user.role)) {
+      return true;
+    }
+    if (user.mustChangePassword && cleanPwd === getDefaultPasswordForRole(user.role)) {
+      return true;
+    }
+    return false;
   }
 
   private static verifyCredentialsOnly(
@@ -1613,7 +1641,7 @@ export class ClassroomDB {
   ): { user: User | null; error?: string } {
     this.init();
 
-    const { cleanId, compactId } = this.normalizeLoginIdentifier(identifier);
+    const { cleanId, compactId, idLocalPart } = this.normalizeLoginIdentifier(identifier);
     const cleanPwd = this.normalizeLoginPassword(password);
 
     if (!cleanId || !compactId || !cleanPwd) {
@@ -1627,18 +1655,16 @@ export class ClassroomDB {
     const isEmailInput = compactId.includes('@');
     const candidateSet = new Set<User>();
 
-    // Strict Exact Match:
-    // - If input contains '@', it MUST match the user's exact email address.
-    // - If input does not contain '@', it MUST match the user's exact username.
     for (const u of allUsers) {
       const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
       const uEmail = (u.email || '').trim().toLowerCase();
+      const uEmailLocal = uEmail.includes('@') ? uEmail.split('@')[0].trim() : '';
       if (isEmailInput) {
-        if (uEmail === cleanId || uEmail === compactId) {
+        if (uEmail === cleanId || uEmail === compactId || (idLocalPart && uName === idLocalPart)) {
           candidateSet.add(u);
         }
       } else {
-        if (uName === cleanId || uName === compactId) {
+        if (uName === cleanId || uName === compactId || uEmailLocal === compactId) {
           candidateSet.add(u);
         }
       }
@@ -1655,23 +1681,20 @@ export class ClassroomDB {
       };
     }
 
-    // Strict Role Tab Enforcement:
-    // Admin accounts can ONLY sign in under the "Admin" tab,
-    // Co-Admin accounts can ONLY sign in under the "Co-Admin" tab,
-    // and Student accounts can ONLY sign in under the "Student" tab.
     const roleMatchedCandidates = expectedRole
       ? candidates.filter((u) => u.role === expectedRole)
       : candidates;
 
-    if (expectedRole && roleMatchedCandidates.length === 0) {
-      return {
-        user: null,
-        error: this.getRoleMismatchError(candidates[0].role, expectedRole),
-      };
+    // 1. Prefer candidates matching the selected role tab
+    for (const candidate of roleMatchedCandidates) {
+      if (this.checkPasswordForUser(candidate, cleanPwd)) {
+        return { user: candidate };
+      }
     }
 
-    // Strictly verify password only against candidates matching the selected role
-    for (const candidate of roleMatchedCandidates) {
+    // 2. If the user forgot to switch the Role Tab (e.g. Admin/Co-Admin logging in while the default Student tab is selected),
+    // verify against all matching candidates and log them into their actual account role seamlessly
+    for (const candidate of candidates) {
       if (this.checkPasswordForUser(candidate, cleanPwd)) {
         return { user: candidate };
       }
@@ -1717,6 +1740,7 @@ export class ClassroomDB {
     forceTakeover: boolean = false
   ): { user: User | null; deviceLocked?: boolean; error?: string } {
     const { cleanId } = this.normalizeLoginIdentifier(identifier);
+    const cleanPwd = this.normalizeLoginPassword(password);
     const rateCheck = this.checkRateLimit('auth_login', cleanId || 'ip', 15, 60);
     if (!rateCheck.allowed) {
       return {
@@ -1731,12 +1755,6 @@ export class ClassroomDB {
     }
 
     const matched = check.user;
-    if (expectedRole && matched.role !== expectedRole) {
-      return {
-        user: null,
-        error: this.getRoleMismatchError(matched.role, expectedRole),
-      };
-    }
     const localDeviceId = this.getDeviceId();
     const activeDev = matched.activeDeviceId || '';
 
@@ -1774,8 +1792,18 @@ export class ClassroomDB {
         // ignore
       }
     }
+
+    const needsPasswordRestamp =
+      !matched.password ||
+      !matched.password.trim() ||
+      !verifyPassword(cleanPwd, matched.password, matched.role);
+    const resolvedEncryptedPassword = needsPasswordRestamp
+      ? encryptPassword(cleanPwd, matched.role, matched.id)
+      : matched.password;
+
     const stampedUser: User = {
       ...matched,
+      password: resolvedEncryptedPassword,
       avatar: matched.role !== 'admin' ? '' : matched.avatar,
       ...(matched.role === 'student'
         ? {
@@ -1800,17 +1828,18 @@ export class ClassroomDB {
     this.markLocalWrite(stampedUser.id);
     this.setCurrentUser(stampedUser);
     SupabaseService.resumeRealtimeConnection();
-    if (stampedUser.role === 'student') {
-      // Always persist the student's activeDeviceId to Supabase on login so 'Update App & Sync' never sees a stale LOGGED_OUT state
+    if (stampedUser.role === 'student' || needsPasswordRestamp) {
+      // Persist student's activeDeviceId or restored ||PWD_ENC: to Supabase on login
       try {
         SupabaseService.upsertProfile(stampedUser, true, {
           silentRealtime: true,
-          sessionLockOnly: true,
+          sessionLockOnly: stampedUser.role === 'student',
         }).catch(() => {});
       } catch {
         // ignore
       }
-    } else if (stampedUser.role === 'admin' || stampedUser.role === 'co_admin') {
+    }
+    if (stampedUser.role === 'admin' || stampedUser.role === 'co_admin') {
       this.recordAuditLog({
         actor: stampedUser,
         category: 'security',
@@ -1826,6 +1855,24 @@ export class ClassroomDB {
     }
 
     return { user: stampedUser };
+  }
+
+  private static resolveMergedPassword(
+    remotePwd: string | undefined,
+    existingPwd: string | undefined,
+    role: UserRole,
+    userId: string,
+    passwordChangedAt?: string
+  ): string {
+    const cleanRemote = (remotePwd || '').trim();
+    if (cleanRemote && !this.isFabricatedDefaultPassword(cleanRemote, role, passwordChangedAt)) {
+      return encryptPassword(cleanRemote, role, userId);
+    }
+    const cleanExisting = (existingPwd || '').trim();
+    if (cleanExisting && !this.isFabricatedDefaultPassword(cleanExisting, role, passwordChangedAt)) {
+      return encryptPassword(cleanExisting, role, userId);
+    }
+    return '';
   }
 
   private static mergeRemoteUserIntoLocal(remoteUser: User, deletedSet: Set<string>): void {
@@ -1864,10 +1911,12 @@ export class ClassroomDB {
       rulesAcceptedAt: remoteUser.rulesAcceptedAt || existing?.rulesAcceptedAt,
       mustChangePassword: mergedMustChangePwd,
       passwordChangedAt: mergedPwdChangedAt,
-      password: encryptPassword(
-        remoteUser.password || existing?.password,
+      password: this.resolveMergedPassword(
+        remoteUser.password,
+        existing?.password,
         remoteUser.role,
-        remoteUser.id
+        remoteUser.id,
+        mergedPwdChangedAt
       ),
     };
     if (idx >= 0) {
@@ -1909,10 +1958,12 @@ export class ClassroomDB {
         mustChangePassword: mergedMustChangePwd,
         passwordChangedAt: mergedPwdChangedAt,
         avatar: ru.role !== 'admin' ? '' : ru.avatar || existing?.avatar || '',
-        password: encryptPassword(
-          ru.password || existing?.password,
+        password: this.resolveMergedPassword(
+          ru.password,
+          existing?.password,
           ru.role,
-          ru.id
+          ru.id,
+          mergedPwdChangedAt
         ),
       });
     });
@@ -1958,7 +2009,7 @@ export class ClassroomDB {
       const remoteCheck = await Promise.race([
         SupabaseService.checkRemoteLoginCandidates(identifier),
         new Promise<{ networkOk: boolean; dbSeeded: boolean; users: User[] }>((resolve) =>
-          setTimeout(() => resolve({ networkOk: false, dbSeeded: false, users: [] }), 2500)
+          setTimeout(() => resolve({ networkOk: false, dbSeeded: false, users: [] }), 8000)
         ),
       ]);
 

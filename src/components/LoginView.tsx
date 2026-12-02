@@ -101,7 +101,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       timeoutId = setTimeout(() => {
         timedOut = true;
         resolve(ClassroomDB.login(identifier, password, activeRole, forceTakeover));
-      }, 3800);
+      }, 9500);
     });
 
     const res = await Promise.race([remotePromise, timeoutPromise]);
@@ -120,9 +120,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setErrorMessage(res.error);
     } else if (res.user) {
       if (res.user.role !== activeRole) {
-        ClassroomDB.logout();
-        setErrorMessage(ClassroomDB.getRoleMismatchError(res.user.role, activeRole));
-        return;
+        setActiveRole(res.user.role);
       }
       onLoginSuccess(res.user);
     }

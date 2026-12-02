@@ -1136,8 +1136,10 @@ function encodeTitleWithRules(user: User): string | null {
   } else if (user.passwordChangedAt) {
     encoded += `${MUST_CHANGE_PWD_MARKER_PREFIX}0~${user.passwordChangedAt.replace(/[~|]/g, '')}`;
   }
-  const encryptedPwd = encryptPassword(user.password, user.role, user.id);
-  encoded += `${PASSWORD_ENC_MARKER_PREFIX}${encryptedPwd}`;
+  if (user.password && user.password.trim()) {
+    const encryptedPwd = encryptPassword(user.password, user.role, user.id);
+    encoded += `${PASSWORD_ENC_MARKER_PREFIX}${encryptedPwd}`;
+  }
   return encoded || null;
 }
 
@@ -1244,7 +1246,7 @@ function decodeTitleAndRules(
 
 export class SupabaseService {
   // Caches detected profile schema columns so we never repeat fallback roundtrips
-  private static profileSchemaMode: 'full' | 'no_password' | 'core' = 'full';
+  private static profileSchemaMode: 'full' | 'no_password' | 'core' = 'no_password';
   // Caches whether public.notifications table exists in Supabase to avoid wasted 404/42P01 calls
   private static notificationsTableStatus: 'unknown' | 'available' | 'missing' = 'unknown';
   // In-memory payload signature cache so identical records are never re-uploaded to Supabase
@@ -2406,7 +2408,7 @@ export class SupabaseService {
     }
 
     // Reset cached schema/table probes & query cache for the new project
-    this.profileSchemaMode = 'full';
+    this.profileSchemaMode = 'no_password';
     this.notificationsTableStatus = 'unknown';
     this.lastUpsertSignatures.clear();
     activeWinningRoute = null;
@@ -2426,7 +2428,7 @@ export class SupabaseService {
         // ignore
       }
     }
-    this.profileSchemaMode = 'full';
+    this.profileSchemaMode = 'no_password';
     this.notificationsTableStatus = 'unknown';
     this.lastUpsertSignatures.clear();
     activeWinningRoute = null;
@@ -2761,12 +2763,19 @@ export class SupabaseService {
     );
     const role = ((row.role as UserRole) || 'student');
     const userId = String(row.id || '');
-    const rawRowPwd = row.password ? String(row.password) : undefined;
-    const resolvedEncryptedPwd = encryptPassword(
-      decoded.encryptedPassword || rawRowPwd,
-      role,
-      userId
-    );
+    const rawRowPwd = row.password ? String(row.password).trim() : '';
+    const rawTitlePwd = (decoded.encryptedPassword || '').trim();
+    const rawStoredPwd = rawTitlePwd || rawRowPwd;
+    const defaultRolePwd =
+      role === 'admin' ? 'admin123' : role === 'co_admin' ? 'coadmin123' : 'student123';
+    const isFabricatedDefaultOnChangedAccount =
+      Boolean(rawStoredPwd) &&
+      (Boolean(decoded.passwordChangedAt) || role === 'admin' || role === 'co_admin') &&
+      verifyPassword(defaultRolePwd, rawStoredPwd, role);
+    const resolvedEncryptedPwd =
+      rawStoredPwd && !isFabricatedDefaultOnChangedAccount
+        ? encryptPassword(rawStoredPwd, role, userId)
+        : '';
     const rawEmail = String(row.email || '').trim().toLowerCase();
     const emailLocalPart = rawEmail.includes('@') ? rawEmail.split('@')[0].trim() : '';
     const rawRowUsername = String(row.username || '').trim().toLowerCase();
@@ -2830,25 +2839,33 @@ export class SupabaseService {
         const filterSet = new Set<string>();
         if (isEmailInput) {
           filterSet.add(`email.ilike.${compactId}`);
+          if (idLocalPart) {
+            filterSet.add(`username.ilike.${idLocalPart}`);
+            filterSet.add(`title.ilike.%||USR:${idLocalPart}%`);
+          }
         } else {
           filterSet.add(`username.ilike.${compactId}`);
-          filterSet.add(`title.ilike.%||USR:${compactId}||%`);
+          filterSet.add(`title.ilike.%||USR:${compactId}%`);
+          filterSet.add(`email.ilike.${compactId}@%`);
         }
 
         const matchesExactIdentifier = (u: User): boolean => {
           const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
           const uEmail = (u.email || '').trim().toLowerCase();
-          return isEmailInput ? uEmail === compactId : uName === compactId;
+          const uEmailLocal = uEmail.includes('@') ? uEmail.split('@')[0].trim() : '';
+          if (isEmailInput) {
+            return uEmail === compactId || uName === idLocalPart;
+          }
+          return uName === compactId || uEmailLocal === compactId;
         };
 
-        const profileFullCols =
-          'id,name,username,email,role,phone,avatar,title,gender,address,password';
+        const profilePrimaryCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
         const profileCoreCols = 'id,name,username,email,role,phone,avatar,title';
         const profileNoUsernameCols = 'id,name,email,role,phone,avatar,title';
 
         const { data, error } = await supabase
           .from('profiles')
-          .select(profileFullCols)
+          .select(profilePrimaryCols)
           .or(Array.from(filterSet).join(','))
           .limit(15);
 
@@ -2858,7 +2875,7 @@ export class SupabaseService {
             .filter(matchesExactIdentifier);
         }
 
-        // Fallback 1: core columns with username column intact (if password/gender/address are missing)
+        // Fallback 1: core columns with username column intact (if gender/address are missing)
         if (error) {
           const { data: coreData, error: coreErr } = await supabase
             .from('profiles')
@@ -2874,7 +2891,7 @@ export class SupabaseService {
           // Fallback 2: if `username` column itself is missing in an older table schema
           const noUserFilters = isEmailInput
             ? [`email.ilike.${compactId}`]
-            : [`title.ilike.%||USR:${compactId}||%`, `email.ilike.${compactId}@%`];
+            : [`title.ilike.%||USR:${compactId}%`, `email.ilike.${compactId}@%`];
           const { data: fbData, error: fbErr } = await supabase
             .from('profiles')
             .select(profileNoUsernameCols)
@@ -2921,23 +2938,32 @@ export class SupabaseService {
     if (!compactId) return { networkOk: false, dbSeeded: false, users: [] };
 
     const isEmailInput = compactId.includes('@');
+    const idLocalPart = isEmailInput ? compactId.split('@')[0].trim() : compactId;
     const matchesExactIdentifier = (u: User): boolean => {
       const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
       const uEmail = (u.email || '').trim().toLowerCase();
-      return isEmailInput ? uEmail === compactId : uName === compactId;
+      const uEmailLocal = uEmail.includes('@') ? uEmail.split('@')[0].trim() : '';
+      if (isEmailInput) {
+        return uEmail === compactId || uName === idLocalPart;
+      }
+      return uName === compactId || uEmailLocal === compactId;
     };
 
     try {
       const filterSet = new Set<string>();
       if (isEmailInput) {
         filterSet.add(`email.ilike.${compactId}`);
+        if (idLocalPart) {
+          filterSet.add(`username.ilike.${idLocalPart}`);
+          filterSet.add(`title.ilike.%||USR:${idLocalPart}%`);
+        }
       } else {
         filterSet.add(`username.ilike.${compactId}`);
-        filterSet.add(`title.ilike.%||USR:${compactId}||%`);
+        filterSet.add(`title.ilike.%||USR:${compactId}%`);
+        filterSet.add(`email.ilike.${compactId}@%`);
       }
 
-      const profileFullCols =
-        'id,name,username,email,role,phone,avatar,title,gender,address,password';
+      const profilePrimaryCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
       const profileCoreCols = 'id,name,username,email,role,phone,avatar,title';
       const profileNoUsernameCols = 'id,name,email,role,phone,avatar,title';
 
@@ -2947,7 +2973,7 @@ export class SupabaseService {
 
       const { data, error } = await supabase
         .from('profiles')
-        .select(profileFullCols)
+        .select(profilePrimaryCols)
         .or(Array.from(filterSet).join(','))
         .limit(15);
 
@@ -3024,7 +3050,7 @@ export class SupabaseService {
         // Fallback 2: if `username` column itself is missing
         const fallbackFilters = isEmailInput
           ? [`email.ilike.${compactId}`]
-          : [`title.ilike.%||USR:${compactId}||%`, `email.ilike.${compactId}@%`];
+          : [`title.ilike.%||USR:${compactId}%`, `email.ilike.${compactId}@%`];
         const { data: fbData, error: fbErr } = await supabase
           .from('profiles')
           .select(profileNoUsernameCols)
