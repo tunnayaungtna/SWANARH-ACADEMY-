@@ -7002,11 +7002,17 @@ export class ClassroomDB {
         try {
           SupabaseService.upsertPost(ap, targetCourse)
             .then((ok) => {
-              if (ok) this.markPostCloudConfirmed(ap.id);
+              if (ok) {
+                this.markPostCloudConfirmed(ap.id);
+              } else {
+                this.notifyCloudSyncError('Scheduled Post အလိုအလျောက်တင်ခြင်း');
+              }
             })
-            .catch(() => {});
-        } catch {
-          // ignore
+            .catch((err) => {
+              this.notifyCloudSyncError('Scheduled Post အလိုအလျောက်တင်ခြင်း', err);
+            });
+        } catch (err) {
+          this.notifyCloudSyncError('Scheduled Post အလိုအလျောက်တင်ခြင်း', err);
         }
         if (targetCourse && (ap.authorRole === 'admin' || ap.authorRole === 'co_admin')) {
           this.notifyEnrolledStudentsOfCoursePost(

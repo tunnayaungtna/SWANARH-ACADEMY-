@@ -794,8 +794,10 @@ BEGIN
     AND COALESCE(updated_at, created_at) < NOW() - INTERVAL '7 days';
 
   -- 2. Delete replied/approved/rejected SYSTEM_PRIVATE_NOTE rows older than 7 days from public.notifications
+  -- Never delete SYSTEM_BOOK_DELIVERY, SYSTEM_LIBRARY_ITEM, SYSTEM_LIBRARY_CONFIG, or COURSE_BROADCAST
   DELETE FROM public.notifications
   WHERE user_id = 'SYSTEM_PRIVATE_NOTE'
+    AND user_id NOT IN ('SYSTEM_BOOK_DELIVERY', 'SYSTEM_LIBRARY_ITEM', 'SYSTEM_LIBRARY_CONFIG', 'COURSE_BROADCAST')
     AND (
       (message LIKE '{%' AND COALESCE((message::jsonb->>'status'), 'pending') <> 'pending')
       OR is_read = true
@@ -836,6 +838,7 @@ BEGIN
 
   DELETE FROM public.notifications
   WHERE user_id = 'SYSTEM_PRIVATE_NOTE'
+    AND user_id NOT IN ('SYSTEM_BOOK_DELIVERY', 'SYSTEM_LIBRARY_ITEM', 'SYSTEM_LIBRARY_CONFIG', 'COURSE_BROADCAST')
     AND (
       (message LIKE '{%' AND COALESCE((message::jsonb->>'status'), 'pending') <> 'pending')
       OR is_read = true
@@ -4378,6 +4381,7 @@ export class SupabaseService {
           .neq('user_id', BOOK_DELIVERY_SYSTEM_USER_ID)
           .neq('user_id', LIBRARY_ITEM_SYSTEM_USER_ID)
           .neq('user_id', LIBRARY_CONFIG_SYSTEM_USER_ID)
+          .neq('user_id', 'COURSE_BROADCAST')
           .or(`created_at.lt.${cutoffIso},expires_at.lte.${nowIso}`);
 
         if (error) {
