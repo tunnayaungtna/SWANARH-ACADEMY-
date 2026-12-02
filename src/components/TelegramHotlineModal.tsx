@@ -255,61 +255,24 @@ export const TelegramHotlineModal: React.FC<TelegramHotlineModalProps> = ({
 
           <div className="flex items-center gap-1.5 shrink-0">
             {isInstructor && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const announcementText = [
-                      '📢 [အရေးကြီး အသိပေးကြေညာချက် — Classroom Technical Error Hotline]',
-                      '',
-                      'သင်တန်းသား/သူများ ခင်ဗျာ —',
-                      'SwanArh Classroom Application အသုံးပြုရာတွင် နည်းပညာပိုင်းဆိုင်ရာ အခက်အခဲ (Technical Error) တစ်စုံတစ်ရာ ကြုံတွေ့ရပါက အချိန်မီ စစ်ဆေးဖြေရှင်းပေးနိုင်ရန်အတွက် Official Telegram Hotline Channel ကို ဖွင့်လှစ်ထားရှိပေးထားပါသည်။',
-                      '',
-                      '✈️ Telegram Hotline Link:',
-                      primaryTelegramHref,
-                      '',
-                      '🛠️ မေးမြန်းနိုင်သည့် Technical Error များ —',
-                      '• အကောင့် Login ဝင်မရခြင်း / Password အခက်အခဲဖြစ်ခြင်း',
-                      '• Attendance (အတန်းတက်ရောက်မှု) နှိပ်မရခြင်း သို့မဟုတ် မပေါ်ခြင်း',
-                      '• Exam Room (စာမေးပွဲ) ဖြေဆိုရာတွင် Error ဖြစ်ပေါ်ခြင်း',
-                      '• Library အတွင်း သင်ခန်းစာ Video / စာအုပ် ဖွင့်မရခြင်း',
-                      '',
-                      '📸 ဆက်သွယ်ရာတွင် လိုက်နာပေးရန် —',
-                      '၁။ မိမိကြုံတွေ့နေရသော Error ပြနေသည့် မျက်နှာပြင်ကို Screenshot ပုံရိုက်ပါ။',
-                      '၂။ Classroom ထဲရှိ "✈️ Telegram Hotline" ခလုတ်ကိုနှိပ်ပြီး "📋 Error အချက်အလက် ကူးယူပြီး Telegram ဖွင့်မည်" မှတစ်ဆင့် မိမိအမည်၊ Username၊ အတန်းအမည် နှင့် Screenshot ပုံကို ပူးတွဲပေးပို့ပါ။',
-                      '',
-                      '⚠️ အထူးသတိပြုရန် —',
-                      'ဤ Telegram Hotline Channel သည် Classroom Application နှင့် ပတ်သက်သည့် Technical Error များကိုသာ သီးသန့်ဖြေရှင်းပေးသည့် နေရာဖြစ်ပါသည်။ (သင်ခန်းစာမေးမြန်းခြင်းနှင့် ခွင့်တိုင်ကြားခြင်းများကို Classroom အတွင်းရှိ "သီးသန့်စာ / Private Notes" Tab တွင်သာ ပေးပို့ရန် ဖြစ်ပါသည်။)',
-                    ].join('\n');
-                    navigator.clipboard.writeText(announcementText).catch(() => {});
-                    setSaveToast('📋 ကျောင်းသားများထံ ကြေညာရန် Official ကြေညာချက်စာသားကို Copy ကူးပြီးပါပြီ!');
-                    setTimeout(() => setSaveToast(null), 4000);
-                  }}
-                  className="px-2.5 sm:px-3 py-2 rounded-xl neu-btn text-xs font-extrabold text-sky-700 dark:text-sky-300 flex items-center gap-1.5 cursor-pointer"
-                  title="ကျောင်းသားများထံ ကြေညာရန် စာသား Copy ကူးယူမည်"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span className="hidden md:inline">ကြေညာချက်စာသား ကူးယူရန်</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    syncDraftsFromConfig(config);
-                    setIsEditingConfig((prev) => !prev);
-                  }}
-                  className={`px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer ${
-                    isEditingConfig
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'neu-btn text-indigo-700 dark:text-indigo-300'
-                  }`}
-                  title="Telegram Hotline Channel လင့်ခ်နှင့် အချက်အလက်များ ပြင်ဆင်ရန် (Admin / Co-Admin)"
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">
-                    {isEditingConfig ? 'ပြင်ဆင်မှု ပိတ်မည်' : 'Hotline ပြင်ဆင်ရန်'}
-                  </span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => {
+                  syncDraftsFromConfig(config);
+                  setIsEditingConfig((prev) => !prev);
+                }}
+                className={`px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  isEditingConfig
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'neu-btn text-indigo-700 dark:text-indigo-300'
+                }`}
+                title="Telegram Hotline Channel လင့်ခ်နှင့် အချက်အလက်များ ပြင်ဆင်ရန် (Admin / Co-Admin)"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {isEditingConfig ? 'ပြင်ဆင်မှု ပိတ်မည်' : 'Hotline ပြင်ဆင်ရန်'}
+                </span>
+              </button>
             )}
             <button
               type="button"

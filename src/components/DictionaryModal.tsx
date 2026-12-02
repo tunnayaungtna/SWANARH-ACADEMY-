@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import type { DictionaryEntry } from '../data/enMmDictionary';
+import { DictionaryEntry } from '../data/enMmDictionary';
 import {
   getMasterStaticDictionary,
-  loadStaticDictionary,
   OxfordDictionaryData,
   containsMyanmarScript,
   convertStaticToOxfordData,
@@ -89,23 +88,6 @@ export const DictionaryModal: React.FC<DictionaryModalProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  const [staticDictCount, setStaticDictCount] = useState<number>(() =>
-    getMasterStaticDictionary().length
-  );
-
-  useEffect(() => {
-    if (!isOpen) return;
-    let active = true;
-    loadStaticDictionary().then((entries) => {
-      if (active) {
-        setStaticDictCount(entries.length);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [isOpen]);
-
   useEffect(() => {
     if (isOpen && initialQuery.trim()) {
       setSearchQuery(initialQuery.trim());
@@ -135,7 +117,7 @@ export const DictionaryModal: React.FC<DictionaryModalProps> = ({
       map.set(liveLookupEntry.id, liveLookupEntry);
     }
     return Array.from(map.values());
-  }, [isOpen, customEntries, liveLookupEntry, staticDictCount]);
+  }, [isOpen, customEntries, liveLookupEntry]);
 
   // Only return local entries when the user is actively searching OR viewing their Saved words
   const { localResults, hasExactLocalMatch } = useMemo(() => {
@@ -159,7 +141,7 @@ export const DictionaryModal: React.FC<DictionaryModalProps> = ({
     const baseList = [...customEntries, ...getMasterStaticDictionary()];
     const { results, hasExactMatch } = searchLocalDictionary(q, baseList);
     return { localResults: results, hasExactLocalMatch: hasExactMatch };
-  }, [isOpen, customEntries, combinedEntries, showSavedOnly, searchQuery, savedIds, staticDictCount]);
+  }, [isOpen, customEntries, combinedEntries, showSavedOnly, searchQuery, savedIds]);
 
   // Fast Live Autocomplete Suggestions as user types
   useEffect(() => {
