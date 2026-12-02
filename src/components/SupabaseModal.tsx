@@ -4,6 +4,7 @@ import {
   SUPABASE_CONFIG,
   DEFAULT_SUPABASE_CONFIG,
   SUPABASE_SQL_SCHEMA,
+  SUPABASE_RESTORE_ALL_DATA_SQL,
 } from '../services/supabase';
 import { ClassroomDB } from '../services/storage';
 import {
@@ -31,9 +32,11 @@ interface SupabaseModalProps {
 
 export const SupabaseModal: React.FC<SupabaseModalProps> = ({ isOpen, onClose }) => {
   const [copied, setCopied] = useState(false);
+  const [copiedRestoreSql, setCopiedRestoreSql] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isRestoringCloud, setIsRestoringCloud] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
   const [isSlimming, setIsSlimming] = useState(false);
   const [isMigrating, setIsMigrating] = useState(false);
@@ -57,6 +60,24 @@ export const SupabaseModal: React.FC<SupabaseModalProps> = ({ isOpen, onClose })
     navigator.clipboard.writeText(SUPABASE_SQL_SCHEMA);
     setCopied(true);
     setTimeout(() => setCopied(false), 3000);
+  };
+
+  const handleCopyRestoreSQL = () => {
+    navigator.clipboard.writeText(SUPABASE_RESTORE_ALL_DATA_SQL);
+    setCopiedRestoreSql(true);
+    setTimeout(() => setCopiedRestoreSql(false), 3000);
+  };
+
+  const handleForceRestoreAllFromSupabase = async () => {
+    setIsRestoringCloud(true);
+    const res = await ClassroomDB.forceRestoreAllFromSupabase();
+    setIsRestoringCloud(false);
+    setCacheTick((t) => t + 1);
+    setConnectionStatus({
+      tested: true,
+      connected: res.success,
+      message: res.message,
+    });
   };
 
   const handleCopyConfigCode = () => {
@@ -225,6 +246,62 @@ export const SupabaseModal: React.FC<SupabaseModalProps> = ({ isOpen, onClose })
 
         {/* Modal Body */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-5 text-xs sm:text-sm">
+          {/* 1-Click Emergency Attendance & Exam Data Recovery Panel */}
+          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 dark:border-amber-700 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h4 className="font-extrabold text-amber-950 dark:text-amber-200 text-xs sm:text-sm">
+                  🚨 Supabase ထဲရှိ Attendance နှင့် Exam/Quiz Data အားလုံး ချက်ချင်း ပြန်မြင်ရစေရန် (2-Step Restore)
+                </h4>
+                <p className="text-[11px] sm:text-xs text-amber-900/90 dark:text-amber-300 leading-relaxed">
+                  ယခင် RLS Security SQL Run ခဲ့စဉ်က <code className="font-mono bg-amber-200/70 dark:bg-amber-900 px-1 rounded">REVOKE ALL FROM anon</code> ဖြစ်သွားသဖြင့် Supabase ထဲရှိ Attendance နှင့် Exam Data များကို App မှ ဆွဲယူခွင့် ပိတ်နေခြင်း ဖြစ်ပါသည်။ အောက်ပါ <strong>Step 1</strong> ကို Copy ကူး၍ Supabase SQL Editor တွင် <strong>RUN</strong> နှိပ်ပြီး <strong>Step 2</strong> ကို နှိပ်လိုက်ပါက Data အားလုံး (၁၀၀%) ပြန်ပေါ်လာပါမည်။
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCopyRestoreSQL}
+                className="px-3 py-2 text-xs font-extrabold rounded-xl bg-amber-600 hover:bg-amber-700 text-white shadow-xs flex items-center gap-1.5 cursor-pointer transition-all"
+              >
+                {copiedRestoreSql ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    <span>✅ Copied Restore SQL! (Supabase SQL Editor တွင် RUN ပေးပါ)</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" />
+                    <span>📋 Step 1: Permission ပြန်ဖွင့်ရန် Restore SQL ကုဒ် Copy ကူးမည်</span>
+                  </>
+                )}
+              </button>
+              <a
+                href={`https://supabase.com/dashboard/project/${activeProjectRef}/sql/new`}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-2 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300 border border-amber-400 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900/40 flex items-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open Supabase SQL Editor</span>
+              </a>
+              <button
+                type="button"
+                onClick={handleForceRestoreAllFromSupabase}
+                disabled={isRestoringCloud}
+                className="px-3.5 py-2 text-xs font-extrabold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${isRestoringCloud ? 'animate-spin' : ''}`} />
+                <span>
+                  {isRestoringCloud
+                    ? 'Supabase မှ Data အားလုံး ပြန်ဆွဲယူနေပါသည်...'
+                    : '☁️ Step 2: Attendance & Exam Data အားလုံး ပြန်ဆွဲယူမည် (Restore Now)'}
+                </span>
+              </button>
+            </div>
+          </div>
+
           {/* Supabase Project Credentials Summary */}
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">

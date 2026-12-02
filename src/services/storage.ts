@@ -799,6 +799,21 @@ export class ClassroomDB {
     if (this.isInitialized) return;
     this.isInitialized = true;
 
+    // One-time full recovery sweep: clear any stale local deleted_ids / cloud confirmed sets that may have hidden Attendance or Exam data after a snapshot restore
+    try {
+      if (localStorage.getItem('classroom_os_full_cloud_restore_v5') !== 'true') {
+        localStorage.setItem('classroom_os_full_cloud_restore_v5', 'true');
+        localStorage.removeItem(STORAGE_KEYS.DELETED_IDS);
+        localStorage.removeItem(STORAGE_KEYS.DELETED_USERS_META);
+        localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_ATTENDANCE);
+        localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_POSTS);
+        localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_USERS);
+        this.purgedRemoteIds.clear();
+      }
+    } catch {
+      // ignore
+    }
+
     this.selfHealFalselyDeletedNewAccounts();
     const isCloudSynced = localStorage.getItem(STORAGE_KEYS.CLOUD_SYNCED) === 'true';
     const isSanitizedV3 = localStorage.getItem('classroom_init_sanitized_v3') === 'true';
@@ -4801,6 +4816,7 @@ export class ClassroomDB {
           initialRemotePosts,
           remoteAssignments,
           remoteQuizzes,
+          remoteQuizSubmissions,
           initialRemoteAttendance,
           remoteNotifications,
           remotePrivateNotes,
@@ -4825,6 +4841,12 @@ export class ClassroomDB {
             : Promise.resolve(null),
           wantAssignments ? SupabaseService.getRemoteAssignments(force) : Promise.resolve(null),
           wantQuizzes ? SupabaseService.getRemoteQuizzes(force) : Promise.resolve(null),
+          wantQuizzes
+            ? SupabaseService.getRemoteQuizSubmissions({
+                studentId: loggedUser?.role === 'student' ? loggedUser.id : undefined,
+                forceRefresh: force,
+              })
+            : Promise.resolve(null),
           wantAttendance
             ? SupabaseService.getRemoteAttendanceSessions(
                 studentScopedCourseIds,
@@ -4868,6 +4890,9 @@ export class ClassroomDB {
           }
           if (remoteQuizzes !== null) {
             this.setItem(STORAGE_KEYS.QUIZZES, []);
+          }
+          if (remoteQuizSubmissions !== null) {
+            this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, []);
           }
           if (remotePrivateNotes !== null) {
             this.setItem(STORAGE_KEYS.PRIVATE_NOTES, []);
@@ -5036,14 +5061,12 @@ export class ClassroomDB {
                     (ru.username || '').trim().replace(/^@+/, '').toLowerCase() === loggedUName) ||
                     (loggedEmail && (ru.email || '').trim().toLowerCase() === loggedEmail))));
 
-            if (!isLoggedAccountMatch && deletedSet.has(ru.id)) {
-              if (!isStudentLightweight && !this.purgedRemoteIds.has(ru.id)) {
-                this.purgedRemoteIds.add(ru.id);
-                SupabaseService.deleteProfile(ru.id, ru.username, ru.email).catch(() => {});
-              }
-              return;
-            }
-            if (!isLoggedAccountMatch && this.isUserDeleted(ru, deletedSet, deletedMeta)) {
+            // If profile exists in Supabase, ensure it is not blocked by stale deletedSet unless deleted on this device in last 15s
+            if (deletedSet.has(ru.id) && !this.isRecentLocalWrite(`del:${ru.id}`, 15_000)) {
+              deletedSet.delete(ru.id);
+              this.unmarkDeletedId(ru.id);
+              this.unmarkDeletedUserMeta(ru.username, ru.email);
+            } else if (!isLoggedAccountMatch && deletedSet.has(ru.id)) {
               return;
             }
             const existing =
@@ -5201,25 +5224,14 @@ export class ClassroomDB {
           localCourses.forEach((c) => {
             if (!cloudActive || remoteCourseIds.has(c.id) || this.isRecentLocalWrite(c.id)) {
               courseMap.set(c.id, c);
-            } else if (!isStudentLightweight) {
-              // Course was deleted on another device!
-              newlyDiscoveredRemoteDeletions.push(c.id);
-              deletedSet.add(c.id);
             }
           });
 
           remoteCourses.forEach((rc) => {
-            if (isStudentLightweight) {
-              // Students never delete courses; ensure active remote courses are never hidden by stale deleted_ids
-              if (deletedSet.has(rc.id)) {
-                deletedSet.delete(rc.id);
-                this.unmarkDeletedId(rc.id);
-              }
+            if (deletedSet.has(rc.id) && !this.isRecentLocalWrite(`del:${rc.id}`, 15_000)) {
+              deletedSet.delete(rc.id);
+              this.unmarkDeletedId(rc.id);
             } else if (deletedSet.has(rc.id)) {
-              if (!this.purgedRemoteIds.has(rc.id)) {
-                this.purgedRemoteIds.add(rc.id);
-                SupabaseService.deleteCourse(rc.id).catch(() => {});
-              }
               return;
             }
             const existing = courseMap.get(rc.id);
@@ -5281,27 +5293,17 @@ export class ClassroomDB {
               if (isRecentWrite && !isInitialDemo) {
                 postsToPushToCloud.push(p);
               }
-            } else if (!isStudentLightweight) {
-              // Post was previously confirmed in Supabase and deleted on another device
-              newlyDiscoveredRemoteDeletions.push(p.id);
-              deletedSet.add(p.id);
             }
           });
 
           remotePosts.forEach((rp) => {
             if (rp.id === 'post-103') return;
-            if (isStudentLightweight) {
-              if (deletedSet.has(rp.id) || deletedSet.has(rp.courseId)) {
-                deletedSet.delete(rp.id);
-                deletedSet.delete(rp.courseId);
-                this.unmarkDeletedId(rp.id);
-                this.unmarkDeletedId(rp.courseId);
-              }
+            if ((deletedSet.has(rp.id) || deletedSet.has(rp.courseId)) && !this.isRecentLocalWrite(`del:${rp.id}`, 15_000)) {
+              deletedSet.delete(rp.id);
+              deletedSet.delete(rp.courseId);
+              this.unmarkDeletedId(rp.id);
+              this.unmarkDeletedId(rp.courseId);
             } else if (deletedSet.has(rp.id) || deletedSet.has(rp.courseId)) {
-              if (!this.purgedRemoteIds.has(rp.id)) {
-                this.purgedRemoteIds.add(rp.id);
-                SupabaseService.deletePost(rp.id).catch(() => {});
-              }
               return;
             }
             const existing = postMap.get(rp.id);
@@ -5438,7 +5440,7 @@ export class ClassroomDB {
           }
         }
 
-        // 4. Authoritative Assignments & Quizzes Reconciliation
+        // 4. Authoritative Assignments, Quizzes & Quiz Submissions Reconciliation
         if (remoteAssignments !== null && cloudActive) {
           const remoteAssIds = new Set(remoteAssignments.map((ra) => ra.id));
           const localAssignments = this.getItem<Assignment[]>(
@@ -5450,19 +5452,14 @@ export class ClassroomDB {
           localAssignments.forEach((a) => {
             if (remoteAssIds.has(a.id) || this.isRecentLocalWrite(a.id)) {
               assMap.set(a.id, a);
-            } else if (!isStudentLightweight) {
-              newlyDiscoveredRemoteDeletions.push(a.id);
-              deletedSet.add(a.id);
             }
           });
           remoteAssignments.forEach((ra) => {
-            if (isStudentLightweight) {
-              if (deletedSet.has(ra.id) || deletedSet.has(ra.courseId)) {
-                deletedSet.delete(ra.id);
-                deletedSet.delete(ra.courseId);
-                this.unmarkDeletedId(ra.id);
-                this.unmarkDeletedId(ra.courseId);
-              }
+            if ((deletedSet.has(ra.id) || deletedSet.has(ra.courseId)) && !this.isRecentLocalWrite(`del:${ra.id}`, 15_000)) {
+              deletedSet.delete(ra.id);
+              deletedSet.delete(ra.courseId);
+              this.unmarkDeletedId(ra.id);
+              this.unmarkDeletedId(ra.courseId);
             } else if (deletedSet.has(ra.id) || deletedSet.has(ra.courseId)) {
               return;
             }
@@ -5476,7 +5473,7 @@ export class ClassroomDB {
           }
         }
 
-        if (remoteQuizzes !== null && cloudActive) {
+        if (remoteQuizzes !== null && (cloudActive || remoteQuizzes.length > 0)) {
           const remoteQuizIds = new Set(remoteQuizzes.map((rq) => rq.id));
           const localQuizzes = this.getItem<Quiz[]>(
             STORAGE_KEYS.QUIZZES,
@@ -5491,29 +5488,17 @@ export class ClassroomDB {
               this.isRecentLocalWrite(`quiz-open:${q.id}`, 20_000)
             ) {
               quizMap.set(q.id, q);
-            } else if (!isStudentLightweight) {
-              newlyDiscoveredRemoteDeletions.push(q.id);
-              deletedSet.add(q.id);
             }
           });
           remoteQuizzes.forEach((rq) => {
-            if (isStudentLightweight) {
-              // Students can NEVER delete quizzes or courses; ensure any quiz in Supabase is NEVER hidden by stale deleted_ids!
-              if (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) {
-                deletedSet.delete(rq.id);
-                deletedSet.delete(rq.courseId);
-                this.unmarkDeletedId(rq.id);
-                this.unmarkDeletedId(rq.courseId);
-              }
+            // Always restore any quiz that exists in Supabase (both open and closed exams!)
+            if ((deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) && !this.isRecentLocalWrite(`del:${rq.id}`, 15_000)) {
+              deletedSet.delete(rq.id);
+              deletedSet.delete(rq.courseId);
+              this.unmarkDeletedId(rq.id);
+              this.unmarkDeletedId(rq.courseId);
             } else if (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) {
-              if (rq.isOpen !== false && !this.isRecentLocalWrite(rq.id, 15_000)) {
-                deletedSet.delete(rq.id);
-                deletedSet.delete(rq.courseId);
-                this.unmarkDeletedId(rq.id);
-                this.unmarkDeletedId(rq.courseId);
-              } else {
-                return;
-              }
+              return;
             }
             const existing = quizMap.get(rq.id);
             const isRecentQuizToggle =
@@ -5542,9 +5527,55 @@ export class ClassroomDB {
                   }),
             });
           });
-          const mergedQuizzes = Array.from(quizMap.values());
+          const mergedQuizzes = Array.from(quizMap.values()).sort(
+            (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+          );
           if (JSON.stringify(mergedQuizzes) !== prevJson) {
             this.setItem(STORAGE_KEYS.QUIZZES, mergedQuizzes);
+            updated = true;
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
+            }
+          }
+        }
+
+        if (remoteQuizSubmissions !== null && (cloudActive || remoteQuizSubmissions.length > 0)) {
+          const studentFilterId =
+            loggedUser && loggedUser.role === 'student' ? loggedUser.id : undefined;
+          const localSubs = this.getItem<QuizSubmission[]>(
+            STORAGE_KEYS.QUIZ_SUBMISSIONS,
+            INITIAL_QUIZ_SUBMISSIONS
+          ).filter((s) => !deletedSet.has(s.id) && !deletedSet.has(s.quizId));
+          const prevSubsJson = JSON.stringify(localSubs);
+          const subMap = new Map<string, QuizSubmission>();
+          localSubs.forEach((s) => subMap.set(s.id, s));
+          remoteQuizSubmissions.forEach((rs) => {
+            if ((deletedSet.has(rs.id) || deletedSet.has(rs.quizId)) && !this.isRecentLocalWrite(`del:${rs.id}`, 15_000)) {
+              deletedSet.delete(rs.id);
+              deletedSet.delete(rs.quizId);
+              this.unmarkDeletedId(rs.id);
+              this.unmarkDeletedId(rs.quizId);
+            } else if (deletedSet.has(rs.id) || deletedSet.has(rs.quizId)) {
+              return;
+            }
+            if (studentFilterId && rs.studentId !== studentFilterId) return;
+            const existing = subMap.get(rs.id);
+            if (
+              existing &&
+              this.isRecentLocalWrite(rs.id, 15_000) &&
+              (existing.submittedAtMs || 0) >= (rs.submittedAtMs || 0)
+            ) {
+              return;
+            }
+            subMap.set(rs.id, {
+              ...existing,
+              ...rs,
+              courseId: rs.courseId || existing?.courseId || '',
+            });
+          });
+          const mergedSubs = Array.from(subMap.values());
+          if (JSON.stringify(mergedSubs) !== prevSubsJson) {
+            this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, mergedSubs);
             updated = true;
             if (typeof window !== 'undefined') {
               window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
@@ -5747,29 +5778,19 @@ export class ClassroomDB {
         }
       } else if (!wasConfirmedInCloud && !isInitialDemo && !cloudActive) {
         attMap.set(att.id, normalizedLocalAtt);
-      } else if (isInstructorForAtt) {
-        newlyDiscoveredRemoteDeletions.push(att.id);
-        deletedSet.add(att.id);
       }
     });
 
     remoteAttendance.forEach((ratt) => {
-      if (!isInstructorForAtt) {
-        // Students can NEVER delete attendance sessions or courses; if a session exists in Supabase,
-        // ensure it is never blocked by stale local deleted_ids!
+      // Always restore any attendance session that exists in Supabase (both open and closed sessions from earlier days/this morning!)
+      // Never auto-delete remote attendance sessions due to stale local deleted_ids.
+      if ((deletedSet.has(ratt.id) || deletedSet.has(ratt.courseId)) && !this.isRecentLocalWrite(`del:${ratt.id}`, 15_000)) {
         deletedSet.delete(ratt.id);
         deletedSet.delete(ratt.courseId);
+        this.unmarkDeletedId(ratt.id);
+        this.unmarkDeletedId(ratt.courseId);
       } else if (deletedSet.has(ratt.id) || deletedSet.has(ratt.courseId)) {
-        if (ratt.isOpen && !this.isRecentLocalWrite(ratt.id, 15_000)) {
-          deletedSet.delete(ratt.id);
-          deletedSet.delete(ratt.courseId);
-        } else {
-          if (!this.purgedRemoteIds.has(ratt.id)) {
-            this.purgedRemoteIds.add(ratt.id);
-            SupabaseService.deleteAttendanceSession(ratt.id).catch(() => {});
-          }
-          return;
-        }
+        return;
       }
 
       const existing = attMap.get(ratt.id);
@@ -8813,9 +8834,6 @@ export class ClassroomDB {
   ): Promise<boolean> {
     try {
       const loggedUser = this.getCurrentUser();
-      const isInstructor = Boolean(
-        loggedUser && (loggedUser.role === 'admin' || loggedUser.role === 'co_admin')
-      );
       const studentFilterId =
         loggedUser && loggedUser.role === 'student' ? loggedUser.id : undefined;
 
@@ -8833,15 +8851,16 @@ export class ClassroomDB {
       let deletedSetModified = false;
 
       if (remoteQuizzes !== null) {
-        if (!isInstructor) {
-          remoteQuizzes.forEach((rq) => {
-            if (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) {
-              deletedSet.delete(rq.id);
-              deletedSet.delete(rq.courseId);
-              deletedSetModified = true;
-            }
-          });
-        }
+        remoteQuizzes.forEach((rq) => {
+          if (
+            (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) &&
+            !this.isRecentLocalWrite(`del:${rq.id}`, 15_000)
+          ) {
+            deletedSet.delete(rq.id);
+            deletedSet.delete(rq.courseId);
+            deletedSetModified = true;
+          }
+        });
 
         const localQuizzes = this.getItem<Quiz[]>(STORAGE_KEYS.QUIZZES, INITIAL_QUIZZES).filter(
           (q) => !deletedSet.has(q.id) && !deletedSet.has(q.courseId)
@@ -8860,14 +8879,8 @@ export class ClassroomDB {
           }
         });
         remoteQuizzes.forEach((rq) => {
-          if (isInstructor && (deletedSet.has(rq.id) || deletedSet.has(rq.courseId))) {
-            if (rq.isOpen !== false && !this.isRecentLocalWrite(rq.id, 15_000)) {
-              deletedSet.delete(rq.id);
-              deletedSet.delete(rq.courseId);
-              deletedSetModified = true;
-            } else {
-              return;
-            }
+          if (deletedSet.has(rq.id) || deletedSet.has(rq.courseId)) {
+            return;
           }
           const existing = quizMap.get(rq.id);
           const isRecentQuizToggle =
@@ -8907,6 +8920,17 @@ export class ClassroomDB {
       }
 
       if (remoteSubs !== null) {
+        remoteSubs.forEach((rs) => {
+          if (
+            (deletedSet.has(rs.id) || deletedSet.has(rs.quizId)) &&
+            !this.isRecentLocalWrite(`del:${rs.id}`, 15_000)
+          ) {
+            deletedSet.delete(rs.id);
+            deletedSet.delete(rs.quizId);
+            deletedSetModified = true;
+          }
+        });
+
         const localSubs = this.getItem<QuizSubmission[]>(
           STORAGE_KEYS.QUIZ_SUBMISSIONS,
           INITIAL_QUIZ_SUBMISSIONS
@@ -8958,6 +8982,104 @@ export class ClassroomDB {
       return changed;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * 1-Click Full Data Recovery from Supabase:
+   * - Clears any stale local `classroom_deleted_ids` so closed Attendance sessions and closed Exams are never hidden
+   * - Pulls all Profiles, Courses, Posts, Attendance Sessions, Quizzes, Quiz Submissions, Book Deliveries, and Private Notes from Supabase
+   */
+  static async forceRestoreAllFromSupabase(): Promise<{
+    success: boolean;
+    permissionDenied?: boolean;
+    message: string;
+    counts: {
+      users: number;
+      courses: number;
+      posts: number;
+      attendance: number;
+      quizzes: number;
+      quizSubmissions: number;
+    };
+  }> {
+    try {
+      const conn = await SupabaseService.checkConnection();
+      if (!conn.connected) {
+        return {
+          success: false,
+          permissionDenied: conn.permissionDenied,
+          message: conn.message,
+          counts: {
+            users: 0,
+            courses: 0,
+            posts: 0,
+            attendance: 0,
+            quizzes: 0,
+            quizSubmissions: 0,
+          },
+        };
+      }
+
+      // Clear any stale local deletion blacklists so all historical Attendance and Exam records in Supabase become visible
+      localStorage.removeItem(STORAGE_KEYS.DELETED_IDS);
+      localStorage.removeItem(STORAGE_KEYS.DELETED_USERS_META);
+      localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_ATTENDANCE);
+      localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_POSTS);
+      localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_USERS);
+      this.purgedRemoteIds.clear();
+      SupabaseService.clearClientCache();
+
+      await this.pullFromSupabase({ force: true, cleanReplace: false });
+      await Promise.allSettled([
+        this.syncAttendanceFromCloud(true),
+        this.syncQuizzesFromCloud(true),
+        this.syncBookDeliveriesFromCloud(true),
+        this.syncLibraryFromCloud(undefined, true),
+        this.syncPrivateNotesFromCloud(true),
+      ]);
+
+      const users = this.getAllUsers();
+      const courses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, []);
+      const posts = this.getItem<CoursePost[]>(STORAGE_KEYS.POSTS, []);
+      const attendance = this.getItem<AttendanceSession[]>(STORAGE_KEYS.ATTENDANCE, []);
+      const quizzes = this.getItem<Quiz[]>(STORAGE_KEYS.QUIZZES, []);
+      const quizSubmissions = this.getItem<QuizSubmission[]>(STORAGE_KEYS.QUIZ_SUBMISSIONS, []);
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('attendance-realtime-updated'));
+        window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
+        window.dispatchEvent(
+          new CustomEvent('classroom-realtime-sync', { detail: { kinds: ['all'] } })
+        );
+      }
+
+      return {
+        success: true,
+        message: `✅ Supabase မှ Data အားလုံး အောင်မြင်စွာ ပြန်ဆွဲယူပြီးပါပြီ! Attendance (${attendance.length}) ခု၊ Exam/Quiz (${quizzes.length}) ခု၊ Exam ဖြေဆိုမှုမှတ်တမ်း (${quizSubmissions.length}) ခု၊ သင်တန်း (${courses.length}) ခုနှင့် အကောင့် (${users.length}) ခု ပြန်လည်မြင်ရပါပြီ။`,
+        counts: {
+          users: users.length,
+          courses: courses.length,
+          posts: posts.length,
+          attendance: attendance.length,
+          quizzes: quizzes.length,
+          quizSubmissions: quizSubmissions.length,
+        },
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        success: false,
+        message: `Restore Error: ${msg}`,
+        counts: {
+          users: 0,
+          courses: 0,
+          posts: 0,
+          attendance: 0,
+          quizzes: 0,
+          quizSubmissions: 0,
+        },
+      };
     }
   }
 

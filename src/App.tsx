@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { User, Course, CoursePost, Assignment, Quiz, StudentProgress, CertificateData, NotificationItem, OnlinePresenceUser } from './types/classroom';
 import { ClassroomDB } from './services/storage';
-import { SupabaseService } from './services/supabase';
+import { SupabaseService, SUPABASE_RESTORE_ALL_DATA_SQL } from './services/supabase';
 import { resolveAvatarUrl, DEFAULT_AVATAR_SVG } from './data/presetAvatars';
 import { useBackHandler } from './utils/backNavigation';
 import { LoginView } from './components/LoginView';
@@ -60,6 +60,9 @@ import {
   Award,
   NotebookPen,
   Send,
+  Copy,
+  ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 
 export default function App() {
@@ -114,6 +117,10 @@ export default function App() {
   const [showReorderPanel, setShowReorderPanel] = useState(false);
   const [draggedCourseId, setDraggedCourseId] = useState<string | null>(null);
   const [appBannerError, setAppBannerError] = useState<string | null>(null);
+  const [supabasePermissionBlocked, setSupabasePermissionBlocked] = useState(false);
+  const [copiedRestoreBannerSql, setCopiedRestoreBannerSql] = useState(false);
+  const [isRestoringFromBanner, setIsRestoringFromBanner] = useState(false);
+  const [restoreSuccessMessage, setRestoreSuccessMessage] = useState<string | null>(null);
   const [livePushBanner, setLivePushBanner] = useState<DeviceAlertPayload | null>(null);
   const livePushTimerRef = useRef<number | null>(null);
   const [selectedCourseInitialTab, setSelectedCourseInitialTab] = useState<
@@ -204,6 +211,14 @@ export default function App() {
     const initTimer = setTimeout(() => {
       ClassroomDB.init();
 
+      SupabaseService.checkConnection().then((conn) => {
+        if (conn.permissionDenied) {
+          setSupabasePermissionBlocked(true);
+        } else {
+          setSupabasePermissionBlocked(false);
+        }
+      });
+
       let isWakeUpdateReload = false;
       try {
         const currentUrl = new URL(window.location.href);
@@ -230,8 +245,12 @@ export default function App() {
             refreshData();
           });
         } else {
-          ClassroomDB.pullFromSupabase({ force: true }).then((updated) => {
-            if (updated || !ClassroomDB.getCurrentUser()) {
+          Promise.all([
+            ClassroomDB.pullFromSupabase({ force: true }),
+            ClassroomDB.syncAttendanceFromCloud(true),
+            ClassroomDB.syncQuizzesFromCloud(true),
+          ]).then(([updated, attChanged, qzChanged]) => {
+            if (updated || attChanged || qzChanged || !ClassroomDB.getCurrentUser()) {
               refreshData();
             }
           });
@@ -1002,6 +1021,122 @@ export default function App() {
 
       {/* Main Container - Responsive padding for mobile, tablet & desktop screens */}
       <main className="flex-1 max-w-7xl w-full min-w-0 mx-auto px-2.5 sm:px-6 py-4 sm:py-8">
+        {/* 1-Click Supabase Attendance & Exam Data Restore Banner for Admin/Co-Admin or when Supabase 42501 Permission Blocked */}
+        {(supabasePermissionBlocked ||
+          currentUser.role === 'admin' ||
+          currentUser.role === 'co_admin') && (
+          <div
+            className={`mb-5 p-4 rounded-2xl border-2 flex flex-col gap-3 animate-fade-in ${
+              supabasePermissionBlocked
+                ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-500 dark:border-amber-600'
+                : 'neu-card border-emerald-500/40'
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`p-2.5 rounded-xl text-white shrink-0 shadow-xs ${
+                    supabasePermissionBlocked ? 'bg-amber-600' : 'bg-emerald-600'
+                  }`}
+                >
+                  <Database className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                      {supabasePermissionBlocked
+                        ? '🚨 Supabase ထဲရှိ Attendance နှင့် Exam Data များ ပြန်မြင်ရရန် Permission ပြန်ဖွင့်ပေးပါ'
+                        : '☁️ Supabase Cloud Data Sync & Recovery (Attendance & Exam Data အားလုံး)'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                    {supabasePermissionBlocked
+                      ? 'ယခင် RLS SQL Run ခဲ့စဉ်က anon role permission ပိတ်သွားသဖြင့် Supabase ထဲရှိ Attendance နှင့် မနေ့ညက Exam Data များကို App မှ ဆွဲယူ၍ မရသေးပါ။ အောက်ပါ Step 1 ကို Copy ကူး၍ Supabase SQL Editor တွင် RUN နှိပ်ပြီး Step 2 ကို နှိပ်လိုက်ပါက Data အားလုံး ချက်ချင်း ပြန်ပေါ်လာပါမည်။'
+                      : 'Supabase ထဲရှိ ယနေ့မနက်အထိ Attendance မှတ်တမ်းများနှင့် မနေ့ညက Exam/Quiz အမှတ်စာရင်း အားလုံးကို ချက်ချင်း ပြန်ဆွဲယူရန် Step 2 ခလုတ်ကို နှိပ်ပါ။'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(SUPABASE_RESTORE_ALL_DATA_SQL);
+                    setCopiedRestoreBannerSql(true);
+                    setTimeout(() => setCopiedRestoreBannerSql(false), 3500);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs transition-all"
+                >
+                  {copiedRestoreBannerSql ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>✅ Copied SQL! (SQL Editor တွင် RUN ပါ)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>📋 Step 1: Restore SQL ကုဒ် Copy ကူးရန်</span>
+                    </>
+                  )}
+                </button>
+                <a
+                  href={`https://supabase.com/dashboard/project/${SupabaseService.getActiveProjectRef()}/sql/new`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300 border border-amber-400 dark:border-amber-700 text-xs font-bold flex items-center gap-1.5 hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open SQL Editor</span>
+                </a>
+                <button
+                  type="button"
+                  disabled={isRestoringFromBanner}
+                  onClick={async () => {
+                    setIsRestoringFromBanner(true);
+                    setRestoreSuccessMessage(null);
+                    const res = await ClassroomDB.forceRestoreAllFromSupabase();
+                    setIsRestoringFromBanner(false);
+                    if (res.success) {
+                      setSupabasePermissionBlocked(false);
+                      setRestoreSuccessMessage(res.message);
+                      refreshData();
+                    } else {
+                      if (res.permissionDenied) {
+                        setSupabasePermissionBlocked(true);
+                      }
+                      setAppBannerError(res.message);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs transition-all disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRestoringFromBanner ? 'animate-spin' : ''}`} />
+                  <span>
+                    {isRestoringFromBanner
+                      ? 'ပြန်ဆွဲယူနေပါသည်...'
+                      : '☁️ Step 2: Attendance & Exam အားလုံး ပြန်ဆွဲယူရန်'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {restoreSuccessMessage && (
+              <div className="p-2.5 rounded-xl bg-emerald-100/90 dark:bg-emerald-950/80 border border-emerald-400 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 text-xs font-bold flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{restoreSuccessMessage}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRestoreSuccessMessage(null)}
+                  className="text-[11px] underline cursor-pointer shrink-0"
+                >
+                  ပိတ်မည်
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Live Private Note / Leave Request Instant Alert Banner for Admin, Co-Admin & Students */}
         {(() => {
           if (currentUser.role === 'admin' || currentUser.role === 'co_admin') {

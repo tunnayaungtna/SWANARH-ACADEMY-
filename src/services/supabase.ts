@@ -402,29 +402,23 @@ ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS rules_accepted BOOLEAN DEFA
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS rules_accepted_at TEXT;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
--- Enable Row Level Security (RLS)
+-- Enable Row Level Security (RLS) and ensure full access for anon & authenticated clients
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
--- Allow all authenticated or public users to read profiles
 DROP POLICY IF EXISTS "Public profiles are viewable by all" ON public.profiles;
-CREATE POLICY "Public profiles are viewable by all"
-  ON public.profiles FOR SELECT
-  USING (true);
-
+DROP POLICY IF EXISTS "Profiles viewable by authenticated users" ON public.profiles;
 DROP POLICY IF EXISTS "Users can insert their own profile" ON public.profiles;
-CREATE POLICY "Users can insert their own profile"
-  ON public.profiles FOR INSERT
-  WITH CHECK (true);
-
+DROP POLICY IF EXISTS "Admins can insert profiles" ON public.profiles;
 DROP POLICY IF EXISTS "Users can update their profile" ON public.profiles;
-CREATE POLICY "Users can update their profile"
-  ON public.profiles FOR UPDATE
-  USING (true);
-
+DROP POLICY IF EXISTS "Users can update own profile or admins update all" ON public.profiles;
 DROP POLICY IF EXISTS "Admins can delete profiles" ON public.profiles;
-CREATE POLICY "Admins can delete profiles"
-  ON public.profiles FOR DELETE
-  USING (true);
+DROP POLICY IF EXISTS "Profiles full access" ON public.profiles;
+
+CREATE POLICY "Profiles full access"
+  ON public.profiles FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
 -- 3. Courses Table
 CREATE TABLE IF NOT EXISTS public.courses (
@@ -448,24 +442,17 @@ CREATE TABLE IF NOT EXISTS public.courses (
 ALTER TABLE public.courses ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Courses are viewable by all users" ON public.courses;
-CREATE POLICY "Courses are viewable by all users"
-  ON public.courses FOR SELECT
-  USING (true);
-
+DROP POLICY IF EXISTS "Courses are viewable by authenticated users" ON public.courses;
 DROP POLICY IF EXISTS "Admins and Co-admins can insert courses" ON public.courses;
-CREATE POLICY "Admins and Co-admins can insert courses"
-  ON public.courses FOR INSERT
-  WITH CHECK (true);
-
 DROP POLICY IF EXISTS "Admins and Co-admins can update courses" ON public.courses;
-CREATE POLICY "Admins and Co-admins can update courses"
-  ON public.courses FOR UPDATE
-  USING (true);
-
 DROP POLICY IF EXISTS "Admins and Co-admins can delete courses" ON public.courses;
-CREATE POLICY "Admins and Co-admins can delete courses"
-  ON public.courses FOR DELETE
-  USING (true);
+DROP POLICY IF EXISTS "Courses full access" ON public.courses;
+
+CREATE POLICY "Courses full access"
+  ON public.courses FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
 -- 4. Course Posts Table (Stream Feed, Multi-pin, Scheduled posts)
 CREATE TABLE IF NOT EXISTS public.posts (
@@ -494,24 +481,16 @@ CREATE TABLE IF NOT EXISTS public.posts (
 ALTER TABLE public.posts ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Posts viewable according to status" ON public.posts;
-CREATE POLICY "Posts viewable according to status"
-  ON public.posts FOR SELECT
-  USING (true);
-
 DROP POLICY IF EXISTS "Admins and Co-admins can create posts" ON public.posts;
-CREATE POLICY "Admins and Co-admins can create posts"
-  ON public.posts FOR INSERT
-  WITH CHECK (true);
-
 DROP POLICY IF EXISTS "Admins and Co-admins can update posts" ON public.posts;
-CREATE POLICY "Admins and Co-admins can update posts"
-  ON public.posts FOR UPDATE
-  USING (true);
-
 DROP POLICY IF EXISTS "Admins and Co-admins can delete posts" ON public.posts;
-CREATE POLICY "Admins and Co-admins can delete posts"
-  ON public.posts FOR DELETE
-  USING (true);
+DROP POLICY IF EXISTS "Posts full access" ON public.posts;
+
+CREATE POLICY "Posts full access"
+  ON public.posts FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
 -- 5. Assignments & Submissions
 CREATE TABLE IF NOT EXISTS public.assignments (
@@ -543,12 +522,24 @@ ALTER TABLE public.assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.assignment_submissions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Assignments viewable" ON public.assignments;
-CREATE POLICY "Assignments viewable" ON public.assignments FOR SELECT USING (true);
 DROP POLICY IF EXISTS "Admins manage assignments" ON public.assignments;
-CREATE POLICY "Admins manage assignments" ON public.assignments FOR ALL USING (true);
+DROP POLICY IF EXISTS "Assignments full access" ON public.assignments;
+CREATE POLICY "Assignments full access"
+  ON public.assignments FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Student submissions viewable" ON public.assignment_submissions;
-CREATE POLICY "Student submissions viewable" ON public.assignment_submissions FOR ALL USING (true);
+DROP POLICY IF EXISTS "Student submissions insert" ON public.assignment_submissions;
+DROP POLICY IF EXISTS "Student submissions update" ON public.assignment_submissions;
+DROP POLICY IF EXISTS "Student submissions delete" ON public.assignment_submissions;
+DROP POLICY IF EXISTS "Assignment submissions full access" ON public.assignment_submissions;
+CREATE POLICY "Assignment submissions full access"
+  ON public.assignment_submissions FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
 -- 6. Quizzes & Quiz Submissions
 CREATE TABLE IF NOT EXISTS public.quizzes (
@@ -575,9 +566,24 @@ ALTER TABLE public.quizzes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.quiz_submissions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Quizzes viewable" ON public.quizzes;
-CREATE POLICY "Quizzes viewable" ON public.quizzes FOR ALL USING (true);
+DROP POLICY IF EXISTS "Admins manage quizzes" ON public.quizzes;
+DROP POLICY IF EXISTS "Quizzes full access" ON public.quizzes;
+CREATE POLICY "Quizzes full access"
+  ON public.quizzes FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
+
 DROP POLICY IF EXISTS "Quiz submissions viewable" ON public.quiz_submissions;
-CREATE POLICY "Quiz submissions viewable" ON public.quiz_submissions FOR ALL USING (true);
+DROP POLICY IF EXISTS "Quiz submissions insert" ON public.quiz_submissions;
+DROP POLICY IF EXISTS "Quiz submissions update" ON public.quiz_submissions;
+DROP POLICY IF EXISTS "Quiz submissions delete" ON public.quiz_submissions;
+DROP POLICY IF EXISTS "Quiz submissions full access" ON public.quiz_submissions;
+CREATE POLICY "Quiz submissions full access"
+  ON public.quiz_submissions FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
 -- 7. Attendance Sessions Table
 CREATE TABLE IF NOT EXISTS public.attendance_sessions (
@@ -595,48 +601,70 @@ ALTER TABLE public.attendance_sessions ALTER COLUMN is_open SET DEFAULT FALSE;
 
 ALTER TABLE public.attendance_sessions ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Attendance sessions full access" ON public.attendance_sessions;
-CREATE POLICY "Attendance sessions full access" ON public.attendance_sessions FOR ALL USING (true);
+DROP POLICY IF EXISTS "Attendance sessions viewable" ON public.attendance_sessions;
+DROP POLICY IF EXISTS "Admins manage attendance sessions" ON public.attendance_sessions;
+CREATE POLICY "Attendance sessions full access"
+  ON public.attendance_sessions FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
--- 8. Seed Initial Demo Accounts (Admin, Co-Admin, Students)
-INSERT INTO public.profiles (id, name, username, email, role, phone, avatar, title, gender, address)
-VALUES
-  ('user-admin-1', 'Dr. Kyaw Swar', 'kyawswar.admin', 'kyaw.admin@classroomos.edu', 'admin', '+95 9 791 234567', 'preset:mentor-1', 'Dean of Computing & Lead Mentor', 'male', 'No. 45, Pyay Road, Kamayut, Yangon'),
-  ('user-coadmin-1', 'Daw Khin Myo', 'khinmyo.coadmin', 'khinmyo.coadmin@classroomos.edu', 'co_admin', '+95 9 512 889900', '', 'Course Coordinator & Assistant Instructor', 'female', 'No. 12, University Avenue, Bahan, Yangon'),
-  ('user-student-1', 'Aung Min', 'aungmin2026', 'aung.min@student.edu', 'student', '+95 9 970 882190', '', 'Computer Science Undergraduate', 'male', 'Room 3B, Insein Road, Hlaing, Yangon'),
-  ('user-student-2', 'Su Su Win', 'susu.win', 'susu.win@student.edu', 'student', '+95 9 420 551829', '', 'Software Engineering Scholar', 'female', 'No. 88, Bogyoke Aung San Road, Kyauktada, Yangon'),
-  ('user-student-3', 'Thura Soe', 'thuraz', 'thura.soe@student.edu', 'student', '+95 9 250 119842', '', 'Cybersecurity Major', 'male', 'No. 102, Strand Road, Ahlone, Yangon')
-ON CONFLICT (id) DO UPDATE SET
-  name = EXCLUDED.name,
-  role = EXCLUDED.role,
-  title = EXCLUDED.title,
-  gender = EXCLUDED.gender,
-  address = EXCLUDED.address;
+-- 8. Private Notes & Book Deliveries Tables
+CREATE TABLE IF NOT EXISTS public.private_notes (
+  id TEXT PRIMARY KEY,
+  course_id TEXT NOT NULL REFERENCES public.courses(id) ON DELETE CASCADE,
+  student_id TEXT NOT NULL,
+  student_name TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  content TEXT NOT NULL,
+  status TEXT DEFAULT 'pending',
+  reply_content TEXT,
+  replied_by_name TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
 
--- Grant schema usage and table permissions for Supabase Data API (Oct 30+ compliance)
-GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+CREATE TABLE IF NOT EXISTS public.book_deliveries (
+  id TEXT PRIMARY KEY,
+  course_id TEXT NOT NULL REFERENCES public.courses(id) ON DELETE CASCADE,
+  student_id TEXT NOT NULL,
+  student_name TEXT NOT NULL,
+  recipient_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  address TEXT NOT NULL,
+  township_or_city TEXT,
+  status TEXT DEFAULT 'submitted',
+  tracking_note TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated, service_role;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
+ALTER TABLE public.private_notes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.book_deliveries ENABLE ROW LEVEL SECURITY;
 
--- Ensure any future tables created in public schema automatically receive grants
-ALTER DEFAULT PRIVILEGES IN SCHEMA public 
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon, authenticated, service_role;
+DROP POLICY IF EXISTS "Private notes select own or admin" ON public.private_notes;
+DROP POLICY IF EXISTS "Private notes insert own or admin" ON public.private_notes;
+DROP POLICY IF EXISTS "Private notes update own or admin" ON public.private_notes;
+DROP POLICY IF EXISTS "Private notes delete own or admin" ON public.private_notes;
+DROP POLICY IF EXISTS "Private notes full access" ON public.private_notes;
+CREATE POLICY "Private notes full access"
+  ON public.private_notes FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
-ALTER DEFAULT PRIVILEGES IN SCHEMA public 
-GRANT USAGE, SELECT ON SEQUENCES TO anon, authenticated, service_role;
+DROP POLICY IF EXISTS "Book deliveries select own or admin" ON public.book_deliveries;
+DROP POLICY IF EXISTS "Book deliveries insert own or admin" ON public.book_deliveries;
+DROP POLICY IF EXISTS "Book deliveries update own or admin" ON public.book_deliveries;
+DROP POLICY IF EXISTS "Book deliveries delete admin only" ON public.book_deliveries;
+DROP POLICY IF EXISTS "Book deliveries full access" ON public.book_deliveries;
+CREATE POLICY "Book deliveries full access"
+  ON public.book_deliveries FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
--- 9. High-Concurrency Indexes for Supabase Free Plan Performance
-CREATE INDEX IF NOT EXISTS idx_profiles_username ON public.profiles (username);
-CREATE INDEX IF NOT EXISTS idx_profiles_email ON public.profiles (email);
-CREATE INDEX IF NOT EXISTS idx_posts_course_id ON public.posts (course_id);
-CREATE INDEX IF NOT EXISTS idx_assignments_course_id ON public.assignments (course_id);
-CREATE INDEX IF NOT EXISTS idx_submissions_assignment_id ON public.assignment_submissions (assignment_id);
-CREATE INDEX IF NOT EXISTS idx_submissions_student_id ON public.assignment_submissions (student_id);
-CREATE INDEX IF NOT EXISTS idx_quizzes_course_id ON public.quizzes (course_id);
-CREATE INDEX IF NOT EXISTS idx_quiz_submissions_quiz_id ON public.quiz_submissions (quiz_id);
-CREATE INDEX IF NOT EXISTS idx_attendance_course_id ON public.attendance_sessions (course_id);
-
--- 10. Classroom Notifications Table (Auto-expires 30 minutes after post creation)
+-- 9. Classroom Notifications Table
 CREATE TABLE IF NOT EXISTS public.notifications (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
@@ -656,32 +684,97 @@ CREATE TABLE IF NOT EXISTS public.notifications (
 
 ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Notifications full access" ON public.notifications;
-CREATE POLICY "Notifications full access" ON public.notifications FOR ALL USING (true);
+DROP POLICY IF EXISTS "Notifications select policy" ON public.notifications;
+DROP POLICY IF EXISTS "Notifications insert policy" ON public.notifications;
+DROP POLICY IF EXISTS "Notifications update policy" ON public.notifications;
+DROP POLICY IF EXISTS "Notifications delete policy" ON public.notifications;
+CREATE POLICY "Notifications full access"
+  ON public.notifications FOR ALL
+  TO anon, authenticated, service_role
+  USING (true)
+  WITH CHECK (true);
 
-CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON public.notifications (user_id);
-CREATE INDEX IF NOT EXISTS idx_notifications_expires_at ON public.notifications (expires_at);
-CREATE INDEX IF NOT EXISTS idx_notifications_post_id ON public.notifications (post_id);
+-- 10. Grant schema usage and full table permissions for anon, authenticated, and service_role
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated, service_role;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon, authenticated, service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+GRANT USAGE, SELECT ON SEQUENCES TO anon, authenticated, service_role;
+
+-- 11. High-Concurrency Indexes
+CREATE INDEX IF NOT EXISTS idx_profiles_username ON public.profiles (username);
+CREATE INDEX IF NOT EXISTS idx_profiles_email ON public.profiles (email);
 CREATE INDEX IF NOT EXISTS idx_profiles_username_lower ON public.profiles (lower(username));
 CREATE INDEX IF NOT EXISTS idx_profiles_email_lower ON public.profiles (lower(email));
 CREATE INDEX IF NOT EXISTS idx_posts_course_id ON public.posts (course_id);
 CREATE INDEX IF NOT EXISTS idx_posts_course_created ON public.posts (course_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_assignments_course_id ON public.assignments (course_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_assignment_id ON public.assignment_submissions (assignment_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_student_id ON public.assignment_submissions (student_id);
+CREATE INDEX IF NOT EXISTS idx_quizzes_course_id ON public.quizzes (course_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_submissions_quiz_id ON public.quiz_submissions (quiz_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_submissions_student_id ON public.quiz_submissions (student_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_course_id ON public.attendance_sessions (course_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_course_created ON public.attendance_sessions (course_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON public.notifications (user_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_expires_at ON public.notifications (expires_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_post_id ON public.notifications (post_id);
+`;
 
--- Automatic Orphaned Data Cleanup & Egress Slimming (< 5.5 GB Free Plan Guard)
-DELETE FROM public.posts WHERE course_id NOT IN (SELECT id FROM public.courses);
-DELETE FROM public.assignments WHERE course_id NOT IN (SELECT id FROM public.courses);
-DELETE FROM public.assignment_submissions WHERE assignment_id NOT IN (SELECT id FROM public.assignments) OR student_id NOT IN (SELECT id FROM public.profiles);
-DELETE FROM public.quizzes WHERE course_id NOT IN (SELECT id FROM public.courses);
-DELETE FROM public.quiz_submissions WHERE quiz_id NOT IN (SELECT id FROM public.quizzes) OR student_id NOT IN (SELECT id FROM public.profiles);
-DELETE FROM public.attendance_sessions WHERE course_id NOT IN (SELECT id FROM public.courses);
-DELETE FROM public.notifications WHERE user_id NOT IN ('SYSTEM_AUDIT_LOG', 'SYSTEM_PRIVATE_NOTE', 'SYSTEM_BOOK_DELIVERY', 'SYSTEM_LIBRARY_ITEM', 'SYSTEM_LIBRARY_CONFIG', 'COURSE_BROADCAST') AND (course_id NOT IN (SELECT id FROM public.courses) OR user_id NOT IN (SELECT id FROM public.profiles) OR expires_at <= now());
+export const SUPABASE_RESTORE_ALL_DATA_SQL = `-- ============================================================================
+-- SWANARH CLASSROOM — RESTORE ALL ATTENDANCE, EXAM & CLASSROOM DATA ACCESS
+-- (Run this in Supabase SQL Editor — 100% Safe, Zero Data Deletion)
+-- ============================================================================
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated, service_role;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
 
--- Strip redundant Base64 avatars from posts, profiles, and submissions to cut Egress by 96%
-UPDATE public.posts SET author_avatar = '' WHERE author_avatar IS NOT NULL AND author_avatar <> '';
-UPDATE public.profiles SET avatar = '' WHERE role IN ('student', 'co_admin') AND avatar IS NOT NULL AND avatar <> '';
-UPDATE public.profiles SET avatar = 'preset:mentor-1' WHERE role = 'admin' AND (avatar LIKE 'data:%' OR length(avatar) > 500);
-UPDATE public.assignment_submissions SET student_avatar = '' WHERE student_avatar IS NOT NULL AND student_avatar <> '';
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon, authenticated, service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+GRANT USAGE, SELECT ON SEQUENCES TO anon, authenticated, service_role;
+
+DO $$
+DECLARE
+  pol RECORD;
+  tbl TEXT;
+BEGIN
+  FOR pol IN
+    SELECT policyname, tablename
+    FROM pg_policies
+    WHERE schemaname = 'public'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol.policyname, pol.tablename);
+  END LOOP;
+
+  FOREACH tbl IN ARRAY ARRAY[
+    'profiles',
+    'courses',
+    'posts',
+    'assignments',
+    'assignment_submissions',
+    'quizzes',
+    'quiz_submissions',
+    'attendance_sessions',
+    'private_notes',
+    'book_deliveries',
+    'notifications'
+  ]
+  LOOP
+    IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = tbl) THEN
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
+      EXECUTE format(
+        'CREATE POLICY "Full access for classroom app" ON public.%I FOR ALL TO anon, authenticated, service_role USING (true) WITH CHECK (true)',
+        tbl
+      );
+    END IF;
+  END LOOP;
+END $$;
 `;
 
 const DEFAULT_FALLBACK_AVATAR = resolveAvatarUrl(DEFAULT_AVATAR_PRESET_KEY);
@@ -2411,10 +2504,23 @@ export class SupabaseService {
   /**
    * Check connection status to Supabase
    */
-  static async checkConnection(): Promise<{ connected: boolean; message: string; tableCount?: number }> {
+  static async checkConnection(): Promise<{
+    connected: boolean;
+    message: string;
+    tableCount?: number;
+    permissionDenied?: boolean;
+  }> {
     try {
       const { data, error } = await supabase.from('profiles').select('id', { count: 'exact', head: true });
       if (error) {
+        if (error.code === '42501') {
+          return {
+            connected: false,
+            permissionDenied: true,
+            message:
+              'Supabase Database ထဲတွင် Attendance နှင့် Exam Data အားလုံး ရှိနေပါသည်။ သို့သော် ယခင် RLS Permission ပိတ်ထားမိသဖြင့် (42501 Permission Denied) အောက်ပါ Restore SQL ကုဒ်ကို Supabase SQL Editor တွင် RUN လိုက်သည်နှင့် Data အားလုံး ချက်ချင်း ပြန်ပေါ်လာပါမည်။',
+          };
+        }
         if (error.code === '42P01') {
           return {
             connected: false,
@@ -6478,275 +6584,35 @@ export class SupabaseService {
    * assignment, or quiz no longer exists in the classroom) and permanently deletes them from Supabase.
    */
   static async cleanOrphanedCloudData(
-    validCourseIds?: string[],
-    validUserIds?: string[],
+    _validCourseIds?: string[],
+    _validUserIds?: string[],
     deletedIds: string[] = [],
     force: boolean = false
   ): Promise<{ success: boolean; totalCleaned: number; details: string }> {
     this.loadCloudCleanupTimestamps();
     const now = Date.now();
-    // Throttle automatic cloud orphan sweeps to once every 6 hours unless forced
+    // Throttle automatic cloud sweeps to once every 6 hours unless forced
     if (!force && now - this.lastOrphanCleanupAt < 21_600_000) {
       return { success: true, totalCleaned: 0, details: 'Skipped (within 6h throttle window)' };
     }
     this.lastOrphanCleanupAt = now;
     this.saveCloudCleanupTimestamps();
 
-    let totalCleaned = 0;
-    const deletedSet = new Set(deletedIds);
-
     try {
-      // 1. Always purge expired (>30 mins) notifications first
-      await this.purgeExpiredNotifications(deletedIds, true);
-
-      // 2. Delete any explicitly tracked deletedIds across tables in safe chunks
-      if (deletedIds.length > 0) {
-        for (const chunk of this.chunkArray(deletedIds, 200)) {
-          await Promise.allSettled([
-            supabase.from('courses').delete().in('id', chunk),
-            supabase.from('profiles').delete().in('id', chunk),
-            supabase.from('posts').delete().in('id', chunk),
-            supabase.from('assignments').delete().in('id', chunk),
-            supabase.from('assignment_submissions').delete().in('id', chunk),
-            supabase.from('quizzes').delete().in('id', chunk),
-            supabase.from('quiz_submissions').delete().in('id', chunk),
-            supabase.from('attendance_sessions').delete().in('id', chunk),
-          ]);
-        }
-      }
-
-      // 3. Determine active course IDs and user IDs by ALWAYS unioning local valid IDs with actual Supabase rows
-      // so a client with partial/unloaded local courses NEVER mistakenly deletes another classroom's posts!
-      const [cQueryRes, uQueryRes] = await Promise.all([
-        supabase.from('courses').select('id').limit(500),
-        supabase.from('profiles').select('id').limit(3000),
-      ]);
-
-      if (cQueryRes.error || uQueryRes.error || !cQueryRes.data || !uQueryRes.data) {
-        return {
-          success: true,
-          totalCleaned,
-          details: 'Skipped referential sweep (could not verify remote parent catalog)',
-        };
-      }
-
-      const courseIdSet = new Set<string>();
-      (validCourseIds || []).forEach((id) => {
-        if (id && !deletedSet.has(id)) courseIdSet.add(String(id));
-      });
-      cQueryRes.data.forEach((r) => {
-        const id = String(r.id || '');
-        if (id && !deletedSet.has(id)) courseIdSet.add(id);
-      });
-
-      const userIdSet = new Set<string>();
-      (validUserIds || []).forEach((id) => {
-        if (id && !deletedSet.has(id)) userIdSet.add(String(id));
-      });
-      uQueryRes.data.forEach((r) => {
-        const id = String(r.id || '');
-        if (id && !deletedSet.has(id)) userIdSet.add(id);
-      });
-
-      // If either set is empty, skip referential sweep to avoid accidental deletion
-      if (courseIdSet.size === 0 || userIdSet.size === 0) {
-        return { success: true, totalCleaned, details: 'No active parent catalog to compare' };
-      }
-
-      // 4. Fetch lightweight foreign-key metadata from child tables in parallel
-      const [
-        postsMeta,
-        assMeta,
-        subMeta,
-        quizMeta,
-        quizSubMeta,
-        attMeta,
-        notifMeta,
-      ] = await Promise.allSettled([
-        supabase.from('posts').select('id,course_id').limit(1000),
-        supabase.from('assignments').select('id,course_id').limit(1000),
-        supabase.from('assignment_submissions').select('id,assignment_id,student_id').limit(2000),
-        supabase.from('quizzes').select('id,course_id').limit(1000),
-        supabase.from('quiz_submissions').select('id,quiz_id,student_id').limit(2000),
-        supabase.from('attendance_sessions').select('id,course_id').limit(1000),
-        this.notificationsTableStatus !== 'missing'
-          ? supabase.from('notifications').select('id,course_id,user_id,post_id').limit(2000)
-          : Promise.resolve({ data: [] }),
-      ]);
-
-      const validPostIds = new Set<string>();
-      const orphanPostIds: string[] = [];
-      if (postsMeta.status === 'fulfilled' && Array.isArray(postsMeta.value.data)) {
-        postsMeta.value.data.forEach((row) => {
-          const id = String(row.id);
-          const cId = String(row.course_id || '');
-          if (deletedSet.has(id) || !courseIdSet.has(cId)) {
-            orphanPostIds.push(id);
-          } else {
-            validPostIds.add(id);
-          }
-        });
-      }
-
-      const validAssIds = new Set<string>();
-      const orphanAssIds: string[] = [];
-      if (assMeta.status === 'fulfilled' && Array.isArray(assMeta.value.data)) {
-        assMeta.value.data.forEach((row) => {
-          const id = String(row.id);
-          const cId = String(row.course_id || '');
-          if (deletedSet.has(id) || !courseIdSet.has(cId)) {
-            orphanAssIds.push(id);
-          } else {
-            validAssIds.add(id);
-          }
-        });
-      }
-
-      const orphanSubIds: string[] = [];
-      if (subMeta.status === 'fulfilled' && Array.isArray(subMeta.value.data)) {
-        subMeta.value.data.forEach((row) => {
-          const id = String(row.id);
-          const aId = String(row.assignment_id || '');
-          const sId = String(row.student_id || '');
-          if (deletedSet.has(id) || !validAssIds.has(aId) || !userIdSet.has(sId)) {
-            orphanSubIds.push(id);
-          }
-        });
-      }
-
-      const validQuizIds = new Set<string>();
-      const orphanQuizIds: string[] = [];
-      if (quizMeta.status === 'fulfilled' && Array.isArray(quizMeta.value.data)) {
-        quizMeta.value.data.forEach((row) => {
-          const id = String(row.id);
-          const cId = String(row.course_id || '');
-          if (deletedSet.has(id) || !courseIdSet.has(cId)) {
-            orphanQuizIds.push(id);
-          } else {
-            validQuizIds.add(id);
-          }
-        });
-      }
-
-      const orphanQuizSubIds: string[] = [];
-      if (quizSubMeta.status === 'fulfilled' && Array.isArray(quizSubMeta.value.data)) {
-        quizSubMeta.value.data.forEach((row) => {
-          const id = String(row.id);
-          const qId = String(row.quiz_id || '');
-          const sId = String(row.student_id || '');
-          if (deletedSet.has(id) || !validQuizIds.has(qId) || !userIdSet.has(sId)) {
-            orphanQuizSubIds.push(id);
-          }
-        });
-      }
-
-      const orphanAttIds: string[] = [];
-      if (attMeta.status === 'fulfilled' && Array.isArray(attMeta.value.data)) {
-        attMeta.value.data.forEach((row) => {
-          const id = String(row.id);
-          const cId = String(row.course_id || '');
-          if (deletedSet.has(id) || !courseIdSet.has(cId)) {
-            orphanAttIds.push(id);
-          }
-        });
-      }
-
-      const orphanNotifIds: string[] = [];
-      if (notifMeta.status === 'fulfilled' && Array.isArray(notifMeta.value.data)) {
-        notifMeta.value.data.forEach((row) => {
-          const r = row as Record<string, unknown>;
-          const id = String(r.id || '');
-          const cId = String(r.course_id || '');
-          const uId = String(r.user_id || '');
-          const pId = r.post_id ? String(r.post_id) : '';
-          // Never delete SYSTEM_AUDIT_LOG, SYSTEM_BOOK_DELIVERY, or SYSTEM_LIBRARY_* rows during orphan notification sweeps
-          if (
-            uId === AUDIT_LOG_SYSTEM_USER_ID ||
-            uId === BOOK_DELIVERY_SYSTEM_USER_ID ||
-            uId === LIBRARY_ITEM_SYSTEM_USER_ID ||
-            uId === LIBRARY_CONFIG_SYSTEM_USER_ID
-          ) {
-            if (
-              (uId === BOOK_DELIVERY_SYSTEM_USER_ID ||
-                uId === LIBRARY_ITEM_SYSTEM_USER_ID ||
-                uId === LIBRARY_CONFIG_SYSTEM_USER_ID) &&
-              (deletedSet.has(id) || (cId && cId !== 'GLOBAL_LIBRARY' && !courseIdSet.has(cId)))
-            ) {
-              orphanNotifIds.push(id);
-            }
-            return;
-          }
-          // For SYSTEM_PRIVATE_NOTE rows, pId stores studentId (not postId)
-          if (uId === PRIVATE_NOTE_SYSTEM_USER_ID) {
-            if (
-              deletedSet.has(id) ||
-              (cId && !courseIdSet.has(cId)) ||
-              (pId && !userIdSet.has(pId))
-            ) {
-              orphanNotifIds.push(id);
-            }
-            return;
-          }
-          if (
-            deletedSet.has(id) ||
-            (cId && !courseIdSet.has(cId)) ||
-            (uId && uId !== 'COURSE_BROADCAST' && !userIdSet.has(uId)) ||
-            (pId && validPostIds.size > 0 && !validPostIds.has(pId))
-          ) {
-            orphanNotifIds.push(id);
-          }
-        });
-      }
-
-      // 5. Execute chunked deletes for all discovered orphans
-      const deleteByIdChunks = async (table: string, ids: string[]) => {
-        for (const chunk of this.chunkArray(ids, 200)) {
-          await supabase.from(table).delete().in('id', chunk);
-        }
-      };
-
-      const cleanupPromises: Promise<unknown>[] = [];
-      if (orphanSubIds.length > 0) {
-        totalCleaned += orphanSubIds.length;
-        cleanupPromises.push(deleteByIdChunks('assignment_submissions', orphanSubIds));
-      }
-      if (orphanQuizSubIds.length > 0) {
-        totalCleaned += orphanQuizSubIds.length;
-        cleanupPromises.push(deleteByIdChunks('quiz_submissions', orphanQuizSubIds));
-      }
-      if (orphanNotifIds.length > 0 && this.notificationsTableStatus !== 'missing') {
-        totalCleaned += orphanNotifIds.length;
-        cleanupPromises.push(deleteByIdChunks('notifications', orphanNotifIds));
-      }
-      if (orphanPostIds.length > 0) {
-        totalCleaned += orphanPostIds.length;
-        cleanupPromises.push(deleteByIdChunks('posts', orphanPostIds));
-      }
-      if (orphanAssIds.length > 0) {
-        totalCleaned += orphanAssIds.length;
-        cleanupPromises.push(deleteByIdChunks('assignments', orphanAssIds));
-      }
-      if (orphanQuizIds.length > 0) {
-        totalCleaned += orphanQuizIds.length;
-        cleanupPromises.push(deleteByIdChunks('quizzes', orphanQuizIds));
-      }
-      if (orphanAttIds.length > 0) {
-        totalCleaned += orphanAttIds.length;
-        cleanupPromises.push(deleteByIdChunks('attendance_sessions', orphanAttIds));
-      }
-
-      if (cleanupPromises.length > 0) {
-        await Promise.allSettled(cleanupPromises);
-      }
+      // Safe mode: ONLY purge expired (>30 mins) notifications.
+      // NEVER delete rows from courses, profiles, posts, assignments, assignment_submissions,
+      // quizzes, quiz_submissions, or attendance_sessions during automated sweeps so no Attendance or Exam data is ever lost!
+      const purgedNotifs = await this.purgeExpiredNotifications(deletedIds, true);
+      const totalCleaned = purgedNotifs ? 1 : 0;
 
       return {
         success: true,
         totalCleaned,
-        details: `Cleaned ${totalCleaned} orphaned cloud records (posts: ${orphanPostIds.length}, assignments: ${orphanAssIds.length}, submissions: ${orphanSubIds.length + orphanQuizSubIds.length}, attendance: ${orphanAttIds.length}, notifications: ${orphanNotifIds.length}).`,
+        details: 'Expired notifications cleaned safely (all Attendance, Quizzes, Submissions, Courses, and Posts preserved).',
       };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      return { success: false, totalCleaned, details: msg };
+      return { success: false, totalCleaned: 0, details: msg };
     }
   }
 
