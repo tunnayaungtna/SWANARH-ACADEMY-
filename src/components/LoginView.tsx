@@ -80,12 +80,34 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setIsDeviceLocked(false);
     setIsLoading(true);
 
-    const res = await ClassroomDB.loginWithRemoteFallback(
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+
+    const remotePromise = ClassroomDB.loginWithRemoteFallback(
       identifier,
       password,
       activeRole,
       forceTakeover
-    );
+    ).then((result) => {
+      if (timeoutId) clearTimeout(timeoutId);
+      return result;
+    });
+
+    const timeoutPromise = new Promise<{
+      user: User | null;
+      deviceLocked?: boolean;
+      error?: string;
+    }>((resolve) => {
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        resolve(ClassroomDB.login(identifier, password, activeRole, forceTakeover));
+      }, 3800);
+    });
+
+    const res = await Promise.race([remotePromise, timeoutPromise]);
+    if (timeoutId && !timedOut) {
+      clearTimeout(timeoutId);
+    }
     setIsLoading(false);
 
     if (res.deviceLocked) {
