@@ -19,12 +19,15 @@ import { AdminAuditLogModal } from './components/AdminAuditLogModal';
 import { OfficialWebsiteModal } from './components/OfficialWebsiteModal';
 import { LibraryView } from './components/LibraryView';
 import { ClassroomGuideModal } from './components/ClassroomGuideModal';
-import { DictionaryModal } from './components/DictionaryModal';
 import { SelectionDictionaryTrigger } from './components/SelectionDictionaryTrigger';
 import { DigitalIdCardModal } from './components/DigitalIdCardModal';
 import { StudyNotebookModal } from './components/StudyNotebookModal';
 import { LiveOnlineRadarModal } from './components/LiveOnlineRadarModal';
 import { TelegramHotlineModal } from './components/TelegramHotlineModal';
+
+const DictionaryModal = React.lazy(() =>
+  import('./components/DictionaryModal').then((m) => ({ default: m.DictionaryModal }))
+);
 import {
   dispatchDeviceNotification,
   DeviceAlertPayload,
@@ -542,12 +545,21 @@ export default function App() {
       }
     };
 
+    const handleSyncErrorEvent = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      const msg =
+        detail?.message ||
+        '⚠️ Cloud Sync သတိပေးချက်: Supabase Cloud သို့ သိမ်းဆည်းရာတွင် အခက်အခဲရှိနေပါသည်။';
+      setAppBannerError(msg);
+    };
+
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener('attendance-realtime-updated', handleStorageChange);
     window.addEventListener('attendance-opened-remotely', handleRemoteAttendanceOpen);
     window.addEventListener('attendance-closed-remotely', handleRemoteAttendanceClose);
     window.addEventListener('classroom-live-device-alert', handleLiveDeviceAlert);
     window.addEventListener('classroom-notification-navigate', handleNotifNavigateEvent);
+    window.addEventListener('classroom-sync-error', handleSyncErrorEvent);
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage);
     }
@@ -724,6 +736,7 @@ export default function App() {
       window.removeEventListener('attendance-closed-remotely', handleRemoteAttendanceClose);
       window.removeEventListener('classroom-live-device-alert', handleLiveDeviceAlert);
       window.removeEventListener('classroom-notification-navigate', handleNotifNavigateEvent);
+      window.removeEventListener('classroom-sync-error', handleSyncErrorEvent);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
       }

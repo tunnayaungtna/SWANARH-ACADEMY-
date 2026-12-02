@@ -3032,6 +3032,24 @@ export class ClassroomDB {
     return this.deleteUser(studentId).success;
   }
 
+  /**
+   * Dispatches a visible sync warning toast/banner when a critical Supabase write fails.
+   */
+  static notifyCloudSyncError(actionLabel: string, error?: unknown): void {
+    const errText = error instanceof Error ? error.message : '';
+    console.warn(`[ClassroomDB] Cloud sync failed for ${actionLabel}:`, error || 'returned false');
+    if (typeof window !== 'undefined') {
+      const message = `⚠️ Cloud Sync သတိပေးချက် (${actionLabel}): Supabase Cloud သို့ သိမ်းဆည်းရာတွင် အခက်အခဲရှိနေပါသည်${
+        errText ? ` (${errText})` : ''
+      }။ စက်ထဲတွင် သိမ်းဆည်းထားပြီး အင်တာနက်လိုင်းကောင်းသည်နှင့် Sync ပြန်လုပ်ပေးပါမည်။`;
+      window.dispatchEvent(
+        new CustomEvent('classroom-sync-error', {
+          detail: { actionLabel, message, timestamp: Date.now() },
+        })
+      );
+    }
+  }
+
   // Custom Classroom Ordering Helper (Admin & Co-Admin custom order reflected for all users)
   static sortCoursesByCustomOrder(courses: Course[]): Course[] {
     return courses
@@ -7039,11 +7057,15 @@ export class ClassroomDB {
           if (ok) {
             this.clearLocalWrite(newPost.id);
             this.markPostCloudConfirmed(newPost.id);
+          } else {
+            this.notifyCloudSyncError('Post အသစ်တင်ခြင်း');
           }
         })
-        .catch(() => {});
-    } catch {
-      // ignore
+        .catch((err) => {
+          this.notifyCloudSyncError('Post အသစ်တင်ခြင်း', err);
+        });
+    } catch (err) {
+      this.notifyCloudSyncError('Post အသစ်တင်ခြင်း', err);
     }
 
     // Send notifications to all enrolled students in this classroom if published immediately
@@ -7151,11 +7173,15 @@ export class ClassroomDB {
           if (ok) {
             this.clearLocalWrite(finalPost.id);
             this.markPostCloudConfirmed(finalPost.id);
+          } else {
+            this.notifyCloudSyncError('Post ပြင်ဆင်ခြင်း');
           }
         })
-        .catch(() => {});
-    } catch {
-      // ignore
+        .catch((err) => {
+          this.notifyCloudSyncError('Post ပြင်ဆင်ခြင်း', err);
+        });
+    } catch (err) {
+      this.notifyCloudSyncError('Post ပြင်ဆင်ခြင်း', err);
     }
 
     this.recordAuditLog({
@@ -7221,11 +7247,15 @@ export class ClassroomDB {
               if (ok) {
                 this.clearLocalWrite(finalTarget.id);
                 this.markPostCloudConfirmed(finalTarget.id);
+              } else {
+                this.notifyCloudSyncError('Post Unpin လုပ်ခြင်း');
               }
             })
-            .catch(() => {});
-        } catch {
-          // ignore
+            .catch((err) => {
+              this.notifyCloudSyncError('Post Unpin လုပ်ခြင်း', err);
+            });
+        } catch (err) {
+          this.notifyCloudSyncError('Post Unpin လုပ်ခြင်း', err);
         }
       }
       this.recordAuditLog({
@@ -7277,11 +7307,15 @@ export class ClassroomDB {
               if (ok) {
                 this.clearLocalWrite(finalTarget.id);
                 this.markPostCloudConfirmed(finalTarget.id);
+              } else {
+                this.notifyCloudSyncError('Post Pin ထောက်ခြင်း');
               }
             })
-            .catch(() => {});
-        } catch {
-          // ignore
+            .catch((err) => {
+              this.notifyCloudSyncError('Post Pin ထောက်ခြင်း', err);
+            });
+        } catch (err) {
+          this.notifyCloudSyncError('Post Pin ထောက်ခြင်း', err);
         }
       }
       this.recordAuditLog({
@@ -7348,11 +7382,17 @@ export class ClassroomDB {
       try {
         SupabaseService.upsertPost(finalPublished, course)
           .then((ok) => {
-            if (ok) this.markPostCloudConfirmed(finalPublished.id);
+            if (ok) {
+              this.markPostCloudConfirmed(finalPublished.id);
+            } else {
+              this.notifyCloudSyncError('Scheduled Post တင်ခြင်း');
+            }
           })
-          .catch(() => {});
-      } catch {
-        // ignore
+          .catch((err) => {
+            this.notifyCloudSyncError('Scheduled Post တင်ခြင်း', err);
+          });
+      } catch (err) {
+        this.notifyCloudSyncError('Scheduled Post တင်ခြင်း', err);
       }
     }
 
@@ -7468,9 +7508,15 @@ export class ClassroomDB {
     this.setItem(STORAGE_KEYS.POSTS, updated);
     if (updatedPost) {
       try {
-        SupabaseService.upsertPost(updatedPost).catch(() => {});
-      } catch {
-        // ignore
+        SupabaseService.upsertPost(updatedPost)
+          .then((ok) => {
+            if (!ok) this.notifyCloudSyncError('Post Like ပြုလုပ်ခြင်း');
+          })
+          .catch((err) => {
+            this.notifyCloudSyncError('Post Like ပြုလုပ်ခြင်း', err);
+          });
+      } catch (err) {
+        this.notifyCloudSyncError('Post Like ပြုလုပ်ခြင်း', err);
       }
     }
     return true;
@@ -7539,9 +7585,15 @@ export class ClassroomDB {
     this.setItem(STORAGE_KEYS.POSTS, updated);
     if (updatedPost) {
       try {
-        SupabaseService.upsertPost(updatedPost).catch(() => {});
-      } catch {
-        // ignore
+        SupabaseService.upsertPost(updatedPost)
+          .then((ok) => {
+            if (!ok) this.notifyCloudSyncError('Comment ရေးသားခြင်း');
+          })
+          .catch((err) => {
+            this.notifyCloudSyncError('Comment ရေးသားခြင်း', err);
+          });
+      } catch (err) {
+        this.notifyCloudSyncError('Comment ရေးသားခြင်း', err);
       }
     }
     return { comment: newComment };
@@ -7655,9 +7707,15 @@ export class ClassroomDB {
     this.setItem(STORAGE_KEYS.POSTS, updated);
     if (updatedPost) {
       try {
-        SupabaseService.upsertPost(updatedPost).catch(() => {});
-      } catch {
-        // ignore
+        SupabaseService.upsertPost(updatedPost)
+          .then((ok) => {
+            if (!ok) this.notifyCloudSyncError('Comment ဖျက်သိမ်းခြင်း');
+          })
+          .catch((err) => {
+            this.notifyCloudSyncError('Comment ဖျက်သိမ်းခြင်း', err);
+          });
+      } catch (err) {
+        this.notifyCloudSyncError('Comment ဖျက်သိမ်းခြင်း', err);
       }
     }
     if (isInstructor) {
@@ -8634,9 +8692,15 @@ export class ClassroomDB {
 
     // Immediate Pro Plan cloud sync so teachers & students see exam submissions in real time
     try {
-      SupabaseService.upsertQuizSubmission(newSub).catch(() => {});
-    } catch {
-      // ignore
+      SupabaseService.upsertQuizSubmission(newSub)
+        .then((ok) => {
+          if (!ok) this.notifyCloudSyncError('စာမေးပွဲအဖြေလွှာ ပေးပို့ခြင်း');
+        })
+        .catch((err) => {
+          this.notifyCloudSyncError('စာမေးပွဲအဖြေလွှာ ပေးပို့ခြင်း', err);
+        });
+    } catch (err) {
+      this.notifyCloudSyncError('စာမေးပွဲအဖြေလွှာ ပေးပို့ခြင်း', err);
     }
 
     if (passed) {
@@ -8729,9 +8793,15 @@ export class ClassroomDB {
     this.markLocalWrite(deterministicId);
 
     try {
-      SupabaseService.upsertQuizSubmission(newSub).catch(() => {});
-    } catch {
-      // ignore
+      SupabaseService.upsertQuizSubmission(newSub)
+        .then((ok) => {
+          if (!ok) this.notifyCloudSyncError('Form ပေးပို့ခြင်း');
+        })
+        .catch((err) => {
+          this.notifyCloudSyncError('Form ပေးပို့ခြင်း', err);
+        });
+    } catch (err) {
+      this.notifyCloudSyncError('Form ပေးပို့ခြင်း', err);
     }
 
     return newSub;
@@ -9363,18 +9433,26 @@ export class ClassroomDB {
           await SupabaseService.upsertAttendanceSession(oldSess, {
             force: true,
             onlyUpdateOpenState: false,
-          }).catch(() => false);
+          }).catch((err) => {
+            this.notifyCloudSyncError('Attendance Session ပိတ်ခြင်း', err);
+            return false;
+          });
         }
         const ok = await SupabaseService.upsertAttendanceSession(newSession, {
           force: true,
           onlyUpdateOpenState: Boolean(isOpen),
-        }).catch(() => false);
+        }).catch((err) => {
+          this.notifyCloudSyncError('Attendance Session အသစ်ဖွင့်ခြင်း', err);
+          return false;
+        });
         if (ok) {
           this.markAttendanceCloudConfirmed(newSession.id);
+        } else {
+          this.notifyCloudSyncError('Attendance Session အသစ်ဖွင့်ခြင်း');
         }
       })();
-    } catch {
-      // ignore
+    } catch (err) {
+      this.notifyCloudSyncError('Attendance Session အသစ်ဖွင့်ခြင်း', err);
     }
 
     const allCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
@@ -9494,18 +9572,26 @@ export class ClassroomDB {
             await SupabaseService.upsertAttendanceSession(otherSess, {
               force: true,
               onlyUpdateOpenState: false,
-            }).catch(() => false);
+            }).catch((err) => {
+              this.notifyCloudSyncError('Attendance Session ပြောင်းလဲခြင်း', err);
+              return false;
+            });
           }
           const ok = await SupabaseService.upsertAttendanceSession(targetSess, {
             force: true,
             onlyUpdateOpenState: Boolean(isOpen),
-          }).catch(() => false);
+          }).catch((err) => {
+            this.notifyCloudSyncError('Attendance Session ပြောင်းလဲခြင်း', err);
+            return false;
+          });
           if (ok) {
             this.markAttendanceCloudConfirmed(targetSess.id);
+          } else {
+            this.notifyCloudSyncError('Attendance Session ပြောင်းလဲခြင်း');
           }
         })();
-      } catch {
-        // ignore
+      } catch (err) {
+        this.notifyCloudSyncError('Attendance Session ပြောင်းလဲခြင်း', err);
       }
       const allCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
       const course = allCourses.find((c) => c.id === targetSess.courseId);
@@ -9606,11 +9692,17 @@ export class ClassroomDB {
             onlyUpdateOpenState: false,
           })
             .then((ok) => {
-              if (ok) this.markAttendanceCloudConfirmed(sess.id);
+              if (ok) {
+                this.markAttendanceCloudConfirmed(sess.id);
+              } else {
+                this.notifyCloudSyncError('Attendance ပိတ်သိမ်းခြင်း');
+              }
             })
-            .catch(() => {});
-        } catch {
-          // ignore
+            .catch((err) => {
+              this.notifyCloudSyncError('Attendance ပိတ်သိမ်းခြင်း', err);
+            });
+        } catch (err) {
+          this.notifyCloudSyncError('Attendance ပိတ်သိမ်းခြင်း', err);
         }
       });
 
@@ -9982,11 +10074,17 @@ export class ClassroomDB {
           preserveRemoteOpenState: true,
         })
           .then((ok) => {
-            if (ok) this.clearLocalWrite(`att-rec:${sessionId}:${student.id}`);
+            if (ok) {
+              this.clearLocalWrite(`att-rec:${sessionId}:${student.id}`);
+            } else {
+              this.notifyCloudSyncError('Attendance မှတ်တမ်းတင်ခြင်း');
+            }
           })
-          .catch(() => {});
-      } catch {
-        // ignore
+          .catch((err) => {
+            this.notifyCloudSyncError('Attendance မှတ်တမ်းတင်ခြင်း', err);
+          });
+      } catch (err) {
+        this.notifyCloudSyncError('Attendance မှတ်တမ်းတင်ခြင်း', err);
       }
     }
     return true;
@@ -10066,11 +10164,15 @@ export class ClassroomDB {
           .then((ok) => {
             if (ok) {
               students.forEach((stu) => this.clearLocalWrite(`att-rec:${sessionId}:${stu.id}`));
+            } else {
+              this.notifyCloudSyncError('Attendance အားလုံးမှတ်တမ်းတင်ခြင်း');
             }
           })
-          .catch(() => {});
-      } catch {
-        // ignore
+          .catch((err) => {
+            this.notifyCloudSyncError('Attendance အားလုံးမှတ်တမ်းတင်ခြင်း', err);
+          });
+      } catch (err) {
+        this.notifyCloudSyncError('Attendance အားလုံးမှတ်တမ်းတင်ခြင်း', err);
       }
     }
     return true;
@@ -10113,10 +10215,11 @@ export class ClassroomDB {
     let excusedCount = 0;
     let absentCount = 0;
     let weightedAttended = 0;
+    let pendingOpenCount = 0;
 
     sessions.forEach((sess) => {
       const rec = this.getStudentAttendanceRecord(sess, studentId);
-      const status = rec?.status || (sess.isOpen ? 'absent' : 'absent');
+      const status = rec?.status || (sess.isOpen ? 'pending' : 'absent');
       if (rec?.status === 'present') {
         presentCount++;
         weightedAttended += 1;
@@ -10128,10 +10231,16 @@ export class ClassroomDB {
         weightedAttended += 1; // Excused leave does not penalize percentage
       } else if (status === 'absent') {
         absentCount++;
+      } else if (status === 'pending') {
+        pendingOpenCount++;
       }
     });
 
-    const percentage = Math.min(100, Math.round((weightedAttended / totalSessions) * 100));
+    const gradedSessions = Math.max(0, totalSessions - pendingOpenCount);
+    const percentage =
+      gradedSessions === 0
+        ? 100
+        : Math.min(100, Math.round((weightedAttended / gradedSessions) * 100));
     const computed = {
       totalSessions,
       presentCount,
@@ -12471,6 +12580,11 @@ export class ClassroomDB {
         ? DEFAULT_TELEGRAM_HOTLINE_CONFIG.telegramHandle
         : rawHandle;
 
+    const rawWelcome = (stored.welcomeMessage || '').trim();
+    const isLegacyWelcome =
+      !rawWelcome ||
+      rawWelcome.startsWith('Classroom အသုံးပြုရာတွင် Login ဝင်မရခြင်း၊ Attendance နှိပ်မရခြင်း');
+
     return {
       ...DEFAULT_TELEGRAM_HOTLINE_CONFIG,
       ...stored,
@@ -12478,8 +12592,9 @@ export class ClassroomDB {
         (stored.channelTitle || '').trim() || DEFAULT_TELEGRAM_HOTLINE_CONFIG.channelTitle,
       telegramUrl: resolvedUrl,
       telegramHandle: resolvedHandle,
-      welcomeMessage:
-        (stored.welcomeMessage || '').trim() || DEFAULT_TELEGRAM_HOTLINE_CONFIG.welcomeMessage,
+      welcomeMessage: isLegacyWelcome
+        ? DEFAULT_TELEGRAM_HOTLINE_CONFIG.welcomeMessage
+        : rawWelcome,
     };
   }
 
@@ -12510,6 +12625,13 @@ export class ClassroomDB {
     actor?: User | null
   ): TelegramHotlineConfig {
     const current = this.getTelegramHotlineConfig();
+    const effectiveActor = actor || this.getCurrentUser();
+    if (
+      !effectiveActor ||
+      (effectiveActor.role !== 'admin' && effectiveActor.role !== 'co_admin')
+    ) {
+      return current;
+    }
     const nowMs = Date.now();
     const nowLabel = new Date(nowMs).toLocaleString('en-US', {
       timeZone: 'Asia/Yangon',
