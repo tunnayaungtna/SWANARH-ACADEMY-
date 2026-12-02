@@ -331,7 +331,7 @@ function convertPlainNoteToRichHtml(raw?: string): string {
 function sanitizeRichNoteHtml(dirtyHtml?: string): string {
   if (!dirtyHtml) return '';
   if (typeof window === 'undefined' || typeof DOMParser === 'undefined') {
-    return dirtyHtml.replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '');
+    return escapeHtmlText(dirtyHtml);
   }
   try {
     const parser = new DOMParser();
@@ -354,7 +354,16 @@ function sanitizeRichNoteHtml(dirtyHtml?: string): string {
         tag === 'object' ||
         tag === 'embed' ||
         tag === 'meta' ||
-        tag === 'link'
+        tag === 'link' ||
+        tag === 'svg' ||
+        tag === 'math' ||
+        tag === 'template' ||
+        tag === 'noscript' ||
+        tag === 'form' ||
+        tag === 'input' ||
+        tag === 'button' ||
+        tag === 'textarea' ||
+        tag === 'select'
       ) {
         return null;
       }
@@ -415,7 +424,7 @@ function sanitizeRichNoteHtml(dirtyHtml?: string): string {
     });
     return container.innerHTML;
   } catch {
-    return dirtyHtml.replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '');
+    return escapeHtmlText(dirtyHtml);
   }
 }
 

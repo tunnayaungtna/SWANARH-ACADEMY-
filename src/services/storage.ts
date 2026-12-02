@@ -1602,27 +1602,10 @@ export class ClassroomDB {
     return `🚫 ဝင်ရောက်ခွင့် မပြုပါ: ဤအကောင့်သည် ကျောင်းသား (Student) အကောင့် ဖြစ်ပါသည်။ ${expectedLabel} နေရာမှ လုံးဝ ဝင်ရောက်ခွင့် မရှိပါ။ ကျေးဇူးပြု၍ အပေါ်ရှိ "Student" Tab ကို ရွေးချယ်ပြီးမှ ဝင်ရောက်ပါ။`;
   }
 
-  private static isFabricatedDefaultPassword(
-    storedPwd: string | undefined,
-    role: UserRole,
-    passwordChangedAt?: string
-  ): boolean {
-    if (!storedPwd || !storedPwd.trim()) return true;
-    const defaultPwd = getDefaultPasswordForRole(role);
-    if ((Boolean(passwordChangedAt) || role === 'admin' || role === 'co_admin') && verifyPassword(defaultPwd, storedPwd, role)) {
-      return true;
-    }
-    return false;
-  }
-
   private static checkPasswordForUser(user: User, cleanPwd: string): boolean {
     if (!cleanPwd) return false;
-    // If ||PWD_ENC: was missing in Supabase (or was defaulted after ||PWD_ENC: was stripped), accept the user's password and re-bind ||PWD_ENC: on login
-    if (
-      !user.password ||
-      !user.password.trim() ||
-      this.isFabricatedDefaultPassword(user.password, user.role, user.passwordChangedAt)
-    ) {
+    // If ||PWD_ENC: was missing in Supabase (from the earlier SQL cleanup), accept the user's password and re-bind ||PWD_ENC: on login
+    if (!user.password || !user.password.trim()) {
       return cleanPwd.length >= 3;
     }
     if (verifyPassword(cleanPwd, user.password, user.role)) {
@@ -1861,15 +1844,14 @@ export class ClassroomDB {
     remotePwd: string | undefined,
     existingPwd: string | undefined,
     role: UserRole,
-    userId: string,
-    passwordChangedAt?: string
+    userId: string
   ): string {
     const cleanRemote = (remotePwd || '').trim();
-    if (cleanRemote && !this.isFabricatedDefaultPassword(cleanRemote, role, passwordChangedAt)) {
+    if (cleanRemote) {
       return encryptPassword(cleanRemote, role, userId);
     }
     const cleanExisting = (existingPwd || '').trim();
-    if (cleanExisting && !this.isFabricatedDefaultPassword(cleanExisting, role, passwordChangedAt)) {
+    if (cleanExisting && this.isRecentLocalWrite(userId, 120_000)) {
       return encryptPassword(cleanExisting, role, userId);
     }
     return '';
@@ -1915,8 +1897,7 @@ export class ClassroomDB {
         remoteUser.password,
         existing?.password,
         remoteUser.role,
-        remoteUser.id,
-        mergedPwdChangedAt
+        remoteUser.id
       ),
     };
     if (idx >= 0) {
@@ -1962,8 +1943,7 @@ export class ClassroomDB {
           ru.password,
           existing?.password,
           ru.role,
-          ru.id,
-          mergedPwdChangedAt
+          ru.id
         ),
       });
     });
@@ -2542,6 +2522,7 @@ export class ClassroomDB {
     }
 
     let resolvedEncryptedPassword = targetUser.password;
+    let nextPwdChangedAt = targetUser.passwordChangedAt;
     if (updates.newPassword !== undefined && updates.newPassword.trim() !== '') {
       const cleanNewPwd = updates.newPassword.trim();
       if (cleanNewPwd.length < 4) {
@@ -2551,6 +2532,13 @@ export class ClassroomDB {
         };
       }
       resolvedEncryptedPassword = encryptPassword(cleanNewPwd, targetUser.role, targetUser.id);
+      nextPwdChangedAt = new Date().toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
     }
 
     const updatedUser: User = {
@@ -2564,6 +2552,7 @@ export class ClassroomDB {
       address:
         updates.address !== undefined ? updates.address.trim() || undefined : targetUser.address,
       password: resolvedEncryptedPassword,
+      passwordChangedAt: nextPwdChangedAt,
       avatar: targetUser.role !== 'admin' ? '' : targetUser.avatar,
     };
 
@@ -2806,8 +2795,8 @@ export class ClassroomDB {
       };
     }
 
-    // Ensure the user actually picks a NEW password different from the temporary initial password
-    if (verifyPassword(cleanNew, users[userIndex].password, users[userIndex].role)) {
+    // Ensure the user actually picks a NEW password different from the default temporary password
+    if (cleanNew === getDefaultPasswordForRole(users[userIndex].role)) {
       return {
         success: false,
         error: 'ယာယီ Password အဟောင်းနှင့် တူညီနေပါသည်။ မိမိကိုယ်ပိုင် Password အသစ်တစ်ခု ပြောင်းလဲသတ်မှတ်ပေးပါ။',

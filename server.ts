@@ -225,7 +225,6 @@ async function startServer() {
   }
 
   app.get('/api/youtube-feed', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     try {
       const clientIp =
         (typeof req.headers['x-forwarded-for'] === 'string'
@@ -470,7 +469,6 @@ async function startServer() {
   >();
 
   app.get('/api/tiktok-feed', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     try {
       const clientIp =
         (typeof req.headers['x-forwarded-for'] === 'string'
@@ -676,8 +674,16 @@ async function startServer() {
 
   // Resolve any YouTube or TikTok Video Link (including mobile vt.tiktok.com / vm.tiktok.com short links)
   app.get('/api/resolve-video-link', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     try {
+      const clientIp =
+        (typeof req.headers['x-forwarded-for'] === 'string'
+          ? req.headers['x-forwarded-for'].split(',')[0].trim()
+          : req.socket.remoteAddress) || 'unknown';
+      if (!checkProxyRateLimit(clientIp)) {
+        res.status(429).json({ ok: false, message: 'Too many requests.' });
+        return;
+      }
+
       const rawUrl = String(req.query.url || '').trim();
       if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
         res.status(400).json({ ok: false, message: 'Invalid video URL.' });
@@ -698,19 +704,36 @@ async function startServer() {
         return;
       }
 
-      let finalUrl = rawUrl;
+      let finalUrl = parsed.toString();
       if (isTikTokHost && !/\/video\/\d{15,22}/.test(finalUrl)) {
         try {
-          const redirRes = await fetchWithTimeout(finalUrl, {
-            method: 'GET',
-            redirect: 'follow',
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-            },
-          });
-          if (redirRes.url) {
-            finalUrl = redirRes.url;
+          let currentHopUrl = finalUrl;
+          for (let hop = 0; hop < 3; hop++) {
+            const redirRes = await fetchWithTimeout(currentHopUrl, {
+              method: 'GET',
+              redirect: 'manual',
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+              },
+            });
+            const loc = redirRes.headers.get('location');
+            if (!loc || redirRes.status < 300 || redirRes.status >= 400) {
+              break;
+            }
+            const nextParsed = new URL(loc, currentHopUrl);
+            const nextHost = nextParsed.hostname.toLowerCase();
+            if (
+              nextParsed.protocol !== 'https:' ||
+              (nextHost !== 'tiktok.com' && !nextHost.endsWith('.tiktok.com'))
+            ) {
+              break;
+            }
+            currentHopUrl = nextParsed.toString();
+            finalUrl = currentHopUrl;
+            if (/\/video\/\d{15,22}/.test(finalUrl)) {
+              break;
+            }
           }
         } catch {
           // ignore redirect error

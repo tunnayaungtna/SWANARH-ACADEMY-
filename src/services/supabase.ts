@@ -1378,6 +1378,7 @@ export class SupabaseService {
       this.hiddenDisconnectTimer = null;
     }
     this.isRealtimeChannelSubscribed = false;
+    this.activeRealtimeChannelRole = null;
     if (this.activeRealtimeChannel) {
       try {
         supabase.removeChannel(this.activeRealtimeChannel).catch(() => {});
@@ -1389,12 +1390,17 @@ export class SupabaseService {
   }
 
   static resumeRealtimeConnection(): void {
+    const currentRole = this.getLoggedUserRole();
+    if (this.activeRealtimeChannel && this.activeRealtimeChannelRole !== currentRole) {
+      this.pauseRealtimeConnection();
+    }
     if (!this.activeRealtimeChannel && this.realtimeListeners.size > 0) {
       this.ensureRealtimeChannel();
     }
   }
 
   private static isRealtimeChannelSubscribed = false;
+  private static activeRealtimeChannelRole: UserRole | null = null;
   private static queuedRealtimePayloads: Record<string, unknown>[] = [];
 
   private static ensureRealtimeChannel(): void {
@@ -1455,13 +1461,17 @@ export class SupabaseService {
         }
       });
     }
-    if (this.activeRealtimeChannel) return;
     // Never open a Supabase Realtime WebSocket connection on the logged-out Login screen!
     const activeRole = this.getLoggedUserRole();
     if (!activeRole) return;
+    if (this.activeRealtimeChannel && this.activeRealtimeChannelRole !== activeRole) {
+      this.pauseRealtimeConnection();
+    }
+    if (this.activeRealtimeChannel) return;
     const isStudentRole = activeRole === 'student';
     try {
       this.isRealtimeChannelSubscribed = false;
+      this.activeRealtimeChannelRole = activeRole;
       const ch = supabase
         .channel('classroom-live-sync-v1', {
           config: { broadcast: { self: false } },
@@ -2766,16 +2776,9 @@ export class SupabaseService {
     const rawRowPwd = row.password ? String(row.password).trim() : '';
     const rawTitlePwd = (decoded.encryptedPassword || '').trim();
     const rawStoredPwd = rawTitlePwd || rawRowPwd;
-    const defaultRolePwd =
-      role === 'admin' ? 'admin123' : role === 'co_admin' ? 'coadmin123' : 'student123';
-    const isFabricatedDefaultOnChangedAccount =
-      Boolean(rawStoredPwd) &&
-      (Boolean(decoded.passwordChangedAt) || role === 'admin' || role === 'co_admin') &&
-      verifyPassword(defaultRolePwd, rawStoredPwd, role);
-    const resolvedEncryptedPwd =
-      rawStoredPwd && !isFabricatedDefaultOnChangedAccount
-        ? encryptPassword(rawStoredPwd, role, userId)
-        : '';
+    const resolvedEncryptedPwd = rawStoredPwd
+      ? encryptPassword(rawStoredPwd, role, userId)
+      : '';
     const rawEmail = String(row.email || '').trim().toLowerCase();
     const emailLocalPart = rawEmail.includes('@') ? rawEmail.split('@')[0].trim() : '';
     const rawRowUsername = String(row.username || '').trim().toLowerCase();
@@ -6305,7 +6308,7 @@ export class SupabaseService {
         answers: answersPayload,
         submitted_at: new Date(sub.submittedAtMs || Date.now()).toISOString(),
       };
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < 4; attempt++) {
         const { error } = await supabase
           .from('quiz_submissions')
           .upsert(row, { onConflict: 'id' });
@@ -6314,8 +6317,9 @@ export class SupabaseService {
           this.notifyRealtimePeers('quiz_submission', { quizPatches: [subPatch] });
           return true;
         }
-        if (attempt < 1) {
-          await new Promise((r) => setTimeout(r, 500));
+        if (attempt < 3) {
+          const backoffMs = 250 * (attempt + 1) + Math.floor(Math.random() * 250);
+          await new Promise((r) => setTimeout(r, backoffMs));
         }
       }
       return false;
