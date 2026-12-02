@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { User, Course, CoursePost, Assignment, Quiz, StudentProgress, CertificateData, NotificationItem, OnlinePresenceUser } from './types/classroom';
 import { ClassroomDB } from './services/storage';
-import { SupabaseService } from './services/supabase';
+import { supabase, SupabaseService } from './services/supabase';
 import { resolveAvatarUrl, DEFAULT_AVATAR_SVG } from './data/presetAvatars';
 import { useBackHandler } from './utils/backNavigation';
 import { LoginView } from './components/LoginView';
@@ -220,24 +220,40 @@ export default function App() {
         // ignore
       }
 
-      const loggedUser = ClassroomDB.getCurrentUser();
-      if (loggedUser) {
-        if (isWakeUpdateReload) {
-          ClassroomDB.purgeStaleCacheAndForceSync().then(() => {
-            if (!ClassroomDB.getCurrentUser()) {
-              ClassroomDB.setCurrentUser(loggedUser);
-            }
-            refreshData();
-          });
-        } else {
-          ClassroomDB.pullFromSupabase({ force: true }).then((updated) => {
-            if (updated || !ClassroomDB.getCurrentUser()) {
+      // Derive active session and user role from supabase.auth.getSession() + public.profiles linked by auth.uid()
+      ClassroomDB.syncSessionFromSupabaseAuth().then((authUser) => {
+        const loggedUser = authUser || ClassroomDB.getCurrentUser();
+        if (loggedUser) {
+          if (isWakeUpdateReload) {
+            ClassroomDB.purgeStaleCacheAndForceSync().then(() => {
+              if (!ClassroomDB.getCurrentUser()) {
+                ClassroomDB.setCurrentUser(loggedUser);
+              }
               refreshData();
-            }
-          });
+            });
+          } else {
+            ClassroomDB.pullFromSupabase({ force: true }).then((updated) => {
+              if (updated || !ClassroomDB.getCurrentUser()) {
+                refreshData();
+              }
+            });
+          }
+        } else {
+          refreshData();
         }
-      }
+      });
     }, 30);
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        ClassroomDB.setCurrentUser(null);
+        refreshData();
+      } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        ClassroomDB.syncSessionFromSupabaseAuth().then(() => {
+          refreshData();
+        });
+      }
+    });
 
     // Defer non-critical expiration sweeps until after initial UI interaction window (2.5s)
     const deferredCleanupTimer = setTimeout(() => {
@@ -729,6 +745,7 @@ export default function App() {
     return () => {
       clearTimeout(initTimer);
       clearTimeout(deferredCleanupTimer);
+      authListener?.subscription.unsubscribe();
       unsubscribeRealtime();
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('attendance-realtime-updated', handleStorageChange);

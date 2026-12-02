@@ -4,6 +4,7 @@ import {
   SUPABASE_CONFIG,
   DEFAULT_SUPABASE_CONFIG,
   SUPABASE_SQL_SCHEMA,
+  SUPABASE_ADMIN_EDGE_FUNCTION_CODE,
 } from '../services/supabase';
 import { ClassroomDB } from '../services/storage';
 import {
@@ -31,6 +32,7 @@ interface SupabaseModalProps {
 
 export const SupabaseModal: React.FC<SupabaseModalProps> = ({ isOpen, onClose }) => {
   const [copied, setCopied] = useState(false);
+  const [copiedEdgeFn, setCopiedEdgeFn] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -57,6 +59,12 @@ export const SupabaseModal: React.FC<SupabaseModalProps> = ({ isOpen, onClose })
     navigator.clipboard.writeText(SUPABASE_SQL_SCHEMA);
     setCopied(true);
     setTimeout(() => setCopied(false), 3000);
+  };
+
+  const handleCopyEdgeFunction = () => {
+    navigator.clipboard.writeText(SUPABASE_ADMIN_EDGE_FUNCTION_CODE);
+    setCopiedEdgeFn(true);
+    setTimeout(() => setCopiedEdgeFn(false), 3000);
   };
 
   const handleCopyConfigCode = () => {
@@ -669,6 +677,30 @@ export const SupabaseModal: React.FC<SupabaseModalProps> = ({ isOpen, onClose })
             <div className="relative">
               <pre className="p-3.5 rounded-xl bg-slate-950 text-emerald-400 font-mono text-[11px] leading-relaxed overflow-x-auto max-h-56 border border-slate-800">
                 {SUPABASE_SQL_SCHEMA}
+              </pre>
+            </div>
+          </div>
+
+          {/* Copyable Admin Edge Function Code */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 text-xs">
+                <Key className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <span>Supabase Edge Function: supabase/functions/admin-manage-users/index.ts</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyEdgeFunction}
+                className="px-3 py-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-98"
+              >
+                {copiedEdgeFn ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedEdgeFn ? 'Copied Edge Function!' : 'Copy Edge Function Code'}</span>
+              </button>
+            </div>
+
+            <div className="relative">
+              <pre className="p-3.5 rounded-xl bg-slate-950 text-indigo-300 font-mono text-[11px] leading-relaxed overflow-x-auto max-h-56 border border-slate-800">
+                {SUPABASE_ADMIN_EDGE_FUNCTION_CODE}
               </pre>
             </div>
           </div>

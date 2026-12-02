@@ -37,6 +37,7 @@ import {
   TelegramHotlineConfig,
 } from '../types/classroom';
 import {
+  supabase,
   SupabaseService,
   NOTIFICATION_TTL_MS,
   AUDIT_LOG_TTL_MS,
@@ -45,15 +46,6 @@ import {
   isCommentExpired,
 } from './supabase';
 import { resolveAvatarUrl, toCloudAvatarKeyOrUrl, DEFAULT_AVATAR_SVG } from '../data/presetAvatars';
-import {
-  encryptPassword,
-  decryptPassword,
-  verifyPassword,
-  isEncryptedPassword,
-  getEncryptedHashFingerprint,
-  computeSessionIntegritySeal,
-  verifySessionIntegritySeal,
-} from '../utils/passwordCrypto';
 import {
   dispatchDeviceNotification,
   markDeviceNotifIdsSeen,
@@ -100,7 +92,6 @@ const STORAGE_KEYS = {
   KICK_REASON: 'classroom_os_kick_reason_v1',
   NOTIFIED_POST_IDS: 'classroom_os_notified_post_ids_v1',
   AUDIT_LOGS: 'classroom_os_audit_logs_v1',
-  SESSION_SEAL: 'classroom_os_session_seal_v1',
   CLOUD_CONFIRMED_POSTS: 'classroom_os_cloud_confirmed_posts_v1',
   CLOUD_CONFIRMED_ATTENDANCE: 'classroom_os_cloud_confirmed_attendance_v1',
   CLOUD_CONFIRMED_USERS: 'classroom_os_cloud_confirmed_users_v1',
@@ -750,19 +741,11 @@ export class ClassroomDB {
             : targetId.startsWith('user-co_admin-')
             ? 'co_admin'
             : 'student';
-          const defaultPwd =
-            parsedRole === 'admin'
-              ? 'admin123'
-              : parsedRole === 'co_admin'
-              ? 'coadmin123'
-              : 'student123';
-
           const restoredUser: User = {
             id: targetId,
             name: parsedName,
             username: parsedUsername,
             email: parsedEmail,
-            password: encryptPassword(defaultPwd, parsedRole, targetId),
             phone: parsedPhone,
             role: parsedRole,
             avatar: parsedRole === 'admin' ? DEFAULT_AVATAR_SVG : '',
@@ -808,16 +791,17 @@ export class ClassroomDB {
     if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
       this.setItem(
         STORAGE_KEYS.USERS,
-        INITIAL_USERS.filter((u) => !this.isUserDeleted(u, deletedSet, deletedMeta)).map((u) => ({
-          ...u,
-          avatar: u.role !== 'admin' ? '' : u.avatar,
-          password: encryptPassword(u.password, u.role, u.id),
-        }))
+        INITIAL_USERS.filter((u) => !this.isUserDeleted(u, deletedSet, deletedMeta)).map((u) => {
+          const { password: _pwd, ...rest } = u;
+          return {
+            ...rest,
+            avatar: u.role !== 'admin' ? '' : u.avatar,
+          };
+        })
       );
     } else if (!isSanitizedV3) {
-      // Ensure existing local student and co_admin accounts never retain any profile photo,
-      // purge any deleted accounts, and encrypt any legacy plaintext passwords into ENC_V1 ciphertext locally
-      // (Never push local users to Supabase on startup before pullFromSupabase runs so deleted accounts never resurrect!)
+      // Ensure existing local student and co_admin accounts never retain any profile photo
+      // and strip any legacy stored password fields so passwords only live in Supabase Auth
       const existingUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, []);
       let usersChanged = false;
       const filteredExisting = existingUsers.filter((u) => {
@@ -829,13 +813,13 @@ export class ClassroomDB {
       });
       const sanitizedUsers = filteredExisting.map((u) => {
         const shouldStripAvatar = u.role !== 'admin' && Boolean(u.avatar);
-        const needsEncryption = !isEncryptedPassword(u.password);
-        if (shouldStripAvatar || needsEncryption) {
+        const hasLegacyPassword = Boolean(u.password);
+        if (shouldStripAvatar || hasLegacyPassword) {
           usersChanged = true;
+          const { password: _pwd, ...rest } = u;
           return {
-            ...u,
+            ...rest,
             avatar: u.role !== 'admin' ? '' : u.avatar,
-            password: encryptPassword(u.password, u.role, u.id),
           };
         }
         return u;
@@ -1346,36 +1330,12 @@ export class ClassroomDB {
     };
   }
 
-  // Current User & Authentication (Protected by HMAC-SHA256 Session Integrity Seal)
+  // Current User & Authentication (Backed by Supabase Auth session + public.profiles linked by auth.uid())
   static getCurrentUser(): User | null {
     this.init();
     const storedUser = this.getItem<User | null>(STORAGE_KEYS.CURRENT_USER, null);
     if (!storedUser || !storedUser.id) return null;
 
-    let storedSeal = '';
-    try {
-      storedSeal = localStorage.getItem(STORAGE_KEYS.SESSION_SEAL) || '';
-    } catch {
-      this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
-      return null;
-    }
-
-    const storedUserSealValid =
-      Boolean(storedSeal) &&
-      (verifySessionIntegritySeal(
-        storedUser.id,
-        storedUser.role,
-        storedUser.username,
-        storedSeal
-      ) ||
-        verifySessionIntegritySeal(
-          storedUser.id,
-          storedUser.role,
-          (storedUser.username || '').trim().toLowerCase(),
-          storedSeal
-        ));
-
-    // Verify user still exists in database and verify HMAC-SHA256 Session Seal against DevTools role tampering
     const allUsers = this.getAllUsers();
     const storedUName = (storedUser.username || '').trim().replace(/^@+/, '').toLowerCase();
     const storedEmail = (storedUser.email || '').trim().toLowerCase();
@@ -1383,7 +1343,6 @@ export class ClassroomDB {
     let freshUser =
       allUsers.find((u) => u.id === storedUser.id) ||
       allUsers.find((u) => {
-        if (u.role !== storedUser.role) return false;
         const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
         const uEmail = (u.email || '').trim().toLowerCase();
         if (storedUName && storedUName !== 'user' && uName === storedUName) return true;
@@ -1391,15 +1350,13 @@ export class ClassroomDB {
         return false;
       });
 
-    // Self-heal: if storedUser has a valid cryptographic SESSION_SEAL (not logged out via logout() or forceLocalLogoutWithReason()),
-    // but was temporarily filtered or missing from STORAGE_KEYS.USERS during an Update App & Sync pass, restore storedUser!
-    if (!freshUser && storedUserSealValid) {
+    if (!freshUser) {
       this.unmarkDeletedId(storedUser.id);
       this.unmarkDeletedUserMeta(storedUser.username, storedUser.email);
       const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
       const existingRaw = rawUsers.find((u) => u.id === storedUser.id);
       const restoredUser: User = existingRaw
-        ? { ...existingRaw, ...storedUser, role: storedUser.role }
+        ? { ...existingRaw, ...storedUser, role: existingRaw.role || storedUser.role }
         : { ...storedUser };
       const nextUsers = existingRaw
         ? rawUsers.map((u) => (u.id === storedUser.id ? restoredUser : u))
@@ -1408,66 +1365,52 @@ export class ClassroomDB {
       freshUser = restoredUser;
     }
 
-    if (!freshUser || storedUser.role !== freshUser.role) {
-      this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
-      try {
-        localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-        localStorage.removeItem(STORAGE_KEYS.SESSION_SEAL);
-      } catch {
-        // ignore
-      }
-      return null;
-    }
-
-    const freshUserSealValid =
-      Boolean(storedSeal) &&
-      (verifySessionIntegritySeal(
-        freshUser.id,
-        freshUser.role,
-        freshUser.username,
-        storedSeal
-      ) ||
-        verifySessionIntegritySeal(
-          freshUser.id,
-          freshUser.role,
-          (freshUser.username || '').trim().toLowerCase(),
-          storedSeal
-        ));
-
-    if (!freshUserSealValid && !storedUserSealValid) {
-      // Session or role was tampered with or missing seal in DevTools localStorage!
-      this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
-      try {
-        localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-        localStorage.removeItem(STORAGE_KEYS.SESSION_SEAL);
-      } catch {
-        // ignore
-      }
-      return null;
-    }
-
-    // Keep CURRENT_USER and SESSION_SEAL aligned if freshUser had its canonical ID or username normalized during cloud sync
+    // Authoritative role comes from public.profiles (synced into STORAGE_KEYS.USERS)
     if (
-      !freshUserSealValid ||
       freshUser.id !== storedUser.id ||
+      freshUser.role !== storedUser.role ||
       freshUser.username !== storedUser.username
     ) {
       const { password: _p, ...safeSessionUser } = freshUser;
       this.setItem(STORAGE_KEYS.CURRENT_USER, safeSessionUser);
-      try {
-        const refreshedSeal = computeSessionIntegritySeal(
-          freshUser.id,
-          freshUser.role,
-          freshUser.username
-        );
-        localStorage.setItem(STORAGE_KEYS.SESSION_SEAL, refreshedSeal);
-      } catch {
-        // ignore
-      }
     }
 
     const { password: _pwd, ...safeUser } = freshUser;
     return safeUser;
+  }
+
+  /**
+   * Synchronizes the active session and authoritative user role from `supabase.auth.getSession()`
+   * and `public.profiles` linked by `auth.uid()`.
+   */
+  static async syncSessionFromSupabaseAuth(): Promise<User | null> {
+    this.init();
+    try {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      if (sessionErr || !sessionData?.session?.user) {
+        // No active Supabase Auth session
+        const existingLocal = this.getItem<User | null>(STORAGE_KEYS.CURRENT_USER, null);
+        if (existingLocal) {
+          this.setCurrentUser(null);
+        }
+        return null;
+      }
+
+      const authProfileUser = await SupabaseService.getAuthenticatedSessionUser();
+      if (!authProfileUser) {
+        this.setCurrentUser(null);
+        return null;
+      }
+
+      this.unmarkDeletedId(authProfileUser.id);
+      this.unmarkDeletedUserMeta(authProfileUser.username, authProfileUser.email);
+      this.markUserCloudConfirmed([authProfileUser.id]);
+      this.mergeRemoteUserIntoLocal(authProfileUser, new Set(this.getDeletedIds()));
+      this.setCurrentUser(authProfileUser);
+      return authProfileUser;
+    } catch {
+      return this.getCurrentUser();
+    }
   }
 
   static setCurrentUser(user: User | null): void {
@@ -1475,7 +1418,6 @@ export class ClassroomDB {
       this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
       try {
         localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-        localStorage.removeItem(STORAGE_KEYS.SESSION_SEAL);
       } catch {
         // ignore
       }
@@ -1484,12 +1426,6 @@ export class ClassroomDB {
       this.unmarkDeletedUserMeta(user.username, user.email);
       const { password: _pwd, ...safeSessionUser } = user;
       this.setItem(STORAGE_KEYS.CURRENT_USER, safeSessionUser);
-      try {
-        const seal = computeSessionIntegritySeal(user.id, user.role, user.username);
-        localStorage.setItem(STORAGE_KEYS.SESSION_SEAL, seal);
-      } catch {
-        // ignore
-      }
     }
   }
 
@@ -1499,7 +1435,6 @@ export class ClassroomDB {
     try {
       localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
       localStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
-      localStorage.removeItem(STORAGE_KEYS.SESSION_SEAL);
     } catch {
       // ignore
     }
@@ -1530,6 +1465,7 @@ export class ClassroomDB {
         // ignore
       }
     }
+    supabase.auth.signOut().catch(() => {});
     SupabaseService.pauseRealtimeConnection();
   }
 
@@ -1538,10 +1474,10 @@ export class ClassroomDB {
     try {
       localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
       localStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
-      localStorage.removeItem(STORAGE_KEYS.SESSION_SEAL);
     } catch {
       // ignore
     }
+    supabase.auth.signOut().catch(() => {});
     this.setKickReason(reason);
   }
 
@@ -1586,137 +1522,27 @@ export class ClassroomDB {
     return `🚫 ဝင်ရောက်ခွင့် မပြုပါ: ဤအကောင့်သည် ကျောင်းသား (Student) အကောင့် ဖြစ်ပါသည်။ ${expectedLabel} နေရာမှ လုံးဝ ဝင်ရောက်ခွင့် မရှိပါ။ ကျေးဇူးပြု၍ အပေါ်ရှိ "Student" Tab ကို ရွေးချယ်ပြီးမှ ဝင်ရောက်ပါ။`;
   }
 
-  private static checkPasswordForUser(user: User, cleanPwd: string): boolean {
-    if (!cleanPwd || !user.password) return false;
-    return verifyPassword(cleanPwd, user.password, user.role);
-  }
-
-  private static verifyCredentialsOnly(
-    identifier: string,
-    password: string,
-    expectedRole?: UserRole
-  ): { user: User | null; error?: string } {
-    this.init();
-
-    const { cleanId, compactId } = this.normalizeLoginIdentifier(identifier);
-    const cleanPwd = this.normalizeLoginPassword(password);
-
-    if (!cleanId || !compactId || !cleanPwd) {
-      return {
-        user: null,
-        error: 'Username သို့မဟုတ် Email နှင့် Password ပြည့်စုံစွာ ရိုက်ထည့်ပေးပါ။',
-      };
-    }
-
-    const allUsers = this.getAllUsers();
-    const isEmailInput = compactId.includes('@');
-    const candidateSet = new Set<User>();
-
-    // Strict Exact Match:
-    // - If input contains '@', it MUST match the user's exact email address.
-    // - If input does not contain '@', it MUST match the user's exact username.
-    for (const u of allUsers) {
-      const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
-      const uEmail = (u.email || '').trim().toLowerCase();
-      if (isEmailInput) {
-        if (uEmail === cleanId || uEmail === compactId) {
-          candidateSet.add(u);
-        }
-      } else {
-        if (uName === cleanId || uName === compactId) {
-          candidateSet.add(u);
-        }
-      }
-    }
-
-    const genericAuthError =
-      'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။ (Invalid username/email or password)';
-
-    const candidates = Array.from(candidateSet);
-    if (candidates.length === 0) {
-      return {
-        user: null,
-        error: genericAuthError,
-      };
-    }
-
-    // Strict Role Tab Enforcement:
-    // Admin accounts can ONLY sign in under the "Admin" tab,
-    // Co-Admin accounts can ONLY sign in under the "Co-Admin" tab,
-    // and Student accounts can ONLY sign in under the "Student" tab.
-    const roleMatchedCandidates = expectedRole
-      ? candidates.filter((u) => u.role === expectedRole)
-      : candidates;
-
-    if (expectedRole && roleMatchedCandidates.length === 0) {
-      return {
-        user: null,
-        error: this.getRoleMismatchError(candidates[0].role, expectedRole),
-      };
-    }
-
-    // Strictly verify password only against candidates matching the selected role
-    for (const candidate of roleMatchedCandidates) {
-      if (this.checkPasswordForUser(candidate, cleanPwd)) {
-        return { user: candidate };
-      }
-    }
-
-    return {
-      user: null,
-      error: genericAuthError,
-    };
+  /**
+   * Passwords are never stored in public.profiles or local storage under Supabase Auth.
+   */
+  static getDecryptedPassword(_user: User): string {
+    return 'Managed by Supabase Auth';
   }
 
   /**
-   * Decrypts a user's stored ENC_V1 ciphertext password in memory for authorized Admin / Co-Admin inspection or credential copy.
+   * Returns a standard Supabase Auth security badge instead of a client-side password hash fingerprint.
    */
-  static getDecryptedPassword(user: User): string {
-    const currentLogged = this.getCurrentUser();
-    if (
-      !currentLogged ||
-      (currentLogged.role !== 'admin' &&
-        currentLogged.role !== 'co_admin' &&
-        currentLogged.id !== user.id)
-    ) {
-      return '••••••••';
-    }
-    // Co-Admin cannot reveal Primary Admin's password
-    if (currentLogged.role === 'co_admin' && user.role === 'admin') {
-      return '••••••••';
-    }
-    return decryptPassword(user.password, user.role);
+  static getPasswordFingerprint(_user: User): string {
+    return 'SUPABASE_AUTH_BCRYPT';
   }
 
-  /**
-   * Returns a short cryptographic fingerprint (e.g., ENC_V1:9f3a2b…e491c0) of the user's encrypted password.
-   */
-  static getPasswordFingerprint(user: User): string {
-    return getEncryptedHashFingerprint(user.password, user.role, user.id);
-  }
-
-  static login(
-    identifier: string,
-    password: string,
+  private static finalizeAuthenticatedLogin(
+    matched: User,
     expectedRole?: UserRole,
     forceTakeover: boolean = false
   ): { user: User | null; deviceLocked?: boolean; error?: string } {
-    const { cleanId } = this.normalizeLoginIdentifier(identifier);
-    const rateCheck = this.checkRateLimit('auth_login', cleanId || 'ip', 15, 60);
-    if (!rateCheck.allowed) {
-      return {
-        user: null,
-        error: `လုံခြုံရေးအရ ဝင်ရောက်ရန် ကြိုးပမ်းမှု များပြားနေပါသည်။ ${rateCheck.retryAfterSeconds} စက္ကန့် စောင့်ဆိုင်းပြီးမှ ပြန်လည်ကြိုးစားပါ။`,
-      };
-    }
-
-    const check = this.verifyCredentialsOnly(identifier, password, expectedRole);
-    if (!check.user) {
-      return { user: null, error: check.error };
-    }
-
-    const matched = check.user;
     if (expectedRole && matched.role !== expectedRole) {
+      supabase.auth.signOut().catch(() => {});
       return {
         user: null,
         error: this.getRoleMismatchError(matched.role, expectedRole),
@@ -1726,8 +1552,6 @@ export class ClassroomDB {
     const activeDev = matched.activeDeviceId || '';
 
     // Enforce Single-Device Policy (1 Account = 1 Device Only) STRICTLY FOR STUDENTS ONLY.
-    // Note: If a newly created student account has NOT accepted the rules yet (!matched.rulesAccepted) or has NOT changed their initial password yet (matched.mustChangePassword),
-    // allow the student's phone to claim the session automatically even if the Admin tested the login on a computer first.
     if (
       matched.role === 'student' &&
       Boolean(matched.rulesAccepted) &&
@@ -1759,8 +1583,9 @@ export class ClassroomDB {
         // ignore
       }
     }
+    const { password: _pwd, ...cleanMatched } = matched;
     const stampedUser: User = {
-      ...matched,
+      ...cleanMatched,
       avatar: matched.role !== 'admin' ? '' : matched.avatar,
       ...(matched.role === 'student'
         ? {
@@ -1786,7 +1611,6 @@ export class ClassroomDB {
     this.setCurrentUser(stampedUser);
     SupabaseService.resumeRealtimeConnection();
     if (stampedUser.role === 'student') {
-      // Always persist the student's activeDeviceId to Supabase on login so 'Update App & Sync' never sees a stale LOGGED_OUT state
       try {
         SupabaseService.upsertProfile(stampedUser, true, {
           silentRealtime: true,
@@ -1805,12 +1629,24 @@ export class ClassroomDB {
         targetType: 'user',
         targetId: stampedUser.id,
         targetName: `${stampedUser.name} (@${stampedUser.username})`,
-        summary: `${stampedUser.role === 'admin' ? 'Primary Admin' : 'Co-Admin'} ${stampedUser.name} (@${stampedUser.username}) သည် စနစ်သို့ Login ဝင်ရောက်ခဲ့ပါသည်။`,
+        summary: `${stampedUser.role === 'admin' ? 'Primary Admin' : 'Co-Admin'} ${stampedUser.name} (@${stampedUser.username}) သည် Supabase Auth ဖြင့် စနစ်သို့ Login ဝင်ရောက်ခဲ့ပါသည်။`,
         details: `Device ID: ${localDeviceId} | Role: ${stampedUser.role.toUpperCase()}`,
       });
     }
 
     return { user: stampedUser };
+  }
+
+  static login(
+    _identifier: string,
+    _password: string,
+    _expectedRole?: UserRole,
+    _forceTakeover: boolean = false
+  ): { user: User | null; deviceLocked?: boolean; error?: string } {
+    return {
+      user: null,
+      error: 'Supabase Auth (loginWithRemoteFallback) ဖြင့်သာ အကောင့်ဝင်ရောက်နိုင်ပါသည်။',
+    };
   }
 
   private static mergeRemoteUserIntoLocal(remoteUser: User, deletedSet: Set<string>): void {
@@ -1821,7 +1657,7 @@ export class ClassroomDB {
 
     const idx = localUsers.findIndex((u) => {
       if (u.id === remoteUser.id) return true;
-      const uName = (u.username || '').trim().toLowerCase();
+      const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
       const uEmail = (u.email || '').trim().toLowerCase();
       if (remoteUName && remoteUName !== 'user' && uName === remoteUName) return true;
       if (remoteEmail && uEmail === remoteEmail) return true;
@@ -1834,9 +1670,11 @@ export class ClassroomDB {
       : remoteUser.mustChangePassword !== undefined
       ? Boolean(remoteUser.mustChangePassword)
       : Boolean(existing?.mustChangePassword);
+    const { password: _rPwd, ...cleanRemote } = remoteUser;
+    const { password: _ePwd, ...cleanExisting } = existing || ({} as Partial<User>);
     const mergedUser: User = {
-      ...(existing || {}),
-      ...remoteUser,
+      ...cleanExisting,
+      ...cleanRemote,
       username:
         remoteUName && remoteUName !== 'user'
           ? remoteUName
@@ -1849,11 +1687,6 @@ export class ClassroomDB {
       rulesAcceptedAt: remoteUser.rulesAcceptedAt || existing?.rulesAcceptedAt,
       mustChangePassword: mergedMustChangePwd,
       passwordChangedAt: mergedPwdChangedAt,
-      password: encryptPassword(
-        remoteUser.password || existing?.password,
-        remoteUser.role,
-        remoteUser.id
-      ),
     };
     if (idx >= 0) {
       localUsers[idx] = mergedUser;
@@ -1879,9 +1712,11 @@ export class ClassroomDB {
         : ru.mustChangePassword !== undefined
         ? Boolean(ru.mustChangePassword)
         : Boolean(existing?.mustChangePassword);
+      const { password: _rPwd, ...cleanRu } = ru;
+      const { password: _ePwd, ...cleanExisting } = existing || ({} as Partial<User>);
       userMap.set(ru.id, {
-        ...(existing || {}),
-        ...ru,
+        ...cleanExisting,
+        ...cleanRu,
         username:
           ruName && ruName !== 'user'
             ? ruName
@@ -1894,11 +1729,6 @@ export class ClassroomDB {
         mustChangePassword: mergedMustChangePwd,
         passwordChangedAt: mergedPwdChangedAt,
         avatar: ru.role !== 'admin' ? '' : ru.avatar || existing?.avatar || '',
-        password: encryptPassword(
-          ru.password || existing?.password,
-          ru.role,
-          ru.id
-        ),
       });
     });
 
@@ -1906,10 +1736,11 @@ export class ClassroomDB {
   }
 
   /**
-   * Authoritative Cloud-Verified Login by Username or Email:
-   * 1. When online, ALWAYS verifies against Supabase `profiles` first (< 0.5 KB query) before allowing login.
-   * 2. If Supabase confirms the account was deleted (`dbSeeded && validRemoteUsers.length === 0`),
-   *    purges any stale local/initial copy immediately and blocks login so deleted students can NEVER log in or re-upload themselves!
+   * Authoritative Supabase Auth Login by Username or Email:
+   * 1. If the user entered a username instead of an email, `SupabaseService.signInWithSupabase`
+   *    resolves their email via the `get_email_by_username(p_username TEXT)` Postgres RPC.
+   * 2. Authenticates via `supabase.auth.signInWithPassword({ email, password })`.
+   * 3. Fetches the user's authoritative role and profile from `public.profiles` linked by `auth.uid()`.
    */
   static async loginWithRemoteFallback(
     identifier: string,
@@ -1918,7 +1749,7 @@ export class ClassroomDB {
     forceTakeover: boolean = false
   ): Promise<{ user: User | null; deviceLocked?: boolean; error?: string }> {
     this.init();
-    const { cleanId, compactId, idLocalPart } = this.normalizeLoginIdentifier(identifier);
+    const { cleanId } = this.normalizeLoginIdentifier(identifier);
     const cleanPwd = this.normalizeLoginPassword(password);
     if (!cleanId || !cleanPwd) {
       return {
@@ -1935,102 +1766,24 @@ export class ClassroomDB {
       };
     }
 
-    const deletedSet = new Set(this.getDeletedIds());
-    const deletedMeta = this.getDeletedUsersMeta();
-    const cloudConfirmedUsers = this.getCloudConfirmedUserIds();
-
-    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-      const remoteCheck = await Promise.race([
-        SupabaseService.checkRemoteLoginCandidates(identifier),
-        new Promise<{ networkOk: boolean; dbSeeded: boolean; users: User[] }>((resolve) =>
-          setTimeout(() => resolve({ networkOk: false, dbSeeded: false, users: [] }), 2500)
-        ),
-      ]);
-
-      if (remoteCheck.networkOk && remoteCheck.dbSeeded) {
-        // 1. If the account exists in Supabase `profiles` (and wasn't explicitly deleted by ID on this device),
-        // Supabase is authoritative — unmark any stale deleted metadata, merge into local, and verify password!
-        const activeRemoteUsers = remoteCheck.users.filter((ru) => !deletedSet.has(ru.id));
-
-        if (activeRemoteUsers.length > 0) {
-          activeRemoteUsers.forEach((ru) => {
-            this.unmarkDeletedId(ru.id);
-            this.unmarkDeletedUserMeta(ru.username, ru.email);
-            deletedSet.delete(ru.id);
-            this.markUserCloudConfirmed(ru.id);
-            this.mergeRemoteUserIntoLocal(ru, deletedSet);
-          });
-          return this.login(identifier, cleanPwd, expectedRole, forceTakeover);
-        }
-
-        // 2. 0 matching profiles in Supabase yet: check if this account exists locally
-        const localUsersNow = this.getAllUsers();
-        const isEmailInput = compactId.includes('@');
-        const matchingLocalUser = localUsersNow.find((u) => {
-          const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
-          const uEmail = (u.email || '').trim().toLowerCase();
-          return isEmailInput
-            ? uEmail === cleanId || uEmail === compactId
-            : uName === cleanId || uName === compactId;
-        });
-
-        if (matchingLocalUser) {
-          // If this is a newly created / real local user (not an already-confirmed & remotely-deleted initial demo user),
-          // push it to Supabase immediately and allow login!
-          const isDeletedInitialDemo =
-            this.isInitialDemoUserId(matchingLocalUser.id) &&
-            cloudConfirmedUsers.has(matchingLocalUser.id) &&
-            !this.isRecentLocalWrite(matchingLocalUser.id, 300_000);
-
-          if (!isDeletedInitialDemo) {
-            try {
-              SupabaseService.upsertProfile(matchingLocalUser, true).catch(() => {});
-            } catch {
-              // ignore
-            }
-            return this.login(identifier, cleanPwd, expectedRole, forceTakeover);
-          }
-
-          // Only if a seeded initial demo user was confirmed in cloud and later deleted from Supabase, remove it locally
-          const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
-          this.setItem(
-            STORAGE_KEYS.USERS,
-            rawUsers.filter((u) => u.id !== matchingLocalUser.id)
-          );
-          return {
-            user: null,
-            error: 'ဤအကောင့်သည် စနစ်မှ ဖျက်သိမ်းထားပြီးဖြစ်ပါသည်။',
-          };
-        }
-
-        // No local user and no remote user matched: check if this identifier was explicitly deleted by Admin
-        const wasExplicitlyDeleted =
-          deletedMeta.usernames.includes(compactId) ||
-          deletedMeta.usernames.includes(idLocalPart) ||
-          deletedMeta.emails.includes(compactId);
-
-        return {
-          user: null,
-          error: wasExplicitlyDeleted
-            ? 'ဤအကောင့်သည် စနစ်မှ ဖျက်သိမ်းထားပြီးဖြစ်ပါသည်။'
-            : 'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။',
-        };
-      }
-    }
-
-    // Fallback when offline or when network timed out (still strictly blocks any locally known deleted user)
-    if (
-      deletedMeta.usernames.includes(compactId) ||
-      deletedMeta.usernames.includes(idLocalPart) ||
-      deletedMeta.emails.includes(compactId)
-    ) {
+    const authResult = await SupabaseService.signInWithSupabase(cleanId, cleanPwd);
+    if (!authResult.user) {
       return {
         user: null,
-        error: 'ဤအကောင့်သည် စနစ်မှ ဖျက်သိမ်းထားပြီးဖြစ်ပါသည်။',
+        error:
+          authResult.error ||
+          'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။',
       };
     }
 
-    return this.login(identifier, cleanPwd, expectedRole, forceTakeover);
+    const deletedSet = new Set(this.getDeletedIds());
+    this.unmarkDeletedId(authResult.user.id);
+    this.unmarkDeletedUserMeta(authResult.user.username, authResult.user.email);
+    deletedSet.delete(authResult.user.id);
+    this.markUserCloudConfirmed(authResult.user.id);
+    this.mergeRemoteUserIntoLocal(authResult.user, deletedSet);
+
+    return this.finalizeAuthenticatedLogin(authResult.user, expectedRole, forceTakeover);
   }
 
   static getAllUsers(): User[] {
@@ -2137,7 +1890,6 @@ export class ClassroomDB {
       name: data.name.trim(),
       username: cleanUsername,
       email: cleanEmail,
-      password: encryptPassword(cleanPassword, data.role, newUserId),
       phone: data.phone.trim() || '+95 9 000 000000',
       role: data.role,
       avatar: finalAvatar,
@@ -2166,10 +1918,57 @@ export class ClassroomDB {
       this.enrollStudent(cId, newUser.id, true);
     });
 
-    // Background sync to Supabase unless caller awaits signUpWithSupabase directly
+    // Provision Auth user + profile via the secure `admin-manage-users` Supabase Edge Function
     if (!data.skipCloudUpsert) {
       try {
-        SupabaseService.upsertProfile(newUser, true).catch(() => {});
+        SupabaseService.invokeAdminManageUsers({
+          action: 'create_user',
+          email: cleanEmail,
+          password: cleanPassword,
+          username: cleanUsername,
+          name: newUser.name,
+          phone: newUser.phone,
+          role: newUser.role,
+          title: newUser.title,
+          gender: newUser.gender,
+          address: newUser.address,
+          avatar: newUser.avatar,
+          mustChangePassword: true,
+        })
+          .then((res) => {
+            if (!res.success) {
+              this.notifyCloudSyncError('Admin Edge Function (create_user)', res.error);
+              return;
+            }
+            if (res.user && res.user.id !== newUser.id) {
+              // Align local user ID with the new Supabase Auth auth.uid() UUID
+              const oldId = newUser.id;
+              const authUuid = res.user.id;
+              const currentAll = this.getItem<User[]>(STORAGE_KEYS.USERS, []);
+              this.setItem(
+                STORAGE_KEYS.USERS,
+                currentAll.map((u) => (u.id === oldId ? { ...u, id: authUuid } : u))
+              );
+              const allCoursesNow = this.getItem<Course[]>(STORAGE_KEYS.COURSES, []);
+              let enrolledUpdated = false;
+              const updatedCourseList = allCoursesNow.map((c) => {
+                if (!c.enrolledStudentIds.includes(oldId)) return c;
+                enrolledUpdated = true;
+                const nextCourse: Course = {
+                  ...c,
+                  enrolledStudentIds: c.enrolledStudentIds.map((id) =>
+                    id === oldId ? authUuid : id
+                  ),
+                };
+                SupabaseService.upsertCourse(nextCourse).catch(() => {});
+                return nextCourse;
+              });
+              if (enrolledUpdated) {
+                this.setItem(STORAGE_KEYS.COURSES, updatedCourseList);
+              }
+            }
+          })
+          .catch((err) => this.notifyCloudSyncError('Admin Edge Function (create_user)', err));
       } catch {
         // ignore
       }
@@ -2475,20 +2274,38 @@ export class ClassroomDB {
       };
     }
 
-    let resolvedEncryptedPassword = targetUser.password;
     if (updates.newPassword !== undefined && updates.newPassword.trim() !== '') {
       const cleanNewPwd = updates.newPassword.trim();
-      if (cleanNewPwd.length < 4) {
+      if (cleanNewPwd.length < 6) {
         return {
           success: false,
-          error: 'Password အသစ်သည် အနည်းဆုံး စာလုံး (၄) လုံး ရှိရပါမည်။',
+          error: 'Supabase Auth လုံခြုံရေးအရ Password အသစ်သည် အနည်းဆုံး စာလုံး (၆) လုံး ရှိရပါမည်။',
         };
       }
-      resolvedEncryptedPassword = encryptPassword(cleanNewPwd, targetUser.role, targetUser.id);
+      if (actor.id === targetUserId) {
+        supabase.auth.updateUser({ password: cleanNewPwd }).catch((err) =>
+          this.notifyCloudSyncError('Supabase Auth Password Update', err)
+        );
+      } else {
+        SupabaseService.invokeAdminManageUsers({
+          action: 'reset_password',
+          targetUserId: targetUser.id,
+          email: cleanEmail,
+          username: cleanUsername,
+          newPassword: cleanNewPwd,
+        })
+          .then((res) => {
+            if (!res.success) {
+              this.notifyCloudSyncError('Admin Edge Function (reset_password)', res.error);
+            }
+          })
+          .catch((err) => this.notifyCloudSyncError('Admin Edge Function (reset_password)', err));
+      }
     }
 
+    const { password: _oldPwd, ...cleanTargetUser } = targetUser;
     const updatedUser: User = {
-      ...targetUser,
+      ...cleanTargetUser,
       name: cleanName,
       username: cleanUsername,
       email: cleanEmail,
@@ -2497,7 +2314,6 @@ export class ClassroomDB {
       gender: updates.gender || targetUser.gender || 'male',
       address:
         updates.address !== undefined ? updates.address.trim() || undefined : targetUser.address,
-      password: resolvedEncryptedPassword,
       avatar: targetUser.role !== 'admin' ? '' : targetUser.avatar,
     };
 
@@ -2662,19 +2478,15 @@ export class ClassroomDB {
       return { success: false, error: 'အသုံးပြုသူ အကောင့် မတွေ့ရှိပါ။' };
     }
 
-    if (!verifyPassword(oldPassword.trim(), users[userIndex].password, users[userIndex].role)) {
-      return { success: false, error: 'လက်ရှိ လျှို့ဝှက်နံပါတ် (Current Password) မှားယွင်းနေပါသည်။' };
+    if (!oldPassword || !oldPassword.trim()) {
+      return { success: false, error: 'လက်ရှိ လျှို့ဝှက်နံပါတ် (Current Password) ရိုက်ထည့်ပေးပါ။' };
     }
 
-    if (!newPassword || newPassword.trim().length < 4) {
-      return { success: false, error: 'လျှို့ဝှက်နံပါတ် အသစ်သည် အနည်းဆုံး ၄ လုံး ရှိရပါမည်။' };
+    if (!newPassword || newPassword.trim().length < 6) {
+      return { success: false, error: 'Supabase Auth လုံခြုံရေးအရ လျှို့ဝှက်နံပါတ် အသစ်သည် အနည်းဆုံး ၆ လုံး ရှိရပါမည်။' };
     }
 
-    const encryptedNewPwd = encryptPassword(
-      newPassword.trim(),
-      users[userIndex].role,
-      users[userIndex].id
-    );
+    const cleanNew = newPassword.trim();
     const changedStamp = new Date().toLocaleString('en-US', {
       month: 'short',
       day: 'numeric',
@@ -2682,7 +2494,7 @@ export class ClassroomDB {
       hour: '2-digit',
       minute: '2-digit',
     });
-    users[userIndex].password = encryptedNewPwd;
+    delete users[userIndex].password;
     users[userIndex].mustChangePassword = false;
     users[userIndex].passwordChangedAt = changedStamp;
     this.markLocalWrite(userId);
@@ -2690,13 +2502,20 @@ export class ClassroomDB {
 
     const currentLogged = this.getCurrentUser();
     if (currentLogged && currentLogged.id === userId) {
-      currentLogged.password = encryptedNewPwd;
       currentLogged.mustChangePassword = false;
       currentLogged.passwordChangedAt = changedStamp;
       this.setCurrentUser(currentLogged);
     }
 
     try {
+      supabase.auth
+        .updateUser({ password: cleanNew })
+        .then(({ error }) => {
+          if (error) {
+            this.notifyCloudSyncError('Supabase Auth Password Update', error);
+          }
+        })
+        .catch((err) => this.notifyCloudSyncError('Supabase Auth Password Update', err));
       SupabaseService.upsertProfile(users[userIndex], true).catch(() => {});
     } catch {
       // ignore
@@ -2712,7 +2531,7 @@ export class ClassroomDB {
         targetType: 'user',
         targetId: users[userIndex].id,
         targetName: `${users[userIndex].name} (@${users[userIndex].username})`,
-        summary: `${users[userIndex].name} (@${users[userIndex].username}) သည် မိမိ၏ အကောင့် Password ကို အသစ်ပြောင်းလဲခဲ့ပါသည် (ENC_V1 Encrypted)။`,
+        summary: `${users[userIndex].name} (@${users[userIndex].username}) သည် မိမိ၏ အကောင့် Password ကို Supabase Auth တွင် အသစ်ပြောင်းလဲခဲ့ပါသည်။`,
       });
     }
 
@@ -2733,18 +2552,10 @@ export class ClassroomDB {
     }
 
     const cleanNew = (newPassword || '').trim();
-    if (cleanNew.length < 4) {
+    if (cleanNew.length < 6) {
       return {
         success: false,
-        error: 'Password အသစ်သည် အနည်းဆုံး စာလုံး (၄) လုံး ရှိရပါမည်။',
-      };
-    }
-
-    // Ensure the user actually picks a NEW password different from the temporary initial password
-    if (verifyPassword(cleanNew, users[userIndex].password, users[userIndex].role)) {
-      return {
-        success: false,
-        error: 'ယာယီ Password အဟောင်းနှင့် တူညီနေပါသည်။ မိမိကိုယ်ပိုင် Password အသစ်တစ်ခု ပြောင်းလဲသတ်မှတ်ပေးပါ။',
+        error: 'Supabase Auth လုံခြုံရေးအရ Password အသစ်သည် အနည်းဆုံး စာလုံး (၆) လုံး ရှိရပါမည်။',
       };
     }
 
@@ -2756,15 +2567,9 @@ export class ClassroomDB {
       minute: '2-digit',
     });
 
-    const encryptedNewPwd = encryptPassword(
-      cleanNew,
-      users[userIndex].role,
-      users[userIndex].id
-    );
-
+    const { password: _pwd, ...cleanUser } = users[userIndex];
     users[userIndex] = {
-      ...users[userIndex],
-      password: encryptedNewPwd,
+      ...cleanUser,
       mustChangePassword: false,
       passwordChangedAt: changedStamp,
     };
@@ -2778,6 +2583,14 @@ export class ClassroomDB {
     }
 
     try {
+      supabase.auth
+        .updateUser({ password: cleanNew })
+        .then(({ error }) => {
+          if (error) {
+            this.notifyCloudSyncError('Supabase Auth First-Login Password Update', error);
+          }
+        })
+        .catch((err) => this.notifyCloudSyncError('Supabase Auth First-Login Password Update', err));
       SupabaseService.upsertProfile(users[userIndex], true).catch(() => {});
     } catch {
       // ignore
@@ -2818,46 +2631,45 @@ export class ClassroomDB {
       return { success: false, error: 'ခွင့်ပြုချက် မရှိပါ: Main Admin ၏ စကားဝှက်ကို Co-Admin မှ ပြောင်းလဲခွင့်မရှိပါ။' };
     }
 
-    if (!newPassword || newPassword.trim().length < 4) {
-      return { success: false, error: 'လျှို့ဝှက်နံပါတ်သည် အနည်းဆုံး ၄ လုံး ရှိရပါမည်။' };
+    const cleanNewPwd = (newPassword || '').trim();
+    if (cleanNewPwd.length < 6) {
+      return { success: false, error: 'Supabase Auth လုံခြုံရေးအရ လျှို့ဝှက်နံပါတ်သည် အနည်းဆုံး ၆ လုံး ရှိရပါမည်။' };
     }
 
-    const encryptedNewPwd = encryptPassword(
-      newPassword.trim(),
-      users[userIndex].role,
-      users[userIndex].id
-    );
-    users[userIndex].password = encryptedNewPwd;
+    const targetUser = users[userIndex];
+    delete users[userIndex].password;
     this.markLocalWrite(studentId);
     this.setItem(STORAGE_KEYS.USERS, users);
 
-    if (currentLogged && currentLogged.id === studentId) {
-      currentLogged.password = encryptedNewPwd;
-      this.setCurrentUser(currentLogged);
-    }
-
     try {
-      SupabaseService.upsertProfile(users[userIndex]).catch(() => {});
+      SupabaseService.invokeAdminManageUsers({
+        action: 'reset_password',
+        targetUserId: targetUser.id,
+        email: targetUser.email,
+        username: targetUser.username,
+        newPassword: cleanNewPwd,
+      })
+        .then((res) => {
+          if (!res.success) {
+            this.notifyCloudSyncError('Admin Edge Function (reset_password)', res.error);
+          }
+        })
+        .catch((err) => this.notifyCloudSyncError('Admin Edge Function (reset_password)', err));
     } catch {
       // ignore
     }
 
-    const targetUser = users[userIndex];
     this.recordAuditLog({
       actor: currentLogged,
       category: 'security',
       actionCode: 'PASSWORD_RESET',
-      actionLabel: 'အကောင့် စကားဝှက် ပြန်လည်သတ်မှတ်ပေးခြင်း (Password Reset)',
+      actionLabel: 'အကောင့် စကားဝှက် ပြန်လည်သတ်မှတ်ပေးခြင်း (Password Reset via Edge Function)',
       severity: 'warning',
       targetType: 'user',
       targetId: targetUser.id,
       targetName: `${targetUser.name} (@${targetUser.username})`,
-      summary: `${targetUser.role === 'student' ? 'ကျောင်းသား' : targetUser.role.toUpperCase()} "${targetUser.name}" (@${targetUser.username}) ၏ Password အသစ်ကို ပြောင်းလဲသတ်မှတ်ပေးခဲ့ပါသည်။`,
-      details: `Target Role: ${targetUser.role.toUpperCase()} | Encryption: ENC_V1 (${getEncryptedHashFingerprint(
-        targetUser.password,
-        targetUser.role,
-        targetUser.id
-      )})`,
+      summary: `${targetUser.role === 'student' ? 'ကျောင်းသား' : targetUser.role.toUpperCase()} "${targetUser.name}" (@${targetUser.username}) ၏ Password အသစ်ကို Supabase Edge Function (admin-manage-users) ဖြင့် ပြောင်းလဲသတ်မှတ်ပေးခဲ့ပါသည်။`,
+      details: `Target Role: ${targetUser.role.toUpperCase()} | Auth Engine: Supabase Auth (admin-manage-users)`,
     });
 
     return { success: true };
@@ -3005,9 +2817,22 @@ export class ClassroomDB {
       notifs.filter((n) => !matchingUserIds.has(n.userId))
     );
 
-    // Auto-delete from Supabase SQL database (by ID + username + email)
+    // Delete from Supabase Auth and public.profiles via the `admin-manage-users` Edge Function
     try {
-      SupabaseService.deleteProfile(userId, targetUName, targetEmail).catch(() => {});
+      SupabaseService.invokeAdminManageUsers({
+        action: 'delete_user',
+        targetUserId: userId,
+        username: targetUName,
+        email: targetEmail,
+      })
+        .then((res) => {
+          if (!res.success) {
+            SupabaseService.deleteProfile(userId, targetUName, targetEmail).catch(() => {});
+          }
+        })
+        .catch(() => {
+          SupabaseService.deleteProfile(userId, targetUName, targetEmail).catch(() => {});
+        });
     } catch {
       // ignore
     }
@@ -4123,11 +3948,13 @@ export class ClassroomDB {
       }
 
       const { users, courses, posts, assignments, submissions, quizzes, attendance } = parsed.data;
-      const sanitizedUsers = users.map((u) => ({
-        ...u,
-        avatar: u.role !== 'admin' ? '' : resolveAvatarUrl(u.avatar),
-        password: encryptPassword(u.password, u.role, u.id),
-      }));
+      const sanitizedUsers = users.map((u) => {
+        const { password: _pwd, ...rest } = u;
+        return {
+          ...rest,
+          avatar: u.role !== 'admin' ? '' : resolveAvatarUrl(u.avatar),
+        };
+      });
       this.setItem(STORAGE_KEYS.DELETED_IDS, []);
       this.setItem(STORAGE_KEYS.USERS, sanitizedUsers);
       this.setItem(STORAGE_KEYS.COURSES, courses);
@@ -4631,9 +4458,11 @@ export class ClassroomDB {
               : ru.mustChangePassword !== undefined
               ? Boolean(ru.mustChangePassword)
               : Boolean(existing?.mustChangePassword);
+            const { password: _ePwd, ...cleanExisting } = existing || ({} as Partial<User>);
+            const { password: _rPwd, ...cleanRu } = ru;
             const mergedProfile: User = {
-              ...existing,
-              ...ru,
+              ...cleanExisting,
+              ...cleanRu,
               activeDeviceId: ru.activeDeviceId,
               activeSessionToken: ru.activeSessionToken,
               sessionUpdatedAtMs: ru.sessionUpdatedAtMs,
@@ -4642,13 +4471,6 @@ export class ClassroomDB {
               mustChangePassword: mergedMustChangePwd,
               passwordChangedAt: mergedPwdChangedAt,
               avatar: resolvedAvatar,
-              password: encryptPassword(
-                this.isRecentLocalWrite(ru.id)
-                  ? existing?.password || ru.password
-                  : ru.password || existing?.password,
-                ru.role,
-                ru.id
-              ),
             };
             userMap.set(ru.id, mergedProfile);
             if (isLoggedAccountMatch && loggedUser && ru.id !== loggedUser.id) {
@@ -5061,9 +4883,11 @@ export class ClassroomDB {
               : ru.mustChangePassword !== undefined
               ? Boolean(ru.mustChangePassword)
               : Boolean(existing?.mustChangePassword);
+            const { password: _ePwd, ...cleanExisting } = existing || ({} as Partial<User>);
+            const { password: _rPwd, ...cleanRu } = ru;
             const mergedProfile: User = {
-              ...existing,
-              ...ru,
+              ...cleanExisting,
+              ...cleanRu,
               activeDeviceId: ru.activeDeviceId,
               activeSessionToken: ru.activeSessionToken,
               sessionUpdatedAtMs: ru.sessionUpdatedAtMs,
@@ -5072,13 +4896,6 @@ export class ClassroomDB {
               mustChangePassword: mergedMustChangePwd,
               passwordChangedAt: mergedPwdChangedAt,
               avatar: resolvedAvatar,
-              password: encryptPassword(
-                this.isRecentLocalWrite(ru.id)
-                  ? existing?.password || ru.password
-                  : ru.password || existing?.password,
-                ru.role,
-                ru.id
-              ),
             };
             userMap.set(ru.id, mergedProfile);
             if (isLoggedAccountMatch && loggedUser && ru.id !== loggedUser.id) {

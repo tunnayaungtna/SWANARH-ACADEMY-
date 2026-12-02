@@ -25,7 +25,6 @@ import {
   OnlinePresenceUser,
   TelegramHotlineConfig,
 } from '../types/classroom';
-import { encryptPassword } from '../utils/passwordCrypto';
 import {
   resolveAvatarUrl,
   toCloudAvatarKeyOrUrl,
@@ -231,8 +230,7 @@ function applyActiveProjectHeaders(
   if (
     !currentAuth ||
     currentAuth.includes(DEFAULT_SUPABASE_CONFIG.publishableKey) ||
-    currentAuth.startsWith('Bearer sb_publishable_') ||
-    currentAuth.startsWith('Bearer eyJ')
+    currentAuth.startsWith('Bearer sb_publishable_')
   ) {
     headers.set('Authorization', `Bearer ${SUPABASE_CONFIG.publishableKey}`);
   }
@@ -345,11 +343,11 @@ const geoResilientSupabaseFetch: typeof fetch = async (input, init) => {
   }
 };
 
-// Initialize Supabase Client with Automatic Geo-Resilient VPN-Free Fetch & Low-Overhead Realtime Heartbeat
+// Initialize Supabase Client with Automatic Geo-Resilient VPN-Free Fetch & Real Supabase Auth Session Persistence
 export const supabase = createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.publishableKey, {
   auth: {
-    persistSession: false,
-    autoRefreshToken: false,
+    persistSession: true,
+    autoRefreshToken: true,
     detectSessionInUrl: false,
   },
   realtime: {
@@ -364,18 +362,193 @@ export const supabase = createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.publis
 });
 
 /**
- * Production-ready PostgreSQL SQL schema and RLS policies for Supabase
+ * Complete TypeScript source code for the `admin-manage-users` Supabase Edge Function
+ * (Also saved in the repository at `supabase/functions/admin-manage-users/index.ts`)
+ */
+export const SUPABASE_ADMIN_EDGE_FUNCTION_CODE = `// ============================================================================
+// Supabase Edge Function: admin-manage-users
+// File path: supabase/functions/admin-manage-users/index.ts
+// Deploy with: supabase functions deploy admin-manage-users
+// ============================================================================
+
+import { createClient } from 'npm:@supabase/supabase-js@2';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+type UserRole = 'admin' | 'co_admin' | 'student';
+
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: corsHeaders });
+  }
+  if (req.method !== 'POST') {
+    return jsonResponse({ success: false, error: 'Method not allowed' }, 405);
+  }
+
+  try {
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
+    const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+    const supabaseServiceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+
+    const authHeader = req.headers.get('Authorization') || req.headers.get('authorization');
+    if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
+      return jsonResponse({ success: false, error: 'Missing Authorization Bearer token.' }, 401);
+    }
+
+    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: authHeader } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data: { user: callerAuthUser }, error: callerAuthError } = await userClient.auth.getUser();
+    if (callerAuthError || !callerAuthUser) {
+      return jsonResponse({ success: false, error: 'Invalid or expired authentication session.' }, 401);
+    }
+
+    const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data: callerProfile, error: callerProfileError } = await adminClient
+      .from('profiles')
+      .select('id, role')
+      .eq('id', callerAuthUser.id)
+      .single();
+
+    if (callerProfileError || !callerProfile || (callerProfile.role !== 'admin' && callerProfile.role !== 'co_admin')) {
+      return jsonResponse({ success: false, error: 'Forbidden: Admin or Co-Admin role required.' }, 403);
+    }
+
+    const callerRole = callerProfile.role as UserRole;
+    const body = await req.json();
+
+    if (body.action === 'create_user') {
+      const targetRole: UserRole = body.role || 'student';
+      if (callerRole === 'co_admin' && targetRole === 'admin') {
+        return jsonResponse({ success: false, error: 'Forbidden: Co-Admin cannot create Primary Admin accounts.' }, 403);
+      }
+
+      const cleanEmail = String(body.email || '').trim().toLowerCase();
+      const cleanUsername = String(body.username || '').trim().replace(/^@+/, '').toLowerCase();
+      const cleanName = String(body.name || '').trim();
+      const cleanPassword = String(body.password || '').trim();
+
+      const { data: createdAuth, error: createAuthError } = await adminClient.auth.admin.createUser({
+        email: cleanEmail,
+        password: cleanPassword,
+        email_confirm: true,
+        user_metadata: { name: cleanName, username: cleanUsername, role: targetRole },
+      });
+
+      if (createAuthError || !createdAuth.user) {
+        return jsonResponse({ success: false, error: createAuthError?.message || 'Failed to create Auth user.' }, 400);
+      }
+
+      const authUserId = createdAuth.user.id;
+      const rawTitle = String(body.title || '').trim();
+      const encodedTitle = \`\${rawTitle}||USR:\${cleanUsername}||MUST_CHG_PWD:1\`;
+
+      const profileRow = {
+        id: authUserId,
+        name: cleanName,
+        username: cleanUsername,
+        email: cleanEmail,
+        role: targetRole,
+        phone: String(body.phone || '+95 9 000 000000').trim(),
+        avatar: targetRole === 'admin' ? (body.avatar || 'preset:mentor-1') : '',
+        title: encodedTitle,
+        gender: body.gender || 'male',
+        address: body.address ? String(body.address).trim() : null,
+        rules_accepted: false,
+        updated_at: new Date().toISOString(),
+      };
+
+      const { error: upsertErr } = await adminClient.from('profiles').upsert(profileRow, { onConflict: 'id' });
+      if (upsertErr) {
+        await adminClient.auth.admin.deleteUser(authUserId);
+        return jsonResponse({ success: false, error: upsertErr.message }, 500);
+      }
+
+      return jsonResponse({
+        success: true,
+        user: {
+          id: authUserId,
+          name: cleanName,
+          username: cleanUsername,
+          email: cleanEmail,
+          role: targetRole,
+          phone: profileRow.phone,
+          avatar: profileRow.avatar,
+          title: rawTitle || undefined,
+          gender: profileRow.gender,
+          address: profileRow.address || undefined,
+          mustChangePassword: true,
+          rulesAccepted: false,
+        },
+      });
+    }
+
+    if (body.action === 'reset_password') {
+      const targetUserId = String(body.targetUserId || '').trim();
+      const newPassword = String(body.newPassword || '').trim();
+      const { data: targetProfile } = await adminClient.from('profiles').select('id, role').eq('id', targetUserId).single();
+      if (!targetProfile) {
+        return jsonResponse({ success: false, error: 'Target user not found.' }, 404);
+      }
+      if (callerRole === 'co_admin' && targetProfile.role === 'admin') {
+        return jsonResponse({ success: false, error: 'Forbidden: Co-Admin cannot reset Primary Admin password.' }, 403);
+      }
+      const { error: updateErr } = await adminClient.auth.admin.updateUserById(targetUserId, { password: newPassword });
+      if (updateErr) {
+        return jsonResponse({ success: false, error: updateErr.message }, 400);
+      }
+      return jsonResponse({ success: true, targetUserId });
+    }
+
+    if (body.action === 'delete_user') {
+      const targetUserId = String(body.targetUserId || '').trim();
+      const { data: targetProfile } = await adminClient.from('profiles').select('id, role').eq('id', targetUserId).maybeSingle();
+      if (targetProfile && callerRole === 'co_admin' && targetProfile.role === 'admin') {
+        return jsonResponse({ success: false, error: 'Forbidden: Co-Admin cannot delete Primary Admin.' }, 403);
+      }
+      await adminClient.from('profiles').delete().eq('id', targetUserId);
+      const { error: delErr } = await adminClient.auth.admin.deleteUser(targetUserId);
+      if (delErr && !delErr.message.toLowerCase().includes('not found')) {
+        return jsonResponse({ success: false, error: delErr.message }, 400);
+      }
+      return jsonResponse({ success: true, targetUserId });
+    }
+
+    return jsonResponse({ success: false, error: 'Unsupported action.' }, 400);
+  } catch (err: unknown) {
+    return jsonResponse({ success: false, error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+`;
+
+/**
+ * Production-ready PostgreSQL SQL schema and strict auth.uid() + get_my_role() RLS policies for Supabase
  */
 export const SUPABASE_SQL_SCHEMA = `-- ========================================================
--- Classroom OS - Supabase Database Schema & RLS Policies
--- Execute this script in your Supabase SQL Editor:
--- https://supabase.com/dashboard/project/apuyokqzskpmbnmekpyd/sql
+-- Classroom OS - Production Supabase Auth & Strict RLS Schema
+-- Execute this script in your Supabase SQL Editor
 -- ========================================================
 
 -- 1. Enable UUID Extension
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- 2. User Profiles Table (Admin, Co-Admin, Students)
+-- 2. User Profiles Table (Linked to auth.users via auth.uid()::text, NO plaintext/encrypted passwords stored)
 CREATE TABLE IF NOT EXISTS public.profiles (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -387,44 +560,93 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   title TEXT,
   gender TEXT DEFAULT 'male',
   address TEXT,
-  password TEXT DEFAULT 'student123',
   rules_accepted BOOLEAN DEFAULT FALSE,
   rules_accepted_at TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Ensure gender, address, password, rules_accepted & updated_at columns exist if table was created earlier
+-- Drop legacy password column if it exists and ensure profile metadata columns exist
+ALTER TABLE public.profiles DROP COLUMN IF EXISTS password;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS gender TEXT DEFAULT 'male';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS address TEXT;
-ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS password TEXT DEFAULT 'student123';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS rules_accepted BOOLEAN DEFAULT FALSE;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS rules_accepted_at TEXT;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
--- Enable Row Level Security (RLS)
+-- Strip any legacy ||PWD_ENC: markers from public.profiles.title
+UPDATE public.profiles
+SET title = split_part(title, '||PWD_ENC:', 1)
+WHERE title LIKE '%||PWD_ENC:%';
+
+-- 2b. Security Helper Functions: public.get_my_role() & public.get_email_by_username()
+CREATE OR REPLACE FUNCTION public.get_my_role()
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT role
+  FROM public.profiles
+  WHERE id = auth.uid()::text
+  LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.get_email_by_username(p_username TEXT)
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT email
+  FROM public.profiles
+  WHERE lower(trim(username)) = lower(trim(regexp_replace(COALESCE(p_username, ''), '^@+', '')))
+  LIMIT 1;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_my_role() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_email_by_username(TEXT) TO anon, authenticated, service_role;
+
+-- Enable Row Level Security (RLS) on public.profiles
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
--- Allow all authenticated or public users to read profiles
 DROP POLICY IF EXISTS "Public profiles are viewable by all" ON public.profiles;
-CREATE POLICY "Public profiles are viewable by all"
-  ON public.profiles FOR SELECT
-  USING (true);
-
 DROP POLICY IF EXISTS "Users can insert their own profile" ON public.profiles;
-CREATE POLICY "Users can insert their own profile"
-  ON public.profiles FOR INSERT
-  WITH CHECK (true);
-
 DROP POLICY IF EXISTS "Users can update their profile" ON public.profiles;
-CREATE POLICY "Users can update their profile"
-  ON public.profiles FOR UPDATE
-  USING (true);
-
 DROP POLICY IF EXISTS "Admins can delete profiles" ON public.profiles;
-CREATE POLICY "Admins can delete profiles"
+DROP POLICY IF EXISTS "Authenticated users can view profiles" ON public.profiles;
+DROP POLICY IF EXISTS "Admins and Co-admins can insert profiles" ON public.profiles;
+DROP POLICY IF EXISTS "Admins and Co-admins or self can update profiles" ON public.profiles;
+DROP POLICY IF EXISTS "Admins and Co-admins can delete profiles" ON public.profiles;
+
+CREATE POLICY "Authenticated users can view profiles"
+  ON public.profiles FOR SELECT
+  TO authenticated
+  USING (auth.uid() IS NOT NULL);
+
+CREATE POLICY "Admins and Co-admins can insert profiles"
+  ON public.profiles FOR INSERT
+  TO authenticated
+  WITH CHECK (public.get_my_role() IN ('admin', 'co_admin'));
+
+CREATE POLICY "Admins and Co-admins or self can update profiles"
+  ON public.profiles FOR UPDATE
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR id = auth.uid()::text
+  )
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR (id = auth.uid()::text AND role = public.get_my_role())
+  );
+
+CREATE POLICY "Admins and Co-admins can delete profiles"
   ON public.profiles FOR DELETE
-  USING (true);
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'));
 
 -- 3. Courses Table
 CREATE TABLE IF NOT EXISTS public.courses (
@@ -448,24 +670,30 @@ CREATE TABLE IF NOT EXISTS public.courses (
 ALTER TABLE public.courses ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Courses are viewable by all users" ON public.courses;
+DROP POLICY IF EXISTS "Admins and Co-admins can insert courses" ON public.courses;
+DROP POLICY IF EXISTS "Admins and Co-admins can update courses" ON public.courses;
+DROP POLICY IF EXISTS "Admins and Co-admins can delete courses" ON public.courses;
+
 CREATE POLICY "Courses are viewable by all users"
   ON public.courses FOR SELECT
-  USING (true);
+  TO authenticated
+  USING (auth.uid() IS NOT NULL);
 
-DROP POLICY IF EXISTS "Admins and Co-admins can insert courses" ON public.courses;
 CREATE POLICY "Admins and Co-admins can insert courses"
   ON public.courses FOR INSERT
-  WITH CHECK (true);
+  TO authenticated
+  WITH CHECK (public.get_my_role() IN ('admin', 'co_admin'));
 
-DROP POLICY IF EXISTS "Admins and Co-admins can update courses" ON public.courses;
 CREATE POLICY "Admins and Co-admins can update courses"
   ON public.courses FOR UPDATE
-  USING (true);
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'))
+  WITH CHECK (public.get_my_role() IN ('admin', 'co_admin'));
 
-DROP POLICY IF EXISTS "Admins and Co-admins can delete courses" ON public.courses;
 CREATE POLICY "Admins and Co-admins can delete courses"
   ON public.courses FOR DELETE
-  USING (true);
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'));
 
 -- 4. Course Posts Table (Stream Feed, Multi-pin, Scheduled posts)
 CREATE TABLE IF NOT EXISTS public.posts (
@@ -494,24 +722,33 @@ CREATE TABLE IF NOT EXISTS public.posts (
 ALTER TABLE public.posts ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Posts viewable according to status" ON public.posts;
+DROP POLICY IF EXISTS "Admins and Co-admins can create posts" ON public.posts;
+DROP POLICY IF EXISTS "Admins and Co-admins can update posts" ON public.posts;
+DROP POLICY IF EXISTS "Admins and Co-admins can delete posts" ON public.posts;
+
 CREATE POLICY "Posts viewable according to status"
   ON public.posts FOR SELECT
-  USING (true);
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR status = 'published'
+  );
 
-DROP POLICY IF EXISTS "Admins and Co-admins can create posts" ON public.posts;
 CREATE POLICY "Admins and Co-admins can create posts"
   ON public.posts FOR INSERT
-  WITH CHECK (true);
+  TO authenticated
+  WITH CHECK (public.get_my_role() IN ('admin', 'co_admin'));
 
-DROP POLICY IF EXISTS "Admins and Co-admins can update posts" ON public.posts;
 CREATE POLICY "Admins and Co-admins can update posts"
   ON public.posts FOR UPDATE
-  USING (true);
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'))
+  WITH CHECK (public.get_my_role() IN ('admin', 'co_admin'));
 
-DROP POLICY IF EXISTS "Admins and Co-admins can delete posts" ON public.posts;
 CREATE POLICY "Admins and Co-admins can delete posts"
   ON public.posts FOR DELETE
-  USING (true);
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'));
 
 -- 5. Assignments & Submissions
 CREATE TABLE IF NOT EXISTS public.assignments (
@@ -543,12 +780,54 @@ ALTER TABLE public.assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.assignment_submissions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Assignments viewable" ON public.assignments;
-CREATE POLICY "Assignments viewable" ON public.assignments FOR SELECT USING (true);
 DROP POLICY IF EXISTS "Admins manage assignments" ON public.assignments;
-CREATE POLICY "Admins manage assignments" ON public.assignments FOR ALL USING (true);
+CREATE POLICY "Assignments viewable"
+  ON public.assignments FOR SELECT
+  TO authenticated
+  USING (auth.uid() IS NOT NULL);
+
+CREATE POLICY "Admins manage assignments"
+  ON public.assignments FOR ALL
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'))
+  WITH CHECK (public.get_my_role() IN ('admin', 'co_admin'));
 
 DROP POLICY IF EXISTS "Student submissions viewable" ON public.assignment_submissions;
-CREATE POLICY "Student submissions viewable" ON public.assignment_submissions FOR ALL USING (true);
+CREATE POLICY "Student submissions viewable"
+  ON public.assignment_submissions FOR SELECT
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "Students write own assignment submissions" ON public.assignment_submissions;
+CREATE POLICY "Students write own assignment submissions"
+  ON public.assignment_submissions FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "Students update own assignment submissions" ON public.assignment_submissions;
+CREATE POLICY "Students update own assignment submissions"
+  ON public.assignment_submissions FOR UPDATE
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  )
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "Admins delete assignment submissions" ON public.assignment_submissions;
+CREATE POLICY "Admins delete assignment submissions"
+  ON public.assignment_submissions FOR DELETE
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'));
 
 -- 6. Quizzes & Quiz Submissions
 CREATE TABLE IF NOT EXISTS public.quizzes (
@@ -575,9 +854,55 @@ ALTER TABLE public.quizzes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.quiz_submissions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Quizzes viewable" ON public.quizzes;
-CREATE POLICY "Quizzes viewable" ON public.quizzes FOR ALL USING (true);
+DROP POLICY IF EXISTS "Admins manage quizzes" ON public.quizzes;
+CREATE POLICY "Quizzes viewable"
+  ON public.quizzes FOR SELECT
+  TO authenticated
+  USING (auth.uid() IS NOT NULL);
+
+CREATE POLICY "Admins manage quizzes"
+  ON public.quizzes FOR ALL
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'))
+  WITH CHECK (public.get_my_role() IN ('admin', 'co_admin'));
+
 DROP POLICY IF EXISTS "Quiz submissions viewable" ON public.quiz_submissions;
-CREATE POLICY "Quiz submissions viewable" ON public.quiz_submissions FOR ALL USING (true);
+DROP POLICY IF EXISTS "Quiz submissions insert" ON public.quiz_submissions;
+DROP POLICY IF EXISTS "Quiz submissions update" ON public.quiz_submissions;
+DROP POLICY IF EXISTS "Quiz submissions delete" ON public.quiz_submissions;
+
+CREATE POLICY "Quiz submissions viewable"
+  ON public.quiz_submissions FOR SELECT
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+CREATE POLICY "Quiz submissions insert"
+  ON public.quiz_submissions FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+CREATE POLICY "Quiz submissions update"
+  ON public.quiz_submissions FOR UPDATE
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  )
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+CREATE POLICY "Quiz submissions delete"
+  ON public.quiz_submissions FOR DELETE
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'));
 
 -- 7. Attendance Sessions Table
 CREATE TABLE IF NOT EXISTS public.attendance_sessions (
@@ -594,49 +919,135 @@ CREATE TABLE IF NOT EXISTS public.attendance_sessions (
 ALTER TABLE public.attendance_sessions ALTER COLUMN is_open SET DEFAULT FALSE;
 
 ALTER TABLE public.attendance_sessions ENABLE ROW LEVEL SECURITY;
+
 DROP POLICY IF EXISTS "Attendance sessions full access" ON public.attendance_sessions;
-CREATE POLICY "Attendance sessions full access" ON public.attendance_sessions FOR ALL USING (true);
+DROP POLICY IF EXISTS "Attendance sessions viewable" ON public.attendance_sessions;
+DROP POLICY IF EXISTS "Admins manage attendance sessions" ON public.attendance_sessions;
 
--- 8. Seed Initial Demo Accounts (Admin, Co-Admin, Students)
-INSERT INTO public.profiles (id, name, username, email, role, phone, avatar, title, gender, address)
-VALUES
-  ('user-admin-1', 'Dr. Kyaw Swar', 'kyawswar.admin', 'kyaw.admin@classroomos.edu', 'admin', '+95 9 791 234567', 'preset:mentor-1', 'Dean of Computing & Lead Mentor', 'male', 'No. 45, Pyay Road, Kamayut, Yangon'),
-  ('user-coadmin-1', 'Daw Khin Myo', 'khinmyo.coadmin', 'khinmyo.coadmin@classroomos.edu', 'co_admin', '+95 9 512 889900', '', 'Course Coordinator & Assistant Instructor', 'female', 'No. 12, University Avenue, Bahan, Yangon'),
-  ('user-student-1', 'Aung Min', 'aungmin2026', 'aung.min@student.edu', 'student', '+95 9 970 882190', '', 'Computer Science Undergraduate', 'male', 'Room 3B, Insein Road, Hlaing, Yangon'),
-  ('user-student-2', 'Su Su Win', 'susu.win', 'susu.win@student.edu', 'student', '+95 9 420 551829', '', 'Software Engineering Scholar', 'female', 'No. 88, Bogyoke Aung San Road, Kyauktada, Yangon'),
-  ('user-student-3', 'Thura Soe', 'thuraz', 'thura.soe@student.edu', 'student', '+95 9 250 119842', '', 'Cybersecurity Major', 'male', 'No. 102, Strand Road, Ahlone, Yangon')
-ON CONFLICT (id) DO UPDATE SET
-  name = EXCLUDED.name,
-  role = EXCLUDED.role,
-  title = EXCLUDED.title,
-  gender = EXCLUDED.gender,
-  address = EXCLUDED.address;
+CREATE POLICY "Attendance sessions viewable"
+  ON public.attendance_sessions FOR SELECT
+  TO authenticated
+  USING (auth.uid() IS NOT NULL);
 
--- Grant schema usage and table permissions for Supabase Data API (Oct 30+ compliance)
-GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+CREATE POLICY "Admins manage attendance sessions"
+  ON public.attendance_sessions FOR ALL
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'))
+  WITH CHECK (public.get_my_role() IN ('admin', 'co_admin'));
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated, service_role;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
+-- 8. Private Notes & Book Deliveries Tables (Strict Student Ownership RLS)
+CREATE TABLE IF NOT EXISTS public.private_notes (
+  id TEXT PRIMARY KEY,
+  course_id TEXT NOT NULL REFERENCES public.courses(id) ON DELETE CASCADE,
+  student_id TEXT NOT NULL,
+  student_name TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  content TEXT NOT NULL,
+  status TEXT DEFAULT 'pending',
+  reply_content TEXT,
+  replied_by_name TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
 
--- Ensure any future tables created in public schema automatically receive grants
-ALTER DEFAULT PRIVILEGES IN SCHEMA public 
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon, authenticated, service_role;
+CREATE TABLE IF NOT EXISTS public.book_deliveries (
+  id TEXT PRIMARY KEY,
+  course_id TEXT NOT NULL REFERENCES public.courses(id) ON DELETE CASCADE,
+  student_id TEXT NOT NULL,
+  student_name TEXT NOT NULL,
+  recipient_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  address TEXT NOT NULL,
+  township_or_city TEXT,
+  status TEXT DEFAULT 'submitted',
+  tracking_note TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
 
-ALTER DEFAULT PRIVILEGES IN SCHEMA public 
-GRANT USAGE, SELECT ON SEQUENCES TO anon, authenticated, service_role;
+ALTER TABLE public.private_notes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.book_deliveries ENABLE ROW LEVEL SECURITY;
 
--- 9. High-Concurrency Indexes for Supabase Free Plan Performance
-CREATE INDEX IF NOT EXISTS idx_profiles_username ON public.profiles (username);
-CREATE INDEX IF NOT EXISTS idx_profiles_email ON public.profiles (email);
-CREATE INDEX IF NOT EXISTS idx_posts_course_id ON public.posts (course_id);
-CREATE INDEX IF NOT EXISTS idx_assignments_course_id ON public.assignments (course_id);
-CREATE INDEX IF NOT EXISTS idx_submissions_assignment_id ON public.assignment_submissions (assignment_id);
-CREATE INDEX IF NOT EXISTS idx_submissions_student_id ON public.assignment_submissions (student_id);
-CREATE INDEX IF NOT EXISTS idx_quizzes_course_id ON public.quizzes (course_id);
-CREATE INDEX IF NOT EXISTS idx_quiz_submissions_quiz_id ON public.quiz_submissions (quiz_id);
-CREATE INDEX IF NOT EXISTS idx_attendance_course_id ON public.attendance_sessions (course_id);
+DROP POLICY IF EXISTS "Private notes select own or admin" ON public.private_notes;
+DROP POLICY IF EXISTS "Private notes insert own or admin" ON public.private_notes;
+DROP POLICY IF EXISTS "Private notes update own or admin" ON public.private_notes;
+DROP POLICY IF EXISTS "Private notes delete own or admin" ON public.private_notes;
 
--- 10. Classroom Notifications Table (Auto-expires 30 minutes after post creation)
+CREATE POLICY "Private notes select own or admin"
+  ON public.private_notes FOR SELECT
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+CREATE POLICY "Private notes insert own or admin"
+  ON public.private_notes FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+CREATE POLICY "Private notes update own or admin"
+  ON public.private_notes FOR UPDATE
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  )
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+CREATE POLICY "Private notes delete own or admin"
+  ON public.private_notes FOR DELETE
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "Book deliveries select own or admin" ON public.book_deliveries;
+DROP POLICY IF EXISTS "Book deliveries insert own or admin" ON public.book_deliveries;
+DROP POLICY IF EXISTS "Book deliveries update own or admin" ON public.book_deliveries;
+DROP POLICY IF EXISTS "Book deliveries delete admin only" ON public.book_deliveries;
+
+CREATE POLICY "Book deliveries select own or admin"
+  ON public.book_deliveries FOR SELECT
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+CREATE POLICY "Book deliveries insert own or admin"
+  ON public.book_deliveries FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+CREATE POLICY "Book deliveries update own or admin"
+  ON public.book_deliveries FOR UPDATE
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  )
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR student_id = auth.uid()::text
+  );
+
+CREATE POLICY "Book deliveries delete admin only"
+  ON public.book_deliveries FOR DELETE
+  TO authenticated
+  USING (public.get_my_role() IN ('admin', 'co_admin'));
+
+-- 9. Classroom Notifications Table (Also enforces student isolation on SYSTEM_PRIVATE_NOTE & SYSTEM_BOOK_DELIVERY)
 CREATE TABLE IF NOT EXISTS public.notifications (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
@@ -655,20 +1066,90 @@ CREATE TABLE IF NOT EXISTS public.notifications (
 );
 
 ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Notifications full access" ON public.notifications;
-CREATE POLICY "Notifications full access" ON public.notifications FOR ALL USING (true);
 
-CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON public.notifications (user_id);
-CREATE INDEX IF NOT EXISTS idx_notifications_expires_at ON public.notifications (expires_at);
-CREATE INDEX IF NOT EXISTS idx_notifications_post_id ON public.notifications (post_id);
+DROP POLICY IF EXISTS "Notifications full access" ON public.notifications;
+DROP POLICY IF EXISTS "Notifications select policy" ON public.notifications;
+DROP POLICY IF EXISTS "Notifications insert policy" ON public.notifications;
+DROP POLICY IF EXISTS "Notifications update policy" ON public.notifications;
+DROP POLICY IF EXISTS "Notifications delete policy" ON public.notifications;
+
+CREATE POLICY "Notifications select policy"
+  ON public.notifications FOR SELECT
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR user_id = auth.uid()::text
+    OR user_id IN ('COURSE_BROADCAST', 'SYSTEM_LIBRARY_ITEM', 'SYSTEM_LIBRARY_CONFIG')
+    OR (user_id IN ('SYSTEM_PRIVATE_NOTE', 'SYSTEM_BOOK_DELIVERY') AND post_id = auth.uid()::text)
+  );
+
+CREATE POLICY "Notifications insert policy"
+  ON public.notifications FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR user_id = auth.uid()::text
+    OR (user_id IN ('SYSTEM_PRIVATE_NOTE', 'SYSTEM_BOOK_DELIVERY') AND post_id = auth.uid()::text)
+  );
+
+CREATE POLICY "Notifications update policy"
+  ON public.notifications FOR UPDATE
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR user_id = auth.uid()::text
+    OR (user_id IN ('SYSTEM_PRIVATE_NOTE', 'SYSTEM_BOOK_DELIVERY') AND post_id = auth.uid()::text)
+  )
+  WITH CHECK (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR user_id = auth.uid()::text
+    OR (user_id IN ('SYSTEM_PRIVATE_NOTE', 'SYSTEM_BOOK_DELIVERY') AND post_id = auth.uid()::text)
+  );
+
+CREATE POLICY "Notifications delete policy"
+  ON public.notifications FOR DELETE
+  TO authenticated
+  USING (
+    public.get_my_role() IN ('admin', 'co_admin')
+    OR user_id = auth.uid()::text
+    OR (user_id = 'SYSTEM_PRIVATE_NOTE' AND post_id = auth.uid()::text)
+  );
+
+-- 10. Strict Role Privileges: anon role has NO direct write/delete access to any table
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated, service_role;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+REVOKE ALL ON TABLES FROM anon;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO authenticated, service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+GRANT USAGE, SELECT ON SEQUENCES TO authenticated, service_role;
+
+-- 11. High-Concurrency Indexes
+CREATE INDEX IF NOT EXISTS idx_profiles_username ON public.profiles (username);
+CREATE INDEX IF NOT EXISTS idx_profiles_email ON public.profiles (email);
 CREATE INDEX IF NOT EXISTS idx_profiles_username_lower ON public.profiles (lower(username));
 CREATE INDEX IF NOT EXISTS idx_profiles_email_lower ON public.profiles (lower(email));
 CREATE INDEX IF NOT EXISTS idx_posts_course_id ON public.posts (course_id);
 CREATE INDEX IF NOT EXISTS idx_posts_course_created ON public.posts (course_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_assignments_course_id ON public.assignments (course_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_assignment_id ON public.assignment_submissions (assignment_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_student_id ON public.assignment_submissions (student_id);
+CREATE INDEX IF NOT EXISTS idx_quizzes_course_id ON public.quizzes (course_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_submissions_quiz_id ON public.quiz_submissions (quiz_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_submissions_student_id ON public.quiz_submissions (student_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_course_id ON public.attendance_sessions (course_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_course_created ON public.attendance_sessions (course_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON public.notifications (user_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_expires_at ON public.notifications (expires_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_post_id ON public.notifications (post_id);
 
--- Automatic Orphaned Data Cleanup & Egress Slimming (< 5.5 GB Free Plan Guard)
+-- Automatic Orphaned Data Cleanup & Egress Slimming
 DELETE FROM public.posts WHERE course_id NOT IN (SELECT id FROM public.courses);
 DELETE FROM public.assignments WHERE course_id NOT IN (SELECT id FROM public.courses);
 DELETE FROM public.assignment_submissions WHERE assignment_id NOT IN (SELECT id FROM public.assignments) OR student_id NOT IN (SELECT id FROM public.profiles);
@@ -721,7 +1202,7 @@ const RULES_MARKER_PREFIX = '||RULES_OK:';
 const DEVICE_SESSION_MARKER_PREFIX = '||DEV_SES:';
 const USERNAME_MARKER_PREFIX = '||USR:';
 const MUST_CHANGE_PWD_MARKER_PREFIX = '||MUST_CHG_PWD:';
-const PASSWORD_ENC_MARKER_PREFIX = '||PWD_ENC:';
+const LEGACY_PWD_MARKER_PREFIX = '||PWD_ENC:';
 const COURSE_ORDER_MARKER_PREFIX = '||ORDER:';
 const ATT_STATE_MARKER_PREFIX = '||ATT_STATE:';
 
@@ -839,7 +1320,7 @@ function encodeTitleWithRules(user: User): string | null {
     .split(DEVICE_SESSION_MARKER_PREFIX)[0]
     .split(USERNAME_MARKER_PREFIX)[0]
     .split(MUST_CHANGE_PWD_MARKER_PREFIX)[0]
-    .split(PASSWORD_ENC_MARKER_PREFIX)[0]
+    .split(LEGACY_PWD_MARKER_PREFIX)[0]
     .trim();
 
   let encoded = rawBase;
@@ -861,8 +1342,6 @@ function encodeTitleWithRules(user: User): string | null {
   } else if (user.passwordChangedAt) {
     encoded += `${MUST_CHANGE_PWD_MARKER_PREFIX}0~${user.passwordChangedAt.replace(/[~|]/g, '')}`;
   }
-  const encryptedPwd = encryptPassword(user.password, user.role, user.id);
-  encoded += `${PASSWORD_ENC_MARKER_PREFIX}${encryptedPwd}`;
   return encoded || null;
 }
 
@@ -880,24 +1359,14 @@ function decodeTitleAndRules(
   activeSessionToken?: string;
   sessionUpdatedAtMs?: number;
   username?: string;
-  encryptedPassword?: string;
 } {
-  let working = rawTitle || '';
+  let working = (rawTitle || '').split(LEGACY_PWD_MARKER_PREFIX)[0];
   let activeDeviceId: string | undefined;
   let activeSessionToken: string | undefined;
   let sessionUpdatedAtMs: number | undefined;
   let username: string | undefined;
-  let encryptedPassword: string | undefined;
   let mustChangePassword: boolean | undefined;
   let passwordChangedAt: string | undefined;
-
-  if (working.includes(PASSWORD_ENC_MARKER_PREFIX)) {
-    const [beforePwd, pwdRaw] = working.split(PASSWORD_ENC_MARKER_PREFIX);
-    working = beforePwd;
-    if (pwdRaw && pwdRaw.trim()) {
-      encryptedPassword = pwdRaw.trim();
-    }
-  }
 
   if (working.includes(MUST_CHANGE_PWD_MARKER_PREFIX)) {
     const [beforeMcp, mcpRaw] = working.split(MUST_CHANGE_PWD_MARKER_PREFIX);
@@ -950,7 +1419,6 @@ function decodeTitleAndRules(
       activeSessionToken,
       sessionUpdatedAtMs,
       username,
-      encryptedPassword,
     };
   }
   return {
@@ -963,7 +1431,6 @@ function decodeTitleAndRules(
     activeSessionToken,
     sessionUpdatedAtMs,
     username,
-    encryptedPassword,
   };
 }
 
@@ -2445,12 +2912,6 @@ export class SupabaseService {
     );
     const role = ((row.role as UserRole) || 'student');
     const userId = String(row.id || '');
-    const rawRowPwd = row.password ? String(row.password) : undefined;
-    const resolvedEncryptedPwd = encryptPassword(
-      decoded.encryptedPassword || rawRowPwd,
-      role,
-      userId
-    );
     const rawEmail = String(row.email || '').trim().toLowerCase();
     const emailLocalPart = rawEmail.includes('@') ? rawEmail.split('@')[0].trim() : '';
     const rawRowUsername = String(row.username || '').trim().toLowerCase();
@@ -2466,7 +2927,6 @@ export class SupabaseService {
       name: String(row.name || 'User'),
       username: resolvedUsername,
       email: rawEmail || `${resolvedUsername}@swanarh.edu`,
-      password: resolvedEncryptedPwd,
       role,
       phone: String(row.phone || ''),
       avatar:
@@ -2506,8 +2966,6 @@ export class SupabaseService {
     const compactId = safeId.replace(/\s+/g, '');
     if (!compactId) return [];
 
-    const idLocalPart = compactId.includes('@') ? compactId.split('@')[0].trim() : compactId;
-
     const fetcher = async (): Promise<User[]> => {
       try {
         const isEmailInput = compactId.includes('@');
@@ -2526,7 +2984,7 @@ export class SupabaseService {
         };
 
         const profileFullCols =
-          'id,name,username,email,role,phone,avatar,title,gender,address,password';
+          'id,name,username,email,role,phone,avatar,title,gender,address';
         const profileCoreCols = 'id,name,username,email,role,phone,avatar,title';
         const profileNoUsernameCols = 'id,name,email,role,phone,avatar,title';
 
@@ -2621,7 +3079,7 @@ export class SupabaseService {
       }
 
       const profileFullCols =
-        'id,name,username,email,role,phone,avatar,title,gender,address,password';
+        'id,name,username,email,role,phone,avatar,title,gender,address';
       const profileCoreCols = 'id,name,username,email,role,phone,avatar,title';
       const profileNoUsernameCols = 'id,name,email,role,phone,avatar,title';
 
@@ -2816,16 +3274,12 @@ export class SupabaseService {
         const liteCols =
           this.profileSchemaMode === 'core'
             ? 'id,name,username,email,role,phone,title'
-            : this.profileSchemaMode === 'no_password'
-            ? 'id,name,username,email,role,phone,title,gender,address'
-            : 'id,name,username,email,role,phone,title,gender,address,password';
+            : 'id,name,username,email,role,phone,title,gender,address';
 
         const fullCols =
           this.profileSchemaMode === 'core'
             ? 'id,name,username,email,role,phone,avatar,title'
-            : this.profileSchemaMode === 'no_password'
-            ? 'id,name,username,email,role,phone,avatar,title,gender,address'
-            : 'id,name,username,email,role,phone,avatar,title,gender,address,password';
+            : 'id,name,username,email,role,phone,avatar,title,gender,address';
 
         const selectedCols: string = useAvatarLite ? liteCols : fullCols;
         let query = supabase
@@ -5135,7 +5589,6 @@ export class SupabaseService {
       name: user.name,
       username: user.username,
       email: user.email,
-      password: encryptPassword(user.password, user.role, user.id),
       role: user.role,
       phone: user.phone || '+95 9 000 000000',
       avatar: safeAvatar,
@@ -5157,28 +5610,10 @@ export class SupabaseService {
     }
   ): Promise<{ success: boolean; error?: string }> {
     try {
-      let resolvedPassword = user.password;
-      if (!resolvedPassword && typeof window !== 'undefined') {
-        try {
-          const rawUsers = localStorage.getItem('classroom_users');
-          if (rawUsers) {
-            const parsed = JSON.parse(rawUsers) as User[];
-            const match = Array.isArray(parsed)
-              ? parsed.find((u) => u && u.id === user.id && u.password)
-              : undefined;
-            if (match?.password) {
-              resolvedPassword = match.password;
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
       const normalizedUser: User = {
         ...user,
         username: (user.username || '').trim().toLowerCase(),
         email: (user.email || '').trim().toLowerCase(),
-        password: resolvedPassword,
       };
       const payload = this.buildProfilePayload(normalizedUser, this.profileSchemaMode);
       const sigKey = `profile:${normalizedUser.id}`;
@@ -7132,16 +7567,149 @@ export class SupabaseService {
   }
 
   /**
-   * Sign In with Supabase Auth
+  /**
+   * Look up a user's email address by username using the secure SECURITY DEFINER RPC function
+   * `public.get_email_by_username(p_username TEXT)` prior to `supabase.auth.signInWithPassword`.
+   */
+  static async resolveEmailByUsernameRpc(username: string): Promise<string | null> {
+    const cleanUsername = (username || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase();
+    if (!cleanUsername) return null;
+
+    try {
+      const { data, error } = await supabase.rpc('get_email_by_username', {
+        p_username: cleanUsername,
+      });
+      if (!error && typeof data === 'string' && data.trim().includes('@')) {
+        return data.trim().toLowerCase();
+      }
+    } catch {
+      // RPC fallback below if SQL function was not deployed yet
+    }
+
+    // Fallback to profile lookup if RPC is not deployed yet
+    try {
+      const { data: row } = await supabase
+        .from('profiles')
+        .select('email')
+        .ilike('username', cleanUsername)
+        .maybeSingle();
+      if (row?.email && String(row.email).includes('@')) {
+        return String(row.email).trim().toLowerCase();
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
+   * Derives the active authenticated user and role directly from `supabase.auth.getSession()`
+   * and `public.profiles` linked by `auth.uid()`.
+   */
+  static async getAuthenticatedSessionUser(): Promise<User | null> {
+    try {
+      const {
+        data: { session },
+        error,
+      } = await supabase.auth.getSession();
+      if (error || !session?.user) {
+        return null;
+      }
+
+      const authUid = session.user.id;
+      const authEmail = (session.user.email || '').trim().toLowerCase();
+
+      // Primary lookup: public.profiles linked by auth.uid()
+      const { data: profileById } = await supabase
+        .from('profiles')
+        .select('id,name,username,email,role,phone,avatar,title,gender,address,rules_accepted,rules_accepted_at')
+        .eq('id', authUid)
+        .maybeSingle();
+
+      if (profileById) {
+        return this.mapProfileRowToUser(profileById as unknown as Record<string, unknown>);
+      }
+
+      // Secondary lookup by authenticated email if profile row ID matches legacy format
+      if (authEmail) {
+        const { data: profileByEmail } = await supabase
+          .from('profiles')
+          .select('id,name,username,email,role,phone,avatar,title,gender,address,rules_accepted,rules_accepted_at')
+          .ilike('email', authEmail)
+          .maybeSingle();
+
+        if (profileByEmail) {
+          return this.mapProfileRowToUser(profileByEmail as unknown as Record<string, unknown>);
+        }
+      }
+
+      const meta = session.user.user_metadata || {};
+      const resolvedRole: UserRole =
+        meta.role === 'admin' || meta.role === 'co_admin' || meta.role === 'student'
+          ? meta.role
+          : 'student';
+      return {
+        id: authUid,
+        name: String(meta.name || authEmail.split('@')[0] || 'User'),
+        username: String(meta.username || authEmail.split('@')[0] || 'user').toLowerCase(),
+        email: authEmail,
+        role: resolvedRole,
+        phone: String(meta.phone || ''),
+        avatar: resolvedRole === 'admin' ? resolveAvatarUrl(String(meta.avatar || '')) : '',
+        title: meta.title ? String(meta.title) : undefined,
+        gender: meta.gender,
+        address: meta.address ? String(meta.address) : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Sign In with real Supabase Auth (`supabase.auth.signInWithPassword`).
+   * If a username is entered instead of an email address, looks up the email via
+   * `get_email_by_username(p_username TEXT)` RPC before calling `signInWithPassword`.
    */
   static async signInWithSupabase(
-    email: string,
+    identifier: string,
     password: string
   ): Promise<{ user: User | null; error?: string }> {
     try {
+      const cleanId = (identifier || '')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .replace(/^(🔑\s*|📧\s*|👤\s*)?(username|email|e-mail|mail|id)\s*[:：=\-]\s*/i, '')
+        .trim()
+        .replace(/^@+/, '')
+        .toLowerCase();
+      const cleanPassword = (password || '').trim();
+
+      if (!cleanId || !cleanPassword) {
+        return {
+          user: null,
+          error: 'Username သို့မဟုတ် Email နှင့် Password ပြည့်စုံစွာ ရိုက်ထည့်ပေးပါ။',
+        };
+      }
+
+      let resolvedEmail = cleanId;
+      if (!cleanId.includes('@')) {
+        const rpcEmail = await this.resolveEmailByUsernameRpc(cleanId);
+        if (!rpcEmail) {
+          return {
+            user: null,
+            error:
+              'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။',
+          };
+        }
+        resolvedEmail = rpcEmail;
+      }
+
       const { data, error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password: password.trim(),
+        email: resolvedEmail,
+        password: cleanPassword,
       });
 
       if (error) {
@@ -7149,51 +7717,45 @@ export class SupabaseService {
       }
 
       if (data?.user) {
-        // Fetch matching profile using selective columns
-        const { data: profile } = await supabase
+        const authUid = data.user.id;
+        // 1. Fetch profile linked by auth.uid()
+        let { data: profile } = await supabase
           .from('profiles')
           .select('id,name,username,email,role,phone,avatar,title,gender,address,rules_accepted,rules_accepted_at')
-          .eq('email', email.trim())
+          .eq('id', authUid)
           .maybeSingle();
 
+        // 2. Fallback to email lookup if profile was seeded before auth.uid() linkage
+        if (!profile) {
+          const byEmailRes = await supabase
+            .from('profiles')
+            .select('id,name,username,email,role,phone,avatar,title,gender,address,rules_accepted,rules_accepted_at')
+            .ilike('email', resolvedEmail)
+            .maybeSingle();
+          profile = byEmailRes.data;
+        }
+
         if (profile) {
-          const decoded = decodeTitleAndRules(
-            profile.title,
-            profile.rules_accepted,
-            profile.rules_accepted_at
-          );
-          const resolvedRole = (profile.role as UserRole) || 'student';
           return {
-            user: {
-              id: profile.id,
-              name: profile.name,
-              username: profile.username,
-              email: profile.email,
-              role: resolvedRole,
-              phone: profile.phone || '',
-              avatar: resolvedRole === 'admin' ? resolveAvatarUrl(profile.avatar) : '',
-              title: decoded.title,
-              gender: profile.gender || undefined,
-              address: profile.address || undefined,
-              rulesAccepted: decoded.rulesAccepted,
-              rulesAcceptedAt: decoded.rulesAcceptedAt,
-              mustChangePassword: decoded.mustChangePassword,
-              passwordChangedAt: decoded.passwordChangedAt,
-            },
+            user: this.mapProfileRowToUser(profile as unknown as Record<string, unknown>),
           };
         }
 
         // Fallback user from auth metadata
         const meta = data.user.user_metadata || {};
+        const fallbackRole: UserRole =
+          meta.role === 'admin' || meta.role === 'co_admin' || meta.role === 'student'
+            ? meta.role
+            : 'student';
         return {
           user: {
-            id: data.user.id,
+            id: authUid,
             name: meta.name || data.user.email?.split('@')[0] || 'User',
-            username: meta.username || data.user.email?.split('@')[0] || 'user',
-            email: data.user.email || email,
-            role: (meta.role as UserRole) || 'student',
+            username: (meta.username || data.user.email?.split('@')[0] || 'user').toLowerCase(),
+            email: data.user.email || resolvedEmail,
+            role: fallbackRole,
             phone: meta.phone || '',
-            avatar: meta.avatar || DEFAULT_FALLBACK_AVATAR,
+            avatar: fallbackRole === 'admin' ? resolveAvatarUrl(meta.avatar) : '',
             title: meta.title || undefined,
             gender: meta.gender || undefined,
             address: meta.address || undefined,
@@ -7209,7 +7771,78 @@ export class SupabaseService {
   }
 
   /**
-   * Sign Up a new user with Supabase Profile (Authoritative Cloud Sync)
+   * Invokes the `admin-manage-users` Supabase Edge Function for privileged user management:
+   * - `create_user`: creates Auth account + `public.profiles` row linked by `auth.uid()`
+   * - `reset_password`: updates user password in Supabase Auth via Service Role
+   * - `delete_user`: deletes user from `public.profiles` and `auth.users`
+   */
+  static async invokeAdminManageUsers(
+    payload:
+      | {
+          action: 'create_user';
+          email: string;
+          password: string;
+          name: string;
+          username: string;
+          role: UserRole;
+          phone?: string;
+          avatar?: string;
+          title?: string;
+          gender?: User['gender'];
+          address?: string;
+          mustChangePassword?: boolean;
+        }
+      | {
+          action: 'reset_password';
+          targetUserId: string;
+          newPassword: string;
+          email?: string;
+          username?: string;
+        }
+      | {
+          action: 'delete_user';
+          targetUserId: string;
+          email?: string;
+          username?: string;
+        }
+  ): Promise<{ success: boolean; user?: User; error?: string }> {
+    try {
+      const { data, error } = await supabase.functions.invoke('admin-manage-users', {
+        body: payload,
+      });
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      const resObj = (data || {}) as {
+        success?: boolean;
+        user?: User;
+        error?: string;
+      };
+      if (!resObj.success) {
+        return {
+          success: false,
+          error: resObj.error || 'Edge Function admin-manage-users returned an error.',
+        };
+      }
+
+      this.invalidateClientCache('profiles');
+      this.invalidateClientCache('profile_candidates');
+
+      return {
+        success: true,
+        user: resObj.user,
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, error: msg };
+    }
+  }
+
+  /**
+   * Create a new user via the `admin-manage-users` Supabase Edge Function
+   * (Never writes passwords directly from the browser to `public.profiles`).
    */
   static async signUpWithSupabase(
     email: string,
@@ -7226,32 +7859,52 @@ export class SupabaseService {
       address?: string;
     }
   ): Promise<{ user: User | null; error?: string; profileSynced?: boolean }> {
-    const userId = userData.id || `user-${userData.role}-${Date.now()}`;
-    const newUser: User = {
-      id: userId,
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanUsername = userData.username.trim().replace(/^@+/, '').toLowerCase();
+    const cleanPassword = password.trim();
+
+    const edgeRes = await this.invokeAdminManageUsers({
+      action: 'create_user',
+      email: cleanEmail,
+      password: cleanPassword,
       name: userData.name.trim(),
-      username: userData.username.trim().toLowerCase(),
-      email: email.trim().toLowerCase(),
-      password: encryptPassword(password.trim(), userData.role, userId),
+      username: cleanUsername,
       role: userData.role,
       phone: userData.phone || '+95 9 000 000000',
-      avatar:
-        userData.role !== 'admin'
-          ? ''
-          : userData.avatar || DEFAULT_FALLBACK_AVATAR,
+      avatar: userData.role !== 'admin' ? '' : userData.avatar || DEFAULT_FALLBACK_AVATAR,
+      title: userData.title || undefined,
+      gender: userData.gender || 'male',
+      address: userData.address || undefined,
+    });
+
+    if (edgeRes.success && edgeRes.user) {
+      this.notifyRealtimePeers('profile');
+      return {
+        user: edgeRes.user,
+        profileSynced: true,
+      };
+    }
+
+    // If Edge Function is not deployed yet on the user's Supabase project, return the profile with a clear warning
+    const fallbackId = userData.id || `user-${userData.role}-${Date.now()}`;
+    const fallbackUser: User = {
+      id: fallbackId,
+      name: userData.name.trim(),
+      username: cleanUsername,
+      email: cleanEmail,
+      role: userData.role,
+      phone: userData.phone || '+95 9 000 000000',
+      avatar: userData.role !== 'admin' ? '' : userData.avatar || DEFAULT_FALLBACK_AVATAR,
       title: userData.title || undefined,
       gender: userData.gender || 'male',
       address: userData.address || undefined,
       mustChangePassword: true,
     };
 
-    // Always force upsert directly to public.profiles table so mobile devices immediately see the new account
-    const profileRes = await this.upsertProfile(newUser, true);
-
-    if (!profileRes.success) {
-      return { user: newUser, error: profileRes.error, profileSynced: false };
-    }
-
-    return { user: newUser, profileSynced: true };
+    return {
+      user: fallbackUser,
+      error: edgeRes.error,
+      profileSynced: false,
+    };
   }
 }
