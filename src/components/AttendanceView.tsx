@@ -191,6 +191,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       if (!mounted) return;
       syncNow(true);
     };
+    const handleCheckInSyncState = () => {
+      if (!mounted) return;
+      setAttendanceTick((t) => t + 1);
+    };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         syncNow(true);
@@ -202,6 +206,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     window.addEventListener('attendance-closed-remotely', handleRemoteClosed);
     window.addEventListener('attendance-opened-remotely', handleRemoteOpened);
     window.addEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdate);
+    window.addEventListener('attendance-checkin-sync-state', handleCheckInSyncState);
     window.addEventListener('private-note-realtime-update', handleRealtimePrivateNote);
     window.addEventListener('classroom-presence-updated', handleRealtimeAttendanceUpdate);
     window.addEventListener('classroom-realtime-sync', handleGlobalRealtimeSync);
@@ -212,6 +217,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       window.removeEventListener('attendance-closed-remotely', handleRemoteClosed);
       window.removeEventListener('attendance-opened-remotely', handleRemoteOpened);
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdate);
+      window.removeEventListener('attendance-checkin-sync-state', handleCheckInSyncState);
       window.removeEventListener('private-note-realtime-update', handleRealtimePrivateNote);
       window.removeEventListener('classroom-presence-updated', handleRealtimeAttendanceUpdate);
       window.removeEventListener('classroom-realtime-sync', handleGlobalRealtimeSync);
@@ -756,6 +762,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   ).filter((n) => n.studentId === currentUser.id);
                   const myPendingLeave = myLeaveNotesForDate.find((n) => n.status === 'pending');
 
+                  const syncState = ClassroomDB.getStudentCheckInSyncState(sess.id);
+
                   return (
                     <div
                       key={sess.id}
@@ -770,6 +778,31 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             <h4 className="text-sm font-bold text-slate-900 dark:text-white">
                               {sess.title}
                             </h4>
+                            {syncState?.status === 'saving' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-[11px] font-bold animate-pulse">
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                                <span>Saving... (သိမ်းဆည်းနေပါသည်)</span>
+                              </span>
+                            )}
+                            {syncState?.status === 'saved' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 text-[11px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>Cloud Saved ✓</span>
+                              </span>
+                            )}
+                            {syncState?.status === 'error' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  ClassroomDB.retryStudentCheckInSync(sess.id, currentUser);
+                                  setAttendanceTick((t) => t + 1);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold shadow-xs cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>⚠️ Network Error — Retry (ပြန်ပို့မည်)</span>
+                              </button>
+                            )}
                           </div>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                             ဆရာ {sess.openedBy} မှ Attendance ဖွင့်ပေးထားပါသည်။ ခွင့်တိုင်လိုပါက <strong>"သီးသန့်စာ"</strong> Tab မှ ခွင့်တိုင်ကြားပြီး ဆရာ Approve ပေးသည့်အခါ အလိုအလျောက် Excused (ခွင့်) ဖြစ်သွားပါမည်။

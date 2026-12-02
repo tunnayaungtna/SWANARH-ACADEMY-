@@ -11,13 +11,11 @@ import { CourseDetail } from './components/CourseDetail';
 import { CertificateModal } from './components/CertificateModal';
 import { SecurityArchitectureModal } from './components/SecurityArchitectureModal';
 import { CreateCourseModal } from './components/CreateCourseModal';
-import { AdminStudentDirectoryModal } from './components/AdminStudentDirectoryModal';
 import { SupabaseModal } from './components/SupabaseModal';
 import { AcademyRulesModal } from './components/AcademyRulesModal';
 import { FirstLoginPasswordChangeModal } from './components/FirstLoginPasswordChangeModal';
 import { AdminAuditLogModal } from './components/AdminAuditLogModal';
 import { OfficialWebsiteModal } from './components/OfficialWebsiteModal';
-import { LibraryView } from './components/LibraryView';
 import { ClassroomGuideModal } from './components/ClassroomGuideModal';
 import { SelectionDictionaryTrigger } from './components/SelectionDictionaryTrigger';
 import { DigitalIdCardModal } from './components/DigitalIdCardModal';
@@ -25,6 +23,14 @@ import { StudyNotebookModal } from './components/StudyNotebookModal';
 import { LiveOnlineRadarModal } from './components/LiveOnlineRadarModal';
 import { TelegramHotlineModal } from './components/TelegramHotlineModal';
 
+const AdminStudentDirectoryModal = React.lazy(() =>
+  import('./components/AdminStudentDirectoryModal').then((m) => ({
+    default: m.AdminStudentDirectoryModal,
+  }))
+);
+const LibraryView = React.lazy(() =>
+  import('./components/LibraryView').then((m) => ({ default: m.LibraryView }))
+);
 const DictionaryModal = React.lazy(() =>
   import('./components/DictionaryModal').then((m) => ({ default: m.DictionaryModal }))
 );
@@ -262,7 +268,8 @@ export default function App() {
     const deferredCleanupTimer = setTimeout(() => {
       const purgedComments = ClassroomDB.purgeExpiredComments();
       const purgedAudit = ClassroomDB.purgeExpiredAuditLogs(false);
-      if (purgedComments || purgedAudit) {
+      const purgedPrivateNotes = ClassroomDB.purgeExpiredRepliedPrivateNotes();
+      if (purgedComments || purgedAudit || purgedPrivateNotes) {
         refreshData();
       }
     }, 2500);
@@ -314,37 +321,41 @@ export default function App() {
       const loggedUser = ClassroomDB.getCurrentUser();
       if (!loggedUser) return;
 
+      // Random jitter (1,000ms to 4,000ms) before background HTTP syncs triggered by Realtime events
+      // so 500+ concurrent students never hit Supabase at the exact same millisecond!
+      const realtimeJitterMs = 1000 + Math.floor(Math.random() * 3000);
+
       if (kinds.includes('library') || kinds.includes('all')) {
-        ClassroomDB.syncLibraryFromCloud(undefined, true).then((libChanged) => {
-          if (libChanged) notifyActiveComponents();
-        });
+        setTimeout(() => {
+          ClassroomDB.syncLibraryFromCloud(undefined, true).then((libChanged) => {
+            if (libChanged) notifyActiveComponents();
+          });
+        }, realtimeJitterMs);
         if (kinds.length === 1 && kinds[0] === 'library') {
           return;
         }
       }
 
       if (kinds.includes('book_delivery') || kinds.includes('all')) {
-        ClassroomDB.syncBookDeliveriesFromCloud(true).then((bdChanged) => {
-          if (bdChanged) notifyActiveComponents();
-        });
+        setTimeout(() => {
+          ClassroomDB.syncBookDeliveriesFromCloud(true).then((bdChanged) => {
+            if (bdChanged) notifyActiveComponents();
+          });
+        }, realtimeJitterMs);
         if (kinds.length === 1 && kinds[0] === 'book_delivery') {
           return;
         }
       }
 
       if (kinds.includes('quiz') || kinds.includes('quiz_submission') || kinds.includes('all')) {
-        const hasQuizPatches = Boolean(payload?.quizPatches && payload.quizPatches.length > 0);
-        if (hasQuizPatches) {
-          setTimeout(() => {
-            ClassroomDB.syncQuizzesFromCloud(true).then((qzChanged) => {
-              if (qzChanged) notifyActiveComponents();
-            });
-          }, 350);
-        } else {
+        if (loggedUser.role === 'student' && kinds.length === 1 && kinds[0] === 'quiz_submission') {
+          return;
+        }
+        setTimeout(() => {
           ClassroomDB.syncQuizzesFromCloud(true).then((qzChanged) => {
             if (qzChanged) notifyActiveComponents();
           });
-        }
+        }, realtimeJitterMs);
         if (
           kinds.length === 1 &&
           (kinds[0] === 'quiz' || kinds[0] === 'quiz_submission')
@@ -353,38 +364,30 @@ export default function App() {
         }
       }
 
-      // 1. Fast path for Attendance-only events (already applied in 0ms via attendancePatches, plus delayed 0.3KB delta verification)
+      // 1. Fast path for Attendance-only events (already applied in 0ms via attendancePatches, plus jittered delta verification)
       if (kinds.length === 1 && kinds[0] === 'attendance') {
-        const hasEmbeddedPatches = Boolean(
-          payload?.attendancePatches && payload.attendancePatches.length > 0
-        );
-        if (hasEmbeddedPatches) {
-          setTimeout(() => {
-            ClassroomDB.syncAttendanceFromCloud(true).then((attChanged) => {
-              if (attChanged) {
-                notifyActiveComponents();
-              }
-            });
-          }, 400);
-        } else {
+        setTimeout(() => {
           ClassroomDB.syncAttendanceFromCloud(true).then((attChanged) => {
             if (attChanged) {
               notifyActiveComponents();
             }
           });
-        }
+        }, realtimeJitterMs);
         return;
       }
 
       // 1a. Fast path for Student Attendance Check-in events:
-      // The student's exact check-in record & timestamp were already applied in 0ms above via `applyRealtimeAttendancePatches`!
-      // Also run a fast verification sync.
       if (kinds.length === 1 && kinds[0] === 'attendance_checkin') {
-        ClassroomDB.syncAttendanceFromCloud(true).then((attChanged) => {
-          if (attChanged) {
-            notifyActiveComponents();
-          }
-        });
+        if (loggedUser.role === 'student') {
+          return;
+        }
+        setTimeout(() => {
+          ClassroomDB.syncAttendanceFromCloud(true).then((attChanged) => {
+            if (attChanged) {
+              notifyActiveComponents();
+            }
+          });
+        }, realtimeJitterMs);
         return;
       }
 
@@ -403,11 +406,13 @@ export default function App() {
           notifyActiveComponents();
           return;
         }
-        ClassroomDB.syncPrivateNotesFromCloud(true).then((notesChanged) => {
-          if (notesChanged) {
-            notifyActiveComponents();
-          }
-        });
+        setTimeout(() => {
+          ClassroomDB.syncPrivateNotesFromCloud(true).then((notesChanged) => {
+            if (notesChanged) {
+              notifyActiveComponents();
+            }
+          });
+        }, realtimeJitterMs);
         return;
       }
 
@@ -421,11 +426,13 @@ export default function App() {
         ) {
           return;
         }
-        ClassroomDB.pullFromSupabase({ force: true, onlyProfiles: true }).then((updated) => {
-          if (updated || !ClassroomDB.getCurrentUser()) {
-            notifyActiveComponents();
-          }
-        });
+        setTimeout(() => {
+          ClassroomDB.pullFromSupabase({ force: true, onlyProfiles: true }).then((updated) => {
+            if (updated || !ClassroomDB.getCurrentUser()) {
+              notifyActiveComponents();
+            }
+          });
+        }, realtimeJitterMs);
         return;
       }
 
@@ -450,16 +457,20 @@ export default function App() {
           } else if (k === 'notification' || k === 'notifs' || k === 'private_note') {
             tableSet.add('notifications');
           } else if (k === 'assignment' || k === 'submission') {
+            if (loggedUser.role === 'student' && k === 'submission') continue;
             tableSet.add('assignments');
             tableSet.add('courses');
             tableSet.add('notifications');
           } else if (k === 'quiz' || k === 'quiz_submission') {
+            if (loggedUser.role === 'student' && k === 'quiz_submission') continue;
             tableSet.add('quizzes');
             tableSet.add('courses');
             tableSet.add('notifications');
           } else if (k === 'attendance' || k === 'attendance_checkin') {
+            if (loggedUser.role === 'student' && k === 'attendance_checkin') continue;
             tableSet.add('attendance');
           } else if (k === 'profile') {
+            if (loggedUser.role === 'student') continue;
             tableSet.add('profiles');
           }
         }
@@ -467,23 +478,27 @@ export default function App() {
           return;
         }
         if (tableSet.size > 0) {
-          ClassroomDB.pullFromSupabase({
-            force: true,
-            tables: Array.from(tableSet),
-          }).then((updated) => {
-            if (updated || !ClassroomDB.getCurrentUser()) {
-              notifyActiveComponents();
-            }
-          });
+          setTimeout(() => {
+            ClassroomDB.pullFromSupabase({
+              force: true,
+              tables: Array.from(tableSet),
+            }).then((updated) => {
+              if (updated || !ClassroomDB.getCurrentUser()) {
+                notifyActiveComponents();
+              }
+            });
+          }, realtimeJitterMs);
           return;
         }
       }
 
-      ClassroomDB.pullFromSupabase({ force: true }).then((updated) => {
-        if (updated || !ClassroomDB.getCurrentUser()) {
-          notifyActiveComponents();
-        }
-      });
+      setTimeout(() => {
+        ClassroomDB.pullFromSupabase({ force: true }).then((updated) => {
+          if (updated || !ClassroomDB.getCurrentUser()) {
+            notifyActiveComponents();
+          }
+        });
+      }, realtimeJitterMs);
     });
 
     // Multi-user / multi-tab & live attendance synchronization

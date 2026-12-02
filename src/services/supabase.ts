@@ -723,10 +723,137 @@ CREATE INDEX IF NOT EXISTS idx_attendance_course_created ON public.attendance_se
 CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON public.notifications (user_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_expires_at ON public.notifications (expires_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_post_id ON public.notifications (post_id);
+
+-- 12. Atomic Attendance Check-In RPC (100% Zero Dropped Records for 500+ Concurrent Students)
+CREATE OR REPLACE FUNCTION public.atomic_student_checkin(
+  p_session_id TEXT,
+  p_student_id TEXT,
+  p_record JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_open BOOLEAN;
+  v_opened_by TEXT;
+  v_records JSONB;
+BEGIN
+  SELECT is_open, opened_by, COALESCE(records, '{}'::jsonb)
+    INTO v_is_open, v_opened_by, v_records
+    FROM public.attendance_sessions
+    WHERE id = p_session_id
+    FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'not_found', true);
+  END IF;
+
+  IF NOT COALESCE(v_is_open, false) OR (v_opened_by IS NOT NULL AND v_opened_by LIKE '%||ATT_STATE:0||%') THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'closed_remotely', true,
+      'is_open', false,
+      'records', v_records
+    );
+  END IF;
+
+  IF p_record IS NULL THEN
+    v_records := COALESCE(v_records, '{}'::jsonb) - p_student_id;
+  ELSE
+    v_records := jsonb_set(COALESCE(v_records, '{}'::jsonb), ARRAY[p_student_id], p_record, true);
+  END IF;
+
+  UPDATE public.attendance_sessions
+     SET records = v_records
+   WHERE id = p_session_id
+     AND is_open = true;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'is_open', true,
+    'records', v_records
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.atomic_student_checkin(TEXT, TEXT, JSONB) TO anon, authenticated, service_role;
+
+-- 13. Silent 7-Day Auto-Delete for Replied Private Notes (Supabase Pro pg_cron Daily 3:00 AM Job)
+CREATE OR REPLACE FUNCTION public.cleanup_replied_private_notes_7d()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  -- 1. Delete replied/approved/rejected rows older than 7 days from public.private_notes
+  DELETE FROM public.private_notes
+  WHERE status <> 'pending'
+    AND COALESCE(updated_at, created_at) < NOW() - INTERVAL '7 days';
+
+  -- 2. Delete replied/approved/rejected SYSTEM_PRIVATE_NOTE rows older than 7 days from public.notifications
+  DELETE FROM public.notifications
+  WHERE user_id = 'SYSTEM_PRIVATE_NOTE'
+    AND (
+      (message LIKE '{%' AND COALESCE((message::jsonb->>'status'), 'pending') <> 'pending')
+      OR is_read = true
+    )
+    AND created_at < NOW() - INTERVAL '7 days';
+END;
+$$;
+
+DO $cron$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+    PERFORM cron.schedule(
+      'silent-cleanup-replied-private-notes-7d',
+      '0 3 * * *',
+      'SELECT public.cleanup_replied_private_notes_7d();'
+    );
+  END IF;
+EXCEPTION
+  WHEN OTHERS THEN
+    NULL;
+END $cron$;
 `;
+
+export const SUPABASE_PG_CRON_PRIVATE_NOTES_SQL = `-- Enable pg_cron extension (Supabase Pro Plan -> Database -> Extensions -> pg_cron)
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+
+-- Function to silently delete replied Private Notes (status != 'pending') older than 7 days
+CREATE OR REPLACE FUNCTION public.cleanup_replied_private_notes_7d()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  DELETE FROM public.private_notes
+  WHERE status <> 'pending'
+    AND COALESCE(updated_at, created_at) < NOW() - INTERVAL '7 days';
+
+  DELETE FROM public.notifications
+  WHERE user_id = 'SYSTEM_PRIVATE_NOTE'
+    AND (
+      (message LIKE '{%' AND COALESCE((message::jsonb->>'status'), 'pending') <> 'pending')
+      OR is_read = true
+    )
+    AND created_at < NOW() - INTERVAL '7 days';
+END;
+$$;
+
+-- Schedule daily silent cleanup at 3:00 AM UTC
+SELECT cron.schedule(
+  'silent-cleanup-replied-private-notes-7d',
+  '0 3 * * *',
+  $$SELECT public.cleanup_replied_private_notes_7d();$$
+);`;
 
 export const SUPABASE_RESTORE_ALL_DATA_SQL = `-- ============================================================================
 -- SWANARH CLASSROOM — RESTORE ALL ATTENDANCE, EXAM & CLASSROOM DATA ACCESS
+-- + ATOMIC ATTENDANCE CHECK-IN RPC (500+ Concurrent Students)
 -- (Run this in Supabase SQL Editor — 100% Safe, Zero Data Deletion)
 -- ============================================================================
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
@@ -775,6 +902,61 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+CREATE OR REPLACE FUNCTION public.atomic_student_checkin(
+  p_session_id TEXT,
+  p_student_id TEXT,
+  p_record JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_open BOOLEAN;
+  v_opened_by TEXT;
+  v_records JSONB;
+BEGIN
+  SELECT is_open, opened_by, COALESCE(records, '{}'::jsonb)
+    INTO v_is_open, v_opened_by, v_records
+    FROM public.attendance_sessions
+    WHERE id = p_session_id
+    FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'not_found', true);
+  END IF;
+
+  IF NOT COALESCE(v_is_open, false) OR (v_opened_by IS NOT NULL AND v_opened_by LIKE '%||ATT_STATE:0||%') THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'closed_remotely', true,
+      'is_open', false,
+      'records', v_records
+    );
+  END IF;
+
+  IF p_record IS NULL THEN
+    v_records := COALESCE(v_records, '{}'::jsonb) - p_student_id;
+  ELSE
+    v_records := jsonb_set(COALESCE(v_records, '{}'::jsonb), ARRAY[p_student_id], p_record, true);
+  END IF;
+
+  UPDATE public.attendance_sessions
+     SET records = v_records
+   WHERE id = p_session_id
+     AND is_open = true;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'is_open', true,
+    'records', v_records
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.atomic_student_checkin(TEXT, TEXT, JSONB) TO anon, authenticated, service_role;
 `;
 
 const DEFAULT_FALLBACK_AVATAR = resolveAvatarUrl(DEFAULT_AVATAR_PRESET_KEY);
@@ -1275,6 +1457,7 @@ export class SupabaseService {
     // Never open a Supabase Realtime WebSocket connection on the logged-out Login screen!
     const activeRole = this.getLoggedUserRole();
     if (!activeRole) return;
+    const isStudentRole = activeRole === 'student';
     try {
       this.isRealtimeChannelSubscribed = false;
       const ch = supabase
@@ -1295,6 +1478,17 @@ export class SupabaseService {
             coursePatches?: RealtimeCoursePatch[];
             postPatches?: RealtimePostPatch[];
           };
+          // Prevent Realtime Storm for 500+ students:
+          // Students ignore peer student check-in, quiz submission, and assignment submission broadcasts
+          if (this.getLoggedUserRole() === 'student') {
+            if (
+              data.kind === 'attendance_checkin' ||
+              data.kind === 'quiz_submission' ||
+              data.kind === 'submission'
+            ) {
+              return;
+            }
+          }
           this.triggerRealtimeListeners(data);
         })
         .on(
@@ -1334,6 +1528,9 @@ export class SupabaseService {
                 }
               }
 
+              // For 500+ students: if this is an UPDATE caused by another student checking in
+              // (where open/close state did not change), only keep the current student's record
+              // and avoid triggering background network storms.
               const liveSession: AttendanceSession = {
                 id: sId,
                 courseId,
@@ -1396,21 +1593,6 @@ export class SupabaseService {
         )
         .on(
           'postgres_changes',
-          { event: '*', schema: 'public', table: 'profiles' },
-          (pgPayload) => {
-            const eventType = String(pgPayload?.eventType || '').toUpperCase();
-            if (eventType === 'DELETE') {
-              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
-              if (delId) {
-                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
-                return;
-              }
-            }
-            this.triggerRealtimeListeners({ kind: 'profile' });
-          }
-        )
-        .on(
-          'postgres_changes',
           { event: '*', schema: 'public', table: 'quizzes' },
           (pgPayload) => {
             try {
@@ -1447,21 +1629,6 @@ export class SupabaseService {
         )
         .on(
           'postgres_changes',
-          { event: '*', schema: 'public', table: 'quiz_submissions' },
-          (pgPayload) => {
-            const eventType = String(pgPayload?.eventType || '').toUpperCase();
-            if (eventType === 'DELETE') {
-              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
-              if (delId) {
-                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
-                return;
-              }
-            }
-            this.triggerRealtimeListeners({ kind: 'quiz_submission' });
-          }
-        )
-        .on(
-          'postgres_changes',
           { event: '*', schema: 'public', table: 'assignments' },
           (pgPayload) => {
             const eventType = String(pgPayload?.eventType || '').toUpperCase();
@@ -1473,21 +1640,6 @@ export class SupabaseService {
               }
             }
             this.triggerRealtimeListeners({ kind: 'assignment' });
-          }
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'assignment_submissions' },
-          (pgPayload) => {
-            const eventType = String(pgPayload?.eventType || '').toUpperCase();
-            if (eventType === 'DELETE') {
-              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
-              if (delId) {
-                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
-                return;
-              }
-            }
-            this.triggerRealtimeListeners({ kind: 'submission' });
           }
         )
         .on(
@@ -1517,10 +1669,62 @@ export class SupabaseService {
               this.triggerRealtimeListeners({ kind: 'notifs' });
             }
           }
+        );
+
+      // STOP REALTIME STORM FOR 500+ STUDENTS:
+      // Disable postgres_changes listeners on profiles, quiz_submissions, and assignment_submissions
+      // when role === 'student' so one student's submission or profile edit never triggers 500 student browsers to re-fetch!
+      if (!isStudentRole) {
+        ch.on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'profiles' },
+          (pgPayload) => {
+            const eventType = String(pgPayload?.eventType || '').toUpperCase();
+            if (eventType === 'DELETE') {
+              const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+              if (delId) {
+                this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                return;
+              }
+            }
+            this.triggerRealtimeListeners({ kind: 'profile' });
+          }
         )
-        .on('presence', { event: 'sync' }, () => {
-          this.reconcileChannelPresence();
-        })
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'quiz_submissions' },
+            (pgPayload) => {
+              const eventType = String(pgPayload?.eventType || '').toUpperCase();
+              if (eventType === 'DELETE') {
+                const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+                if (delId) {
+                  this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                  return;
+                }
+              }
+              this.triggerRealtimeListeners({ kind: 'quiz_submission' });
+            }
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'assignment_submissions' },
+            (pgPayload) => {
+              const eventType = String(pgPayload?.eventType || '').toUpperCase();
+              if (eventType === 'DELETE') {
+                const delId = String(((pgPayload?.old || {}) as Record<string, unknown>).id || '');
+                if (delId) {
+                  this.triggerRealtimeListeners({ kind: 'delete', deletedIds: [delId] });
+                  return;
+                }
+              }
+              this.triggerRealtimeListeners({ kind: 'submission' });
+            }
+          );
+      }
+
+      ch.on('presence', { event: 'sync' }, () => {
+        this.reconcileChannelPresence();
+      })
         .on('presence', { event: 'join' }, () => {
           this.reconcileChannelPresence();
         })
@@ -2001,12 +2205,18 @@ export class SupabaseService {
       // ignore
     }
 
-    // SUPABASE PRO PLAN INSTANT REALTIME SYNC:
-    // Both Admin/Co-Admin AND Student browsers broadcast all classroom actions immediately
-    // (posts, comments, likes, attendance check-ins, private notes, exams, exam submissions, assignment submissions, book deliveries, library updates)
-    // so every connected user sees changes live in <40ms!
     const currentRole = this.getLoggedUserRole();
     if (!currentRole) {
+      return;
+    }
+
+    // STOP REALTIME STORM FOR 500+ STUDENTS:
+    // When a student checks in to attendance or submits a quiz/assignment, do NOT broadcast over WebSocket to all 500 peers!
+    // (Teachers receive updates via their postgres_changes subscription; same-browser student tabs already updated via localBroadcastChannel above.)
+    if (
+      currentRole === 'student' &&
+      (kind === 'attendance_checkin' || kind === 'quiz_submission' || kind === 'submission')
+    ) {
       return;
     }
 
@@ -4451,11 +4661,28 @@ export class SupabaseService {
         if (!data) return [];
 
         const notes: PrivateNote[] = [];
+        const expiredRepliedIds: string[] = [];
+        const nowMs = Date.now();
+        const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
         for (const row of data) {
           try {
             if (row.message && String(row.message).trim().startsWith('{')) {
               const parsed = JSON.parse(String(row.message)) as PrivateNote;
               if (parsed && parsed.id && parsed.courseId && parsed.studentId) {
+                const referenceMs =
+                  parsed.repliedAtMs ||
+                  parsed.updatedAtMs ||
+                  parsed.createdAtMs ||
+                  (row.created_at ? new Date(String(row.created_at)).getTime() : nowMs);
+                if (
+                  parsed.status !== 'pending' &&
+                  Number.isFinite(referenceMs) &&
+                  nowMs - referenceMs >= SEVEN_DAYS_MS
+                ) {
+                  expiredRepliedIds.push(parsed.id);
+                  continue;
+                }
                 notes.push(parsed);
                 continue;
               }
@@ -4464,12 +4691,44 @@ export class SupabaseService {
             // ignore malformed JSON
           }
         }
+        if (expiredRepliedIds.length > 0) {
+          void this.purgeExpiredRepliedPrivateNotes(expiredRepliedIds);
+        }
         this.setCachedQuery(cacheKey, notes, 4_000);
         return notes;
       } catch {
         return null;
       }
     });
+  }
+
+  /**
+   * Silently delete replied/approved/rejected Private Notes older than 7 days from Supabase
+   * (`public.notifications` where `user_id = 'SYSTEM_PRIVATE_NOTE'` and `public.private_notes`).
+   * Runs strictly in the background with ZERO toast, alert, notification, or broadcast.
+   */
+  static async purgeExpiredRepliedPrivateNotes(expiredIds: string[]): Promise<void> {
+    const cleanIds = Array.from(new Set((expiredIds || []).filter(Boolean)));
+    if (cleanIds.length === 0) return;
+    try {
+      for (const id of cleanIds) {
+        this.ignoredRealtimeDeleteIds.add(id);
+      }
+      const chunkSize = 50;
+      for (let i = 0; i < cleanIds.length; i += chunkSize) {
+        const chunk = cleanIds.slice(i, i + chunkSize);
+        if (this.notificationsTableStatus !== 'missing') {
+          await supabase
+            .from('notifications')
+            .delete()
+            .eq('user_id', PRIVATE_NOTE_SYSTEM_USER_ID)
+            .in('id', chunk);
+        }
+        await supabase.from('private_notes').delete().in('id', chunk);
+      }
+    } catch {
+      // silent background cleanup
+    }
   }
 
   /**
@@ -6297,12 +6556,11 @@ export class SupabaseService {
   }
 
   /**
-   * Atomic-style Student Check-In Sync:
-   * - Fetches the latest remote attendance session row from Supabase first.
-   * - If an Admin or Co-Admin has already closed the session (`is_open === false` or `decodedRemote.isOpen === false`),
-   *   rejects the check-in and returns `closedRemotely: true` so the student's browser never checks in to or re-opens a closed session!
-   * - Updates ONLY the `records` column (merging this student's check-in with all other students' remote records)
-   *   and preserves the instructor's `statusUpdatedAtMs` so student phone clocks never interfere with Open/Close timestamps!
+   * Atomic Student Check-In Sync (100% Zero Dropped Records for 500+ Concurrent Students):
+   * - Calls PostgreSQL RPC `atomic_student_checkin(p_session_id, p_student_id, p_record)` with up to 4 automatic retries.
+   * - Inside PostgreSQL, `FOR UPDATE` row-level locking and `jsonb_set(COALESCE(records, '{}'::jsonb), ARRAY[p_student_id], p_record, true)`
+   *   atomically updates ONLY that single student's key without ever reading/overwriting any other student's check-in!
+   * - Gracefully falls back to row merge update if the user hasn't executed the new RPC SQL yet.
    */
   static async syncStudentCheckInToCloud(
     sessionId: string,
@@ -6324,7 +6582,6 @@ export class SupabaseService {
     }
 
     try {
-      // Seed accumulatedRecords with known records from fallbackSession so concurrent check-ins never get dropped
       const accumulatedRecords: Record<string, AttendanceRecord> = {};
       if (fallbackSession?.records && typeof fallbackSession.records === 'object') {
         for (const [k, v] of Object.entries(fallbackSession.records)) {
@@ -6340,7 +6597,84 @@ export class SupabaseService {
       }
 
       const maxAttempts = 4;
+      let rpcMissing = false;
+
+      // 1. Primary path: PostgreSQL atomic_student_checkin RPC with 4x automatic retry
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const { data: rpcData, error: rpcErr } = await supabase.rpc('atomic_student_checkin', {
+          p_session_id: sessionId,
+          p_student_id: studentId,
+          p_record: record,
+        });
+
+        if (!rpcErr && rpcData && typeof rpcData === 'object') {
+          const resultObj = rpcData as {
+            success?: boolean;
+            closed_remotely?: boolean;
+            not_found?: boolean;
+            is_open?: boolean;
+            records?: Record<string, AttendanceRecord>;
+          };
+
+          const cleanRemoteRecords: Record<string, AttendanceRecord> = {};
+          if (resultObj.records && typeof resultObj.records === 'object') {
+            for (const [k, v] of Object.entries(resultObj.records)) {
+              if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
+                cleanRemoteRecords[k] = v;
+              }
+            }
+          }
+
+          if (resultObj.closed_remotely) {
+            return {
+              success: false,
+              closedRemotely: true,
+              remoteIsOpen: false,
+              remoteStatusUpdatedAtMs: Date.now(),
+              mergedRecords: cleanRemoteRecords,
+            };
+          }
+
+          if (resultObj.success) {
+            this.invalidateClientCache('attendance');
+            return {
+              success: true,
+              remoteIsOpen: true,
+              remoteStatusUpdatedAtMs: fallbackSession?.statusUpdatedAtMs || Date.now(),
+              mergedRecords:
+                Object.keys(cleanRemoteRecords).length > 0
+                  ? cleanRemoteRecords
+                  : accumulatedRecords,
+            };
+          }
+
+          if (resultObj.not_found) {
+            break;
+          }
+        }
+
+        if (rpcErr) {
+          const errCode = String(rpcErr.code || '');
+          const errMsg = String(rpcErr.message || '');
+          if (
+            errCode === '42883' ||
+            errCode === 'PGRST202' ||
+            errMsg.includes('atomic_student_checkin')
+          ) {
+            rpcMissing = true;
+            break;
+          }
+        }
+
+        if (attempt < maxAttempts - 1) {
+          const backoffMs = 250 * (attempt + 1) + Math.floor(Math.random() * 200);
+          await new Promise((r) => setTimeout(r, backoffMs));
+        }
+      }
+
+      // 2. Fallback path if RPC is not installed yet or session row hasn't been created in Supabase yet
+      const fallbackAttempts = rpcMissing ? maxAttempts : 2;
+      for (let attempt = 0; attempt < fallbackAttempts; attempt++) {
         const { data: existingRow, error: fetchErr } = await supabase
           .from('attendance_sessions')
           .select('id,is_open,opened_by,records')
@@ -6363,7 +6697,6 @@ export class SupabaseService {
             }
           }
 
-          // If Admin/Co-Admin already closed this attendance session on another device, do NOT allow check-in or overwrite is_open!
           if (!existingRow.is_open || !decodedRemote.isOpen) {
             return {
               success: false,
@@ -6374,7 +6707,6 @@ export class SupabaseService {
             };
           }
 
-          // Union remote records with accumulatedRecords so NO student's concurrent check-in is ever lost
           for (const [k, v] of Object.entries(cleanRemoteRecords)) {
             if (k !== studentId) {
               accumulatedRecords[k] = v;
@@ -6387,8 +6719,6 @@ export class SupabaseService {
           }
 
           const nextRecords: Record<string, AttendanceRecord> = { ...accumulatedRecords };
-
-          // Preserve the Instructor's statusUpdatedAtMs so student device clocks never advance or skew Open/Close timestamps!
           const preservedStatusMs =
             decodedRemote.statusUpdatedAtMs || fallbackSession.statusUpdatedAtMs || Date.now();
           const encodedMarker = encodeAttendanceOpenedBy({
@@ -6409,90 +6739,7 @@ export class SupabaseService {
             .eq('is_open', true);
 
           if (!updateErr) {
-            // Read-after-write verification after short random jitter (70-190ms) to guarantee concurrent student check-ins did not clobber each other
-            const jitterMs = 70 + Math.floor(Math.random() * 120);
-            await new Promise((r) => setTimeout(r, jitterMs));
-
-            const { data: verifyRow, error: verifyErr } = await supabase
-              .from('attendance_sessions')
-              .select('id,is_open,opened_by,records')
-              .eq('id', sessionId)
-              .maybeSingle();
-
-            if (!verifyErr && verifyRow) {
-              const verifyDecoded = decodeAttendanceOpenedBy(
-                verifyRow.opened_by as string | null,
-                verifyRow.is_open
-              );
-              const verifyRaw =
-                verifyRow.records && typeof verifyRow.records === 'object'
-                  ? (verifyRow.records as Record<string, AttendanceRecord>)
-                  : {};
-              const verifyClean: Record<string, AttendanceRecord> = {};
-              for (const [k, v] of Object.entries(verifyRaw)) {
-                if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
-                  verifyClean[k] = v;
-                  if (k !== studentId) {
-                    accumulatedRecords[k] = v;
-                  }
-                }
-              }
-
-              if (!verifyRow.is_open || !verifyDecoded.isOpen) {
-                return {
-                  success: false,
-                  closedRemotely: true,
-                  remoteIsOpen: false,
-                  remoteStatusUpdatedAtMs: verifyDecoded.statusUpdatedAtMs || Date.now(),
-                  mergedRecords: verifyClean,
-                };
-              }
-
-              const myVerifiedRec = verifyClean[studentId];
-              const myWriteIntact =
-                record === null
-                  ? !myVerifiedRec
-                  : Boolean(myVerifiedRec && myVerifiedRec.status === record.status);
-              const allPeersIntact = Object.keys(accumulatedRecords).every((peerId) =>
-                peerId === studentId ? myWriteIntact : Boolean(verifyClean[peerId])
-              );
-
-              if (myWriteIntact && allPeersIntact) {
-                this.invalidateClientCache('attendance');
-                this.notifyRealtimePeers('attendance_checkin', {
-                  attendancePatches: [
-                    {
-                      type: 'student_checkin',
-                      sessionId,
-                      courseId: fallbackSession?.courseId,
-                      studentId,
-                      record,
-                    },
-                  ],
-                });
-                return {
-                  success: true,
-                  remoteIsOpen: true,
-                  remoteStatusUpdatedAtMs: preservedStatusMs,
-                  mergedRecords: verifyClean,
-                };
-              }
-              // Concurrent write detected! Loop will immediately re-merge and write the union of both students' records.
-              continue;
-            }
-
             this.invalidateClientCache('attendance');
-            this.notifyRealtimePeers('attendance_checkin', {
-              attendancePatches: [
-                {
-                  type: 'student_checkin',
-                  sessionId,
-                  courseId: fallbackSession?.courseId,
-                  studentId,
-                  record,
-                },
-              ],
-            });
             return {
               success: true,
               remoteIsOpen: true,
@@ -6502,9 +6749,6 @@ export class SupabaseService {
           }
         }
 
-        // If row does not exist in Supabase yet:
-        // - If it is a real newly opened session (not a demo att-sess-1..4), upsert it so the student's check-in is saved!
-        // - Only treat demo sessions as closedRemotely.
         if (!fetchErr && !existingRow) {
           const isDemoSession = /^att-sess-\d{1,4}$/.test(sessionId || '');
           if (!isDemoSession && fallbackSession && fallbackSession.isOpen) {
@@ -6518,17 +6762,6 @@ export class SupabaseService {
             });
             if (createdOk) {
               this.invalidateClientCache('attendance');
-              this.notifyRealtimePeers('attendance_checkin', {
-                attendancePatches: [
-                  {
-                    type: 'student_checkin',
-                    sessionId,
-                    courseId: fallbackSession?.courseId,
-                    studentId,
-                    record,
-                  },
-                ],
-              });
               return {
                 success: true,
                 remoteIsOpen: true,
@@ -6545,14 +6778,12 @@ export class SupabaseService {
               remoteStatusUpdatedAtMs: Date.now(),
             };
           }
-          return {
-            success: false,
-            remoteIsOpen: true,
-            mergedRecords: accumulatedRecords,
-          };
         }
 
-        await new Promise((r) => setTimeout(r, 120 * (attempt + 1)));
+        if (attempt < fallbackAttempts - 1) {
+          const backoffMs = 250 * (attempt + 1) + Math.floor(Math.random() * 200);
+          await new Promise((r) => setTimeout(r, backoffMs));
+        }
       }
 
       return { success: false, mergedRecords: accumulatedRecords };

@@ -9891,6 +9891,40 @@ export class ClassroomDB {
     return true;
   }
 
+  private static studentCheckInSyncStateMap = new Map<
+    string,
+    {
+      status: 'saving' | 'saved' | 'error';
+      sessionId: string;
+      studentId: string;
+      desiredStatus: AttendanceStatus | 'clear';
+      note?: string;
+      updatedAtMs: number;
+    }
+  >();
+
+  static getStudentCheckInSyncState(
+    sessionId: string
+  ): { status: 'saving' | 'saved' | 'error'; updatedAtMs: number } | null {
+    const entry = this.studentCheckInSyncStateMap.get(sessionId);
+    if (!entry) return null;
+    return { status: entry.status, updatedAtMs: entry.updatedAtMs };
+  }
+
+  static retryStudentCheckInSync(sessionId: string, student: User): { success: boolean; error?: string } {
+    const existingEntry = this.studentCheckInSyncStateMap.get(sessionId);
+    const sessions = this.getItem<AttendanceSession[]>(
+      STORAGE_KEYS.ATTENDANCE,
+      INITIAL_ATTENDANCE_SESSIONS
+    );
+    const target = sessions.find((s) => s.id === sessionId);
+    const currentRec = target?.records?.[student.id];
+    const statusToRetry: AttendanceStatus | 'clear' =
+      existingEntry?.desiredStatus || (currentRec?.status as AttendanceStatus) || 'present';
+    const noteToRetry = existingEntry?.note !== undefined ? existingEntry.note : currentRec?.note;
+    return this.studentCheckIn(sessionId, student, statusToRetry, noteToRetry);
+  }
+
   static studentCheckIn(
     sessionId: string,
     student: User,
@@ -10019,8 +10053,24 @@ export class ClassroomDB {
     if (updatedSession) {
       const fallbackSess = updatedSession as AttendanceSession;
       const expectedRecord = studentRecordToSync;
+      this.studentCheckInSyncStateMap.set(sessionId, {
+        status: 'saving',
+        sessionId,
+        studentId: student.id,
+        desiredStatus: status,
+        note,
+        updatedAtMs: Date.now(),
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('attendance-checkin-sync-state', {
+            detail: { sessionId, status: 'saving' },
+          })
+        );
+      }
+
       try {
-        // Broadcast immediately (<100ms) so Admin, Co-Admin, and Student screens see this check-in & exact timestamp right away!
+        // Notify same-browser tabs locally (notifyRealtimePeers skips WebSocket broadcast when role === 'student')
         SupabaseService.notifyRealtimePeers('attendance_checkin', {
           attendancePatches: [
             {
@@ -10041,6 +10091,7 @@ export class ClassroomDB {
         )
           .then((res) => {
             if (res.closedRemotely) {
+              this.studentCheckInSyncStateMap.delete(sessionId);
               // Session was already closed by Admin/Co-Admin in Supabase! Revert local check-in and mark session closed
               this.clearLocalWrite(`att-rec:${sessionId}:${student.id}`);
               this.clearLocalWrite(`att-clear:${sessionId}:${student.id}`);
@@ -10077,43 +10128,95 @@ export class ClassroomDB {
               this.setItem(STORAGE_KEYS.ATTENDANCE, syncedClosed);
               if (typeof window !== 'undefined') {
                 window.dispatchEvent(
+                  new CustomEvent('attendance-checkin-sync-state', {
+                    detail: { sessionId, status: 'closed' },
+                  })
+                );
+                window.dispatchEvent(
                   new CustomEvent('attendance-closed-remotely', {
                     detail: { sessionId, courseId: target.courseId },
                   })
                 );
                 window.dispatchEvent(new Event('storage'));
               }
-            } else if (res.success && res.mergedRecords) {
-              this.markAttendanceCloudConfirmed(sessionId);
-              const currentSessions = this.getItem<AttendanceSession[]>(
-                STORAGE_KEYS.ATTENDANCE,
-                INITIAL_ATTENDANCE_SESSIONS
-              );
-              const nextSynced = currentSessions.map((cs) => {
-                if (cs.id === sessionId) {
-                  const nextRecs: Record<string, AttendanceRecord> = {
-                    ...cs.records,
-                    ...res.mergedRecords,
-                  };
-                  if (expectedRecord === null) {
-                    delete nextRecs[student.id];
-                  } else {
-                    nextRecs[student.id] = expectedRecord;
-                  }
-                  return {
-                    ...cs,
-                    records: nextRecs,
-                  };
-                }
-                return cs;
+            } else if (res.success) {
+              this.studentCheckInSyncStateMap.set(sessionId, {
+                status: 'saved',
+                sessionId,
+                studentId: student.id,
+                desiredStatus: status,
+                note,
+                updatedAtMs: Date.now(),
               });
-              this.setItem(STORAGE_KEYS.ATTENDANCE, nextSynced);
+              this.markAttendanceCloudConfirmed(sessionId);
+              if (res.mergedRecords) {
+                const currentSessions = this.getItem<AttendanceSession[]>(
+                  STORAGE_KEYS.ATTENDANCE,
+                  INITIAL_ATTENDANCE_SESSIONS
+                );
+                const nextSynced = currentSessions.map((cs) => {
+                  if (cs.id === sessionId) {
+                    const nextRecs: Record<string, AttendanceRecord> = {
+                      ...cs.records,
+                      ...res.mergedRecords,
+                    };
+                    if (expectedRecord === null) {
+                      delete nextRecs[student.id];
+                    } else {
+                      nextRecs[student.id] = expectedRecord;
+                    }
+                    return {
+                      ...cs,
+                      records: nextRecs,
+                    };
+                  }
+                  return cs;
+                });
+                this.setItem(STORAGE_KEYS.ATTENDANCE, nextSynced);
+              }
               if (typeof window !== 'undefined') {
+                window.dispatchEvent(
+                  new CustomEvent('attendance-checkin-sync-state', {
+                    detail: { sessionId, status: 'saved' },
+                  })
+                );
                 window.dispatchEvent(new Event('storage'));
+              }
+            } else {
+              this.studentCheckInSyncStateMap.set(sessionId, {
+                status: 'error',
+                sessionId,
+                studentId: student.id,
+                desiredStatus: status,
+                note,
+                updatedAtMs: Date.now(),
+              });
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(
+                  new CustomEvent('attendance-checkin-sync-state', {
+                    detail: { sessionId, status: 'error' },
+                  })
+                );
               }
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            this.studentCheckInSyncStateMap.set(sessionId, {
+              status: 'error',
+              sessionId,
+              studentId: student.id,
+              desiredStatus: status,
+              note,
+              updatedAtMs: Date.now(),
+            });
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('attendance-checkin-sync-state', {
+                  detail: { sessionId, status: 'error' },
+                })
+              );
+            }
+          });
       } catch {
         // ignore
       }
@@ -11039,9 +11142,47 @@ export class ClassroomDB {
   // PRIVATE STUDENT NOTES & LEAVE REQUESTS (သီးသန့် မေးမြန်းချက်နှင့် ခွင့်တိုင်စာစနစ်)
   // ============================================================================
 
+  /**
+   * Silently delete any replied/approved/rejected Private Note (`status !== 'pending'`)
+   * older than 7 days (`7 * 24 * 60 * 60 * 1000` ms) from localStorage and Supabase.
+   * Keep `status === 'pending'` notes untouched. Runs strictly in the background with
+   * NO toast, alert, notification, or audit log.
+   */
+  static purgeExpiredRepliedPrivateNotes(): boolean {
+    try {
+      const existing = this.getItem<PrivateNote[]>(STORAGE_KEYS.PRIVATE_NOTES, []);
+      if (!Array.isArray(existing) || existing.length === 0) return false;
+      const nowMs = Date.now();
+      const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+      const expiredIds: string[] = [];
+      const kept: PrivateNote[] = [];
+
+      for (const n of existing) {
+        if (!n || !n.id) continue;
+        if (n.status !== 'pending') {
+          const refMs = n.repliedAtMs || n.updatedAtMs || n.createdAtMs || 0;
+          if (refMs > 0 && nowMs - refMs >= SEVEN_DAYS_MS) {
+            expiredIds.push(n.id);
+            continue;
+          }
+        }
+        kept.push(n);
+      }
+
+      if (expiredIds.length === 0) return false;
+      this.recordDeletedIds(expiredIds);
+      this.setItem(STORAGE_KEYS.PRIVATE_NOTES, kept);
+      void SupabaseService.purgeExpiredRepliedPrivateNotes(expiredIds);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   static getPrivateNotes(courseId?: string, viewer?: User | null): PrivateNote[] {
     const activeViewer = viewer || this.getCurrentUser();
     if (!activeViewer) return [];
+    this.purgeExpiredRepliedPrivateNotes();
     const deletedSet = new Set(this.getDeletedIds());
     const validCourseIds = new Set(
       this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES)

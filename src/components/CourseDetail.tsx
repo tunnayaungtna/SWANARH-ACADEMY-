@@ -1,12 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { Course, CoursePost, User, CertificateData, AttendanceStatus } from '../types/classroom';
 import { CourseStream } from './CourseStream';
 import { PeopleView } from './PeopleView';
-import { AttendanceView } from './AttendanceView';
 import { PrivateNotesView } from './PrivateNotesView';
-import { QuizzesView } from './QuizzesView';
-import { BookDeliveryView } from './BookDeliveryView';
-import { LibraryView } from './LibraryView';
 import { ClassroomDB } from '../services/storage';
 import { useBackHandler } from '../utils/backNavigation';
 import {
@@ -20,8 +16,21 @@ import {
   CheckCircle2,
   FileQuestion,
   Package,
-  BookOpen,
+  RefreshCw,
 } from 'lucide-react';
+
+const AttendanceView = lazy(() =>
+  import('./AttendanceView').then((m) => ({ default: m.AttendanceView }))
+);
+const QuizzesView = lazy(() =>
+  import('./QuizzesView').then((m) => ({ default: m.QuizzesView }))
+);
+const BookDeliveryView = lazy(() =>
+  import('./BookDeliveryView').then((m) => ({ default: m.BookDeliveryView }))
+);
+const LibraryView = lazy(() =>
+  import('./LibraryView').then((m) => ({ default: m.LibraryView }))
+);
 
 export type ClassroomTab =
   | 'stream'
@@ -160,7 +169,13 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
       }
     }, 30_000);
 
+    const handleCheckInSyncState = () => {
+      if (!mounted) return;
+      setLiveTick((t) => t + 1);
+    };
+
     window.addEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
+    window.addEventListener('attendance-checkin-sync-state', handleCheckInSyncState);
     window.addEventListener('quiz-realtime-updated', handleRealtimeAttendanceUpdated);
     window.addEventListener('classroom-realtime-sync', handleRealtimeAttendanceUpdated);
     window.addEventListener('attendance-opened-remotely', handleRemoteAttendanceOpened);
@@ -173,6 +188,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
       clearInterval(quizTimer);
       clearInterval(notesTimer);
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
+      window.removeEventListener('attendance-checkin-sync-state', handleCheckInSyncState);
       window.removeEventListener('quiz-realtime-updated', handleRealtimeAttendanceUpdated);
       window.removeEventListener('classroom-realtime-sync', handleRealtimeAttendanceUpdated);
       window.removeEventListener('attendance-opened-remotely', handleRemoteAttendanceOpened);
@@ -412,6 +428,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
           <div className="neu-card rounded-3xl p-4 sm:p-5 space-y-3 ring-2 ring-emerald-400/60">
             {openAttendanceSessions.map((sess) => {
               const myRec = ClassroomDB.getStudentAttendanceRecord(sess, currentUser);
+              const syncState = ClassroomDB.getStudentCheckInSyncState(sess.id);
               return (
                 <div
                   key={sess.id}
@@ -423,6 +440,31 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
                       <span>
                         🟢 Open Attendance ဖွင့်ထားပါသည် ({sess.displayDate} — {sess.title})
                       </span>
+                      {syncState?.status === 'saving' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-[11px] font-bold animate-pulse">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          <span>Saving...</span>
+                        </span>
+                      )}
+                      {syncState?.status === 'saved' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 text-[11px] font-bold">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Cloud Saved ✓</span>
+                        </span>
+                      )}
+                      {syncState?.status === 'error' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            ClassroomDB.retryStudentCheckInSync(sess.id, currentUser);
+                            setLiveTick((t) => t + 1);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold shadow-xs cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>⚠️ Network Error — Retry</span>
+                        </button>
+                      )}
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       ဆရာ {sess.openedBy} မှ Attendance ဖွင့်ပေးထားပါသည်။ ယခုချက်ချင်း Present နှိပ်နိုင်ပါသည်။
@@ -490,40 +532,48 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
           />
         )}
 
-        {activeTab === 'attendance' && (
-          <AttendanceView
-            course={course}
-            currentUser={currentUser}
-            onRefresh={onRefresh}
-            onOpenCertificate={onOpenCertificate}
-            onOpenPrivateNotes={() => handleSwitchTab('private_notes')}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="neu-card rounded-3xl p-8 text-center text-xs sm:text-sm font-bold text-slate-500 dark:text-slate-400">
+              ⏳ Loading view...
+            </div>
+          }
+        >
+          {activeTab === 'attendance' && (
+            <AttendanceView
+              course={course}
+              currentUser={currentUser}
+              onRefresh={onRefresh}
+              onOpenCertificate={onOpenCertificate}
+              onOpenPrivateNotes={() => handleSwitchTab('private_notes')}
+            />
+          )}
 
-        {activeTab === 'quizzes' && (
-          <QuizzesView
-            course={course}
-            currentUser={currentUser}
-            onRefresh={onRefresh}
-          />
-        )}
+          {activeTab === 'quizzes' && (
+            <QuizzesView
+              course={course}
+              currentUser={currentUser}
+              onRefresh={onRefresh}
+            />
+          )}
 
-        {activeTab === 'library' && (
-          <LibraryView
-            course={course}
-            currentUser={currentUser}
-            onRefresh={onRefresh}
-            onNavigateTab={(t) => handleSwitchTab(t)}
-          />
-        )}
+          {activeTab === 'library' && (
+            <LibraryView
+              course={course}
+              currentUser={currentUser}
+              onRefresh={onRefresh}
+              onNavigateTab={(t) => handleSwitchTab(t)}
+            />
+          )}
 
-        {activeTab === 'book_delivery' && (
-          <BookDeliveryView
-            course={course}
-            currentUser={currentUser}
-            onRefresh={onRefresh}
-          />
-        )}
+          {activeTab === 'book_delivery' && (
+            <BookDeliveryView
+              course={course}
+              currentUser={currentUser}
+              onRefresh={onRefresh}
+            />
+          )}
+        </Suspense>
 
         {activeTab === 'private_notes' && (
           <PrivateNotesView
