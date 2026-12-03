@@ -10,6 +10,9 @@ import {
   CalendarCheck,
   CheckCircle2,
   Hand,
+  MessageSquare,
+  FileQuestion,
+  BookOpen,
 } from 'lucide-react';
 
 interface CourseCardProps {
@@ -20,7 +23,14 @@ interface CourseCardProps {
   totalCourses?: number;
   onSelectCourse: (
     course: Course,
-    initialTab?: 'stream' | 'attendance' | 'quizzes' | 'private_notes' | 'people'
+    initialTab?:
+      | 'stream'
+      | 'attendance'
+      | 'quizzes'
+      | 'book_delivery'
+      | 'library'
+      | 'private_notes'
+      | 'people'
   ) => void;
   onRefresh?: () => void;
 }
@@ -78,7 +88,7 @@ export const CourseCard: React.FC<CourseCardProps> = ({
     <>
       <div
         onClick={() => onSelectCourse(course)}
-        className={`group neu-card-interactive rounded-3xl p-3 sm:p-3.5 flex flex-col justify-between cursor-pointer min-w-0 overflow-hidden ${
+        className={`group neu-card-interactive rounded-3xl p-3.5 sm:p-4 flex flex-col justify-between cursor-pointer min-w-0 overflow-hidden ${
           openAttendanceSession ? 'ring-2 ring-emerald-500/60' : ''
         }`}
       >
@@ -102,11 +112,13 @@ export const CourseCard: React.FC<CourseCardProps> = ({
           </div>
 
           {/* Card Body */}
-          <div className="px-2 sm:px-2.5 pt-3.5 pb-3 space-y-2 min-w-0">
+          <div className="px-1.5 sm:px-2 pt-3.5 pb-3 space-y-2.5 min-w-0">
             {/* Course Code & Batch */}
             <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400 truncate min-w-0">
-                <span className="shrink-0">{course.code}</span>
+                <span className="px-2 py-0.5 rounded-md bg-indigo-600/10 dark:bg-indigo-500/20 shrink-0">
+                  {course.code}
+                </span>
                 <span className="opacity-60 shrink-0">·</span>
                 <span className="text-slate-600 dark:text-slate-300 truncate">{course.batch}</span>
               </div>
@@ -130,7 +142,9 @@ export const CourseCard: React.FC<CourseCardProps> = ({
               <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug line-clamp-1 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
                 {course.title}
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">{course.section}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                {course.section} · {course.instructorName}
+              </p>
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed break-words">
@@ -189,61 +203,80 @@ export const CourseCard: React.FC<CourseCardProps> = ({
               </div>
             )}
 
-            {/* Clean Unboxed Metadata Line */}
-            <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 pt-1">
-              <div className="flex items-center gap-2 truncate min-w-0">
-                <span className="truncate">{course.instructorName}</span>
-                <span aria-hidden="true" className="shrink-0">·</span>
-                <span className="shrink-0">{course.totalLessons} Lessons</span>
-                {course.totalQuizzes > 0 && (
-                  <>
-                    <span aria-hidden="true" className="shrink-0">·</span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectCourse(course, 'quizzes');
-                      }}
-                      className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline cursor-pointer shrink-0"
-                    >
-                      {course.totalQuizzes} Exam
-                    </button>
-                  </>
-                )}
-              </div>
+            {/* Segmented Quick-Jump Tab Strip on Course Card */}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="premium-tab-dock p-1 rounded-xl grid grid-cols-4 gap-1 pt-1"
+            >
+              <button
+                type="button"
+                onClick={() => onSelectCourse(course, 'stream')}
+                className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg bg-white/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                title="Stream သင်ခန်းစာများသို့ တိုက်ရိုက်ဝင်ရန်"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span className="text-[10px] font-bold truncate">Stream</span>
+              </button>
 
-              {unreadPrivateNotesCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onSelectCourse(course, 'attendance')}
+                className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg bg-white/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                title="Attendance (Roll Call) သို့ တိုက်ရိုက်ဝင်ရန်"
+              >
+                <CalendarCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="text-[10px] font-bold truncate">Roll Call</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onSelectCourse(course, 'quizzes')}
+                className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg bg-white/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                title="Exam Room စာမေးပွဲခန်းသို့ တိုက်ရိုက်ဝင်ရန်"
+              >
+                <FileQuestion className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+                <span className="text-[10px] font-bold truncate">Exam</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onSelectCourse(course, 'library')}
+                className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg bg-white/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                title="Library စာကြည့်တိုက်သို့ တိုက်ရိုက်ဝင်ရန်"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span className="text-[10px] font-bold truncate">Library</span>
+              </button>
+            </div>
+
+            {unreadPrivateNotesCount > 0 && (
+              <div className="pt-0.5">
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectCourse(course, 'private_notes');
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-extrabold shadow-xs animate-pulse cursor-pointer shrink-0"
-                  title={
-                    isInstructor
-                      ? 'ကျောင်းသား ပေးပို့ထားသော သီးသန့်စာ/ခွင့်တိုင်စာ ဖတ်ရှုရန်'
-                      : 'ဆရာ ပြန်လည်ဖြေကြားထားသော သီးသန့်အဖြေ ဖတ်ရှုရန်'
-                  }
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold shadow-xs animate-pulse cursor-pointer"
                 >
                   <Lock className="w-3 h-3 shrink-0" />
                   <span>
                     {isInstructor
-                      ? `${unreadPrivateNotesCount} သီးသန့်စာ`
-                      : `${unreadPrivateNotesCount} ဆရာ့အဖြေသစ်`}
+                      ? `${unreadPrivateNotesCount} သီးသန့်စာ / ခွင့်တိုင်စာ အသစ်ရှိသည်`
+                      : `${unreadPrivateNotesCount} ဆရာ့အဖြေသစ် ရောက်ရှိနေသည်`}
                   </span>
                 </button>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Carved Attendance Rate Track for enrolled students */}
             {currentUser.role === 'student' && (
-              <div className="pt-2">
-                <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 mb-1.5">
+              <div className="pt-1">
+                <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 mb-1">
                   <span>Attendance Rate</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-200">{attendancePct}%</span>
+                  <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">{attendancePct}%</span>
                 </div>
-                <div className="w-full h-2.5 neu-inset-sm rounded-full p-0.5 overflow-hidden">
+                <div className="w-full h-2 neu-inset-sm rounded-full p-0.5 overflow-hidden">
                   <div
                     className="h-full bg-gradient-to-r from-indigo-500 to-emerald-500 rounded-full transition-all duration-300"
                     style={{ width: `${attendancePct}%` }}
@@ -256,14 +289,14 @@ export const CourseCard: React.FC<CourseCardProps> = ({
 
         {/* Recessed Tactile Card Footer */}
         <div className="neu-inset-sm px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-xs mt-1">
-          <span className="text-slate-500 dark:text-slate-400 font-mono font-medium truncate">
+          <span className="text-slate-500 dark:text-slate-400 font-mono font-medium truncate tabular-nums">
             {isInstructor
               ? `${course.enrolledStudentIds.length} Enrolled Students`
-              : 'Access Granted'}
+              : `${course.totalLessons} Lessons · Access Granted`}
           </span>
 
-          <span className="flex items-center gap-1 font-bold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform shrink-0">
-            <span>Enter Classroom</span>
+          <span className="flex items-center gap-1 font-extrabold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform shrink-0">
+            <span>အတန်းဝင်ရန်</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </span>
         </div>

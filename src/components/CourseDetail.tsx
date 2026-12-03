@@ -17,6 +17,8 @@ import {
   FileQuestion,
   Package,
   RefreshCw,
+  BookOpen,
+  GraduationCap,
 } from 'lucide-react';
 
 const AttendanceView = lazy(() =>
@@ -243,6 +245,11 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
   const unreadPrivateNotesCount = ClassroomDB.getUnreadPrivateNotesCount(course.id, currentUser);
   const courseQuizzesCount = ClassroomDB.getQuizzes(course.id).length;
   const courseBookDeliveriesCount = ClassroomDB.getBookDeliveries(course.id).length;
+  const courseLibraryCount = ClassroomDB.getLibraryItems(course.id).length;
+  const studentAttendancePct =
+    currentUser.role === 'student'
+      ? ClassroomDB.calculateTotalAttendancePercentage(course.id, currentUser.id)
+      : null;
 
   const handleQuickStudentCheckIn = (sessionId: string, status: AttendanceStatus) => {
     const res = ClassroomDB.studentCheckIn(sessionId, currentUser, status);
@@ -265,138 +272,256 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
     onRefresh();
   };
 
+  const tabDefinitions: {
+    id: ClassroomTab;
+    label: string;
+    subLabel: string;
+    icon: React.ReactNode;
+    activeIconBg: string;
+    activeText: string;
+    activeBar: string;
+    badge?: React.ReactNode;
+    isAlert?: boolean;
+  }[] = [
+    {
+      id: 'stream',
+      label: 'Stream',
+      subLabel: 'သင်ခန်းစာများ',
+      icon: <MessageSquare className="w-4 h-4 shrink-0" />,
+      activeIconBg: 'bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-xs',
+      activeText: 'text-indigo-700 dark:text-indigo-300',
+      activeBar: 'from-indigo-500 to-sky-400',
+      badge:
+        posts.filter((p) => p.status !== 'scheduled').length > 0 ? (
+          <span className="px-1.5 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px] font-bold tabular-nums">
+            {posts.filter((p) => p.status !== 'scheduled').length}
+          </span>
+        ) : undefined,
+    },
+    {
+      id: 'attendance',
+      label: 'Attendance',
+      subLabel: 'Roll Call',
+      icon: <CalendarCheck className="w-4 h-4 shrink-0" />,
+      activeIconBg: 'bg-gradient-to-br from-emerald-500 to-teal-700 text-white shadow-xs',
+      activeText: 'text-emerald-700 dark:text-emerald-300',
+      activeBar: 'from-emerald-500 to-teal-400',
+      isAlert: hasOpenAttendance,
+      badge: hasOpenAttendance ? (
+        <span
+          className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[9px] font-extrabold uppercase tracking-wider animate-pulse shrink-0"
+          title="Attendance Check-in Open"
+        >
+          LIVE
+        </span>
+      ) : studentAttendancePct !== null ? (
+        <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-bold tabular-nums">
+          {studentAttendancePct}%
+        </span>
+      ) : undefined,
+    },
+    {
+      id: 'quizzes',
+      label: 'Exam Room',
+      subLabel: 'စာမေးပွဲခန်း',
+      icon: <FileQuestion className="w-4 h-4 shrink-0" />,
+      activeIconBg: 'bg-gradient-to-br from-violet-500 to-indigo-700 text-white shadow-xs',
+      activeText: 'text-indigo-700 dark:text-indigo-300',
+      activeBar: 'from-violet-500 to-indigo-500',
+      badge:
+        courseQuizzesCount > 0 ? (
+          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white font-mono text-[10px] font-extrabold flex items-center justify-center tabular-nums shrink-0">
+            {courseQuizzesCount}
+          </span>
+        ) : undefined,
+    },
+    {
+      id: 'library',
+      label: 'Library',
+      subLabel: 'စာကြည့်တိုက်',
+      icon: <BookOpen className="w-4 h-4 shrink-0" />,
+      activeIconBg: 'bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-xs',
+      activeText: 'text-amber-800 dark:text-amber-300',
+      activeBar: 'from-amber-500 to-orange-400',
+      badge:
+        courseLibraryCount > 0 ? (
+          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 font-mono text-[10px] font-bold tabular-nums">
+            {courseLibraryCount}
+          </span>
+        ) : undefined,
+    },
+    {
+      id: 'book_delivery',
+      label: 'စာအုပ်ယူရန်',
+      subLabel: 'Book Delivery',
+      icon: <Package className="w-4 h-4 shrink-0" />,
+      activeIconBg: 'bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-xs',
+      activeText: 'text-sky-700 dark:text-sky-300',
+      activeBar: 'from-sky-500 to-indigo-400',
+      badge:
+        courseBookDeliveriesCount > 0 &&
+        (currentUser.role === 'admin' || currentUser.role === 'co_admin') ? (
+          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-sky-600 text-white font-mono text-[10px] font-extrabold flex items-center justify-center tabular-nums shrink-0">
+            {courseBookDeliveriesCount}
+          </span>
+        ) : undefined,
+    },
+    {
+      id: 'private_notes',
+      label: 'သီးသန့်စာ',
+      subLabel: 'ခွင့်တိုင် / မေးမြန်း',
+      icon: <Lock className="w-4 h-4 shrink-0" />,
+      activeIconBg: 'bg-gradient-to-br from-amber-500 to-rose-600 text-white shadow-xs',
+      activeText: 'text-amber-800 dark:text-amber-300',
+      activeBar: 'from-amber-500 to-rose-500',
+      isAlert: unreadPrivateNotesCount > 0,
+      badge:
+        unreadPrivateNotesCount > 0 ? (
+          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white font-mono text-[10px] font-extrabold flex items-center justify-center animate-pulse tabular-nums shrink-0">
+            {unreadPrivateNotesCount}
+          </span>
+        ) : undefined,
+    },
+    {
+      id: 'people',
+      label: 'People',
+      subLabel: 'အတန်းဖော်များ',
+      icon: <Users className="w-4 h-4 shrink-0" />,
+      activeIconBg: 'bg-gradient-to-br from-indigo-500 to-slate-700 text-white shadow-xs',
+      activeText: 'text-indigo-700 dark:text-indigo-300',
+      activeBar: 'from-indigo-500 to-slate-500',
+      badge: (
+        <span className="px-1.5 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px] font-bold tabular-nums">
+          {course.enrolledStudentIds.length}
+        </span>
+      ),
+    },
+  ];
+
   return (
     <div className="space-y-5 sm:space-y-6">
-      {/* Top Sculpted Neumorphic Course Header & 7-Tab Switcher (Responsive across Mobile, Tablet & Browser) */}
-      <div className="neu-raised rounded-3xl p-3.5 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-3.5 min-w-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            onClick={onBack}
-            className="neu-btn p-2.5 rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
-            aria-label="Back to classes"
-            title="Back to My Classes"
-          >
-            <ArrowLeft className="w-4.5 h-4.5" />
-          </button>
+      {/* Executive Classroom Command Deck: Top Identity Strip + Integrated 7-Tab Luxury Dock */}
+      <div className="premium-masthead rounded-3xl p-3.5 sm:p-5 space-y-3.5 sm:space-y-4 min-w-0">
+        {/* Top Row: Back Navigation, Course Identity & Quick Contextual Metrics */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0 pb-1">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <button
+              onClick={onBack}
+              className="neu-btn px-3 py-2.5 rounded-2xl text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer shrink-0 inline-flex items-center gap-1.5 text-xs font-extrabold"
+              aria-label="Back to classes"
+              title="အတန်းစာရင်းသို့ ပြန်သွားရန် (Back to My Classes)"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden xs:inline">အတန်းများ</span>
+            </button>
 
-          <div className="min-w-0 flex-1">
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-slate-100 truncate">
-              {course.title}
-            </h2>
-            <div className="flex items-center gap-2 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5 flex-wrap">
-              <span className="font-bold text-indigo-600 dark:text-indigo-400">{course.code}</span>
-              <span aria-hidden="true">·</span>
-              <span>{course.batch}</span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2.5 py-0.5 rounded-lg bg-indigo-600/12 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-extrabold tracking-tight">
+                  {course.code}
+                </span>
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
+                  {course.batch}
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:inline">
+                  {course.section}
+                </span>
+              </div>
+              <h2 className="text-base sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate mt-0.5">
+                {course.title}
+              </h2>
             </div>
+          </div>
+
+          {/* Right Quick Telemetry Strip (Instructor & Live Attendance Status) */}
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap self-start md:self-center shrink-0">
+            <div className="neu-inset-sm px-3 py-1.5 rounded-xl flex items-center gap-2 text-xs">
+              <GraduationCap className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">Instructor:</span>
+              <span className="font-bold text-slate-800 dark:text-slate-200 truncate max-w-[140px] sm:max-w-none">
+                {course.instructorName}
+              </span>
+            </div>
+
+            {hasOpenAttendance && (
+              <button
+                type="button"
+                onClick={() => handleSwitchTab('attendance')}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+              >
+                <span className="w-2 h-2 rounded-full bg-white animate-ping shrink-0" />
+                <span>Roll Call ဖွင့်ထားဆဲ</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Recessed Neumorphic 6-Tab Switcher (Stream · Attendance · Exam Room · Book Delivery · Private Notes · People) */}
-        <div className="neu-inset p-1.5 rounded-2xl grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-wrap items-center gap-1 sm:gap-1.5 text-xs font-bold self-stretch xl:self-auto">
-          <button
-            onClick={() => handleSwitchTab('stream')}
-            className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'stream'
-                ? 'neu-raised-sm text-indigo-700 dark:text-indigo-300'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>Stream</span>
-          </button>
+        {/* Bottom Row: Sculpted 7-Tab Executive Command Dock */}
+        <div
+          role="tablist"
+          aria-label="Classroom Navigation Tabs"
+          className="premium-tab-dock p-1.5 rounded-2xl grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5"
+        >
+          {tabDefinitions.map((tab, idx) => {
+            const isActive = activeTab === tab.id;
+            // On 2-column mobile screens, let the first tab ('Stream') span full width or keep balanced 2-col with 7th item spanning 2 columns
+            const mobileSpanClass =
+              idx === tabDefinitions.length - 1 ? 'col-span-2 sm:col-span-1' : '';
 
-          <button
-            onClick={() => handleSwitchTab('attendance')}
-            className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'attendance'
-                ? 'neu-raised-sm text-emerald-700 dark:text-emerald-300'
-                : hasOpenAttendance
-                ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 ring-1 ring-emerald-500/40'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            <CalendarCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>Attendance</span>
-            {hasOpenAttendance && (
-              <span
-                className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[9px] font-extrabold uppercase tracking-wider animate-pulse shrink-0"
-                title="Attendance Check-in Open"
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                type="button"
+                onClick={() => handleSwitchTab(tab.id)}
+                className={`relative group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left transition-all duration-150 cursor-pointer overflow-hidden ${mobileSpanClass} ${
+                  isActive
+                    ? 'premium-tab-active'
+                    : tab.isAlert
+                    ? 'bg-emerald-500/10 dark:bg-emerald-500/15 ring-1 ring-emerald-500/40 hover:bg-white/70 dark:hover:bg-slate-800/70'
+                    : 'hover:bg-white/60 dark:hover:bg-slate-800/50 text-slate-600 dark:text-slate-400'
+                }`}
               >
-                LIVE
-              </span>
-            )}
-          </button>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center transition-transform duration-150 shrink-0 ${
+                      isActive
+                        ? tab.activeIconBg
+                        : 'neu-inset-sm text-slate-600 dark:text-slate-300 group-hover:text-indigo-600 dark:group-hover:text-indigo-400'
+                    }`}
+                  >
+                    {tab.icon}
+                  </div>
+                  <div className="min-w-0">
+                    <div
+                      className={`text-xs font-extrabold leading-tight truncate ${
+                        isActive
+                          ? tab.activeText
+                          : 'text-slate-800 dark:text-slate-200 group-hover:text-slate-950 dark:group-hover:text-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </div>
+                    <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {tab.subLabel}
+                    </div>
+                  </div>
+                </div>
 
-          <button
-            onClick={() => handleSwitchTab('quizzes')}
-            className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'quizzes'
-                ? 'neu-raised-sm text-indigo-700 dark:text-indigo-300'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-            title="Exam Room (စာမေးပွဲခန်း နှင့် လေ့ကျင့်ခန်း)"
-          >
-            <FileQuestion className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>Exam Room</span>
-            {courseQuizzesCount > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold flex items-center justify-center shrink-0">
-                {courseQuizzesCount}
-              </span>
-            )}
-          </button>
+                {tab.badge && <div className="shrink-0">{tab.badge}</div>}
 
-          <button
-            onClick={() => handleSwitchTab('book_delivery')}
-            className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'book_delivery'
-                ? 'neu-raised-sm text-indigo-700 dark:text-indigo-300'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-            title="စာအုပ်ယူရန် (သင်တန်းစာအုပ်ပို့ရန် လိပ်စာ နှင့် A4 Landscape ၄ ယောက်စာ PDF စနစ်)"
-          >
-            <Package className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>စာအုပ်ယူရန်</span>
-            {courseBookDeliveriesCount > 0 &&
-              (currentUser.role === 'admin' || currentUser.role === 'co_admin') && (
-                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold flex items-center justify-center shrink-0">
-                  {courseBookDeliveriesCount}
-                </span>
-              )}
-          </button>
-
-          <button
-            onClick={() => handleSwitchTab('private_notes')}
-            className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'private_notes'
-                ? 'neu-raised-sm text-amber-800 dark:text-amber-300'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-            title={
-              currentUser.role === 'student'
-                ? 'ဆရာသို့ သီးသန့်မေးရန် / ခွင့်တိုင်ရန် (Private Note & Leave Request)'
-                : 'ကျောင်းသား သီးသန့်စာများနှင့် ခွင့်တိုင်ကြားစာများ (Private Student Notes)'
-            }
-          >
-            <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span>သီးသန့်စာ</span>
-            {unreadPrivateNotesCount > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center animate-pulse shrink-0">
-                {unreadPrivateNotesCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => handleSwitchTab('people')}
-            className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'people'
-                ? 'neu-raised-sm text-indigo-700 dark:text-indigo-300'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>People</span>
-          </button>
+                {/* Luminous Bottom Active Accent Bar */}
+                {isActive && (
+                  <span
+                    className={`absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-gradient-to-r ${tab.activeBar}`}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 

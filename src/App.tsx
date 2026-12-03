@@ -1219,148 +1219,237 @@ export default function App() {
             />
           </Suspense>
         ) : (
-          /* Dashboard: Course Catalog & Strict Enrollment View */
-          <div className="space-y-6 sm:space-y-9 min-w-0">
-            {/* Sleek Liquid Glass Quick Action Console (Mobile, Tablet & Web Responsive) */}
-            <div className="neu-card rounded-2xl p-3 sm:p-4 min-w-0 overflow-hidden">
-              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-between gap-2 sm:gap-2.5">
-                <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2.5 sm:flex-1">
-                  <button
-                    onClick={() => setShowGuideModal(true)}
-                    className="col-span-2 sm:col-span-1 neu-btn flex items-center justify-center gap-1.5 px-3.5 sm:px-4 py-2.5 text-amber-800 dark:text-amber-200 text-xs font-extrabold rounded-xl cursor-pointer border border-amber-500/25 sm:flex-1 lg:flex-initial"
-                    title="Classroom အသုံးပြုနည်း (User Guide)"
-                  >
-                    <HelpCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <span className="truncate">📖 Classroom အသုံးပြုနည်း (User Guide)</span>
-                  </button>
+          /* Dashboard: Executive Academic Command Hub & Course Catalog */
+          <div className="space-y-6 sm:space-y-7 min-w-0">
+            {/* Executive Command Masthead & Segmented Academic Toolkit Dock */}
+            <div className="premium-masthead rounded-3xl p-4 sm:p-5 space-y-4 min-w-0 overflow-hidden">
+              {/* Top Row: User Identity, Live Online Presence & Primary Role Actions */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 pb-1">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="relative shrink-0">
+                    <img
+                      src={resolveAvatarUrl(currentUser.avatar)}
+                      alt={currentUser.name}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        e.currentTarget.onerror = null;
+                        e.currentTarget.src = DEFAULT_AVATAR_SVG;
+                      }}
+                      className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl object-cover ring-2 ring-indigo-500/30 shadow-sm bg-white dark:bg-slate-800"
+                    />
+                    <span
+                      className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"
+                      title="Active Session"
+                    />
+                  </div>
 
-                  <button
-                    onClick={() => setShowRulesModal(true)}
-                    className="neu-btn flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 text-emerald-800 dark:text-emerald-300 text-xs font-bold rounded-xl cursor-pointer sm:flex-1 lg:flex-initial"
-                  >
-                    <ScrollText className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span className="truncate">စည်းကမ်းချက်များ</span>
-                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2.5 py-0.5 rounded-lg bg-indigo-600/12 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[11px] font-extrabold">
+                        {currentUser.role === 'admin'
+                          ? 'Lead Mentor · Admin'
+                          : currentUser.role === 'co_admin'
+                          ? 'Course Coordinator · Co-Admin'
+                          : 'Authorized Student'}
+                      </span>
 
-                  <button
-                    onClick={() => setShowDigitalIdCardModal(true)}
-                    className="neu-btn flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 text-amber-800 dark:text-amber-300 text-xs font-bold rounded-xl cursor-pointer border border-amber-500/20 sm:flex-1 lg:flex-initial"
-                    title="ဒစ်ဂျစ်တယ် ကျောင်းသား/ဆရာ သက်သေခံကတ်ပြား (Digital Academic ID Card)"
-                  >
-                    <Award className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <span className="truncate">🪪 Digital ID ကတ်</span>
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowOnlineRadarModal(true)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-extrabold transition-colors cursor-pointer"
+                        title="🟢 လက်ရှိ Online ရောက်နေသော ဆရာနှင့် ကျောင်းသားများ စာရင်း တိုက်ရိုက်ကြည့်ရန်"
+                      >
+                        <span className="relative flex h-2 w-2 shrink-0">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                        </span>
+                        <span>Online {Math.max(1, onlineUsers.length)} ဦး</span>
+                      </button>
 
-                  <button
-                    onClick={() => setShowStudyNotebookModal(true)}
-                    className="neu-btn flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 text-indigo-800 dark:text-indigo-300 text-xs font-bold rounded-xl cursor-pointer border border-indigo-500/20 sm:flex-1 lg:flex-initial"
-                    title="ကိုယ်ပိုင် မှတ်စုစာအုပ်ငယ် (Personal Study Notebook)"
-                  >
-                    <NotebookPen className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    <span className="truncate">📓 မှတ်စုစာအုပ်</span>
-                  </button>
-
-                  <button
-                    onClick={() => setShowOnlineRadarModal(true)}
-                    className="neu-btn flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold rounded-xl cursor-pointer border border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/30 sm:flex-1 lg:flex-initial"
-                    title="🟢 လက်ရှိ Online ရောက်နေသော ဆရာနှင့် ကျောင်းသားများ စာရင်း တိုက်ရိုက်ကြည့်ရန် (Live Online Presence Radar)"
-                  >
-                    <span className="relative flex h-2.5 w-2.5 shrink-0">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
-                    </span>
-                    <span className="truncate">🟢 Online ({Math.max(1, onlineUsers.length)} ဦး)</span>
-                  </button>
-
-                  <button
-                    onClick={() => setShowTelegramHotlineModal(true)}
-                    className="neu-btn flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 text-sky-800 dark:text-sky-300 text-xs font-extrabold rounded-xl cursor-pointer border border-sky-500/30 bg-sky-50/45 dark:bg-sky-950/35 sm:flex-1 lg:flex-initial"
-                    title="✈️ Telegram Hotline Channel (Classroom Error သို့မဟုတ် အကောင့်အခက်အခဲရှိပါက ဆက်သွယ်ရန်)"
-                  >
-                    <Send className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                    <span className="truncate">✈️ Telegram Hotline</span>
-                  </button>
-
-                  {currentUser.role === 'student' && currentUser.rulesAccepted && (
-                    <button
-                      type="button"
-                      onClick={() => setShowRulesModal(true)}
-                      className="neu-inset-sm flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 rounded-xl text-emerald-800 dark:text-emerald-300 font-sans font-bold text-xs cursor-pointer hover:text-emerald-600 transition-colors"
-                      title="သင်တန်းစည်းကမ်းချက်များကို သိရှိလိုက်နာပါမည်ဟု အတည်ပြုပြီး"
-                    >
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span className="truncate">သိရှိ လိုက်နာပါမည်</span>
-                    </button>
-                  )}
-
-                  {(currentUser.role === 'admin' || currentUser.role === 'co_admin') && (
-                    <>
-                      {currentUser.role === 'admin' && (
+                      {currentUser.role === 'student' && currentUser.rulesAccepted && (
                         <button
-                          onClick={() => setShowAuditLogModal(true)}
-                          className="neu-btn flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 text-amber-800 dark:text-amber-300 text-xs font-bold rounded-xl cursor-pointer border border-amber-500/20 sm:flex-1 lg:flex-initial"
-                          title="Admin နှင့် Co-Admin တို့၏ လုပ်ဆောင်ချက် မှတ်တမ်းအားလုံးကို စစ်ဆေးရန်"
+                          type="button"
+                          onClick={() => setShowRulesModal(true)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold cursor-pointer hover:underline"
+                          title="သင်တန်းစည်းကမ်းချက်များကို သိရှိလိုက်နာပါမည်ဟု အတည်ပြုပြီး"
                         >
-                          <History className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                          <span className="truncate">Audit Log</span>
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>စည်းကမ်းချက် အတည်ပြုပြီး</span>
                         </button>
                       )}
+                    </div>
+
+                    <h1 className="text-base sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate mt-1">
+                      {currentUser.name}
+                    </h1>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
+                      @{currentUser.username} · {courses.length} Active {courses.length === 1 ? 'Classroom' : 'Classrooms'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Primary Admin / Co-Admin Management Suite & Sign Out */}
+                <div className="flex flex-wrap items-center gap-2 self-stretch lg:self-center shrink-0">
+                  {(currentUser.role === 'admin' || currentUser.role === 'co_admin') && (
+                    <>
+                      <button
+                        onClick={() => setShowCreateCourseModal(true)}
+                        className="neu-btn-indigo flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 text-white text-xs font-extrabold rounded-2xl cursor-pointer shadow-xs"
+                      >
+                        <Plus className="w-4 h-4 shrink-0" />
+                        <span>Create Class</span>
+                      </button>
 
                       <button
                         onClick={() => setShowStudentDirectoryModal(true)}
-                        className="neu-btn flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 text-slate-800 dark:text-slate-100 text-xs font-bold rounded-xl cursor-pointer sm:flex-1 lg:flex-initial"
+                        className="neu-btn flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-slate-800 dark:text-slate-100 text-xs font-extrabold rounded-2xl cursor-pointer"
                       >
                         <Users className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                        <span className="truncate">Manage Users</span>
+                        <span>Manage Users</span>
                       </button>
 
-                      <button
-                        onClick={() => setShowCreateCourseModal(true)}
-                        className="neu-btn-indigo flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 text-white text-xs font-bold rounded-xl cursor-pointer sm:flex-1 lg:flex-initial"
-                      >
-                        <Plus className="w-4 h-4 shrink-0" />
-                        <span className="truncate">Create Class</span>
-                      </button>
+                      {currentUser.role === 'admin' && (
+                        <button
+                          onClick={() => setShowAuditLogModal(true)}
+                          className="neu-btn flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-amber-800 dark:text-amber-300 text-xs font-extrabold rounded-2xl cursor-pointer border border-amber-500/20"
+                          title="Admin နှင့် Co-Admin တို့၏ လုပ်ဆောင်ချက် မှတ်တမ်းအားလုံးကို စစ်ဆေးရန်"
+                        >
+                          <History className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                          <span>Audit Log</span>
+                        </button>
+                      )}
                     </>
                   )}
+
+                  <button
+                    onClick={handleLogout}
+                    className="neu-btn flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-rose-700 dark:text-rose-300 text-xs font-extrabold rounded-2xl cursor-pointer ml-auto lg:ml-0"
+                  >
+                    <LogOut className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                    <span>Sign Out</span>
+                  </button>
                 </div>
+              </div>
+
+              {/* Bottom Row: Segmented Academic Toolkit Dock (5 Core Student & Faculty Utilities) */}
+              <div className="premium-tab-dock p-1.5 rounded-2xl grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowGuideModal(true)}
+                  className="group flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-white/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800/90 border border-white/80 dark:border-slate-800 transition-all cursor-pointer text-left"
+                  title="Classroom အသုံးပြုနည်း (User Guide)"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                    <HelpCircle className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                      အသုံးပြုနည်း Guide
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      Classroom လမ်းညွှန်
+                    </div>
+                  </div>
+                </button>
 
                 <button
-                  onClick={handleLogout}
-                  className={`neu-btn ${
-                    currentUser.role === 'co_admin' ||
-                    (currentUser.role === 'student' && currentUser.rulesAccepted)
-                      ? 'col-span-2 sm:col-span-1'
-                      : ''
-                  } flex items-center justify-center gap-1.5 px-4 py-2.5 text-rose-700 dark:text-rose-300 text-xs font-bold rounded-xl cursor-pointer shrink-0`}
+                  type="button"
+                  onClick={() => setShowRulesModal(true)}
+                  className="group flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-white/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800/90 border border-white/80 dark:border-slate-800 transition-all cursor-pointer text-left"
                 >
-                  <LogOut className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                  <span>Sign Out</span>
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                    <ScrollText className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                      စည်းကမ်းချက်များ
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      Academy Rules
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowDigitalIdCardModal(true)}
+                  className="group flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-white/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800/90 border border-white/80 dark:border-slate-800 transition-all cursor-pointer text-left"
+                  title="ဒစ်ဂျစ်တယ် ကျောင်းသား/ဆရာ သက်သေခံကတ်ပြား (Digital Academic ID Card)"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-700 text-white flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                    <Award className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                      Digital ID ကတ်
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      ကျောင်းသားကတ်ပြား
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowStudyNotebookModal(true)}
+                  className="group flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-white/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800/90 border border-white/80 dark:border-slate-800 transition-all cursor-pointer text-left"
+                  title="ကိုယ်ပိုင် မှတ်စုစာအုပ်ငယ် (Personal Study Notebook)"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                    <NotebookPen className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                      မှတ်စုစာအုပ်
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      Study Notebook
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTelegramHotlineModal(true)}
+                  className="col-span-2 sm:col-span-1 group flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-white/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800/90 border border-white/80 dark:border-slate-800 transition-all cursor-pointer text-left"
+                  title="✈️ Telegram Hotline Channel (Classroom Error သို့မဟုတ် အကောင့်အခက်အခဲရှိပါက ဆက်သွယ်ရန်)"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                    <Send className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                      Telegram Hotline
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      အကူအညီ ရယူရန်
+                    </div>
+                  </div>
                 </button>
               </div>
             </div>
 
-            {/* Side-by-Side Premium Hub: စွမ်းအား Website & Library စာကြည့်တိုက် (Always Side-by-Side on Mobile, Tablet & Desktop) */}
-            <div className="grid grid-cols-2 gap-2.5 sm:gap-4 items-stretch">
+            {/* Side-by-Side Premium Hub: စွမ်းအား Website & Library စာကြည့်တိုက် */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 items-stretch">
               {/* 1. စွမ်းအားသင်တန်း တရားဝင် ဝက်ဘ်ဆိုဒ် (Official Website) */}
               <div
                 onClick={() => setShowWebsiteModal(true)}
-                className="neu-raised rounded-2xl p-3 sm:px-5 sm:py-4 flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-3.5 border border-emerald-500/30 hover:border-emerald-500/60 transition-all cursor-pointer group min-w-0 h-full"
+                className="neu-card-interactive rounded-3xl p-4 sm:px-5 sm:py-4 flex items-center justify-between gap-3.5 border border-emerald-500/30 hover:border-emerald-500/60 transition-all cursor-pointer group min-w-0"
               >
-                <div className="flex items-start sm:items-center gap-2.5 sm:gap-3.5 min-w-0">
-                  <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
-                    <Globe className="w-4 h-4 sm:w-5 sm:h-5" />
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
+                    <Globe className="w-5 h-5" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-snug truncate">
-                        စွမ်းအား Website
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                        စွမ်းအား Official Website
                       </h3>
-                      <span className="hidden sm:inline-block text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-                        Official Web
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                        Web Portal
                       </span>
                     </div>
-                    <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                       www.swanarhacademy.com · သင်တန်းအချက်အလက်များ
                     </p>
                   </div>
@@ -1371,32 +1460,32 @@ export default function App() {
                     e.stopPropagation();
                     setShowWebsiteModal(true);
                   }}
-                  className="mt-auto md:mt-0 w-full md:w-auto px-2.5 sm:px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-xs"
+                  className="px-3.5 py-2 rounded-xl neu-btn-emerald font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
                 >
-                  <Globe className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Website ဖွင့်ရန်</span>
+                  <span>ဖွင့်ရန်</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                 </button>
               </div>
 
               {/* 2. စွမ်းအား ဒစ်ဂျစ်တယ် စာကြည့်တိုက် (Grand Digital Library) */}
               <div
                 onClick={() => setShowLibraryModal(true)}
-                className="neu-raised rounded-2xl p-3 sm:px-5 sm:py-4 flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-3.5 border border-amber-500/35 hover:border-amber-500/65 transition-all cursor-pointer group min-w-0 h-full"
+                className="neu-card-interactive rounded-3xl p-4 sm:px-5 sm:py-4 flex items-center justify-between gap-3.5 border border-indigo-500/30 hover:border-indigo-500/60 transition-all cursor-pointer group min-w-0"
               >
-                <div className="flex items-start sm:items-center gap-2.5 sm:gap-3.5 min-w-0">
-                  <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-gradient-to-br from-amber-500 to-indigo-700 text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
-                    <BookOpen className="w-4 h-4 sm:w-5 sm:h-5" />
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-amber-500 via-orange-500 to-indigo-700 text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
+                    <BookOpen className="w-5 h-5" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 leading-snug truncate">
                         Library စာကြည့်တိုက်
                       </h3>
-                      <span className="hidden sm:inline-block text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300">
                         Digital Hub
                       </span>
                     </div>
-                    <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                       eBooks · စာရှည်မှတ်စု · YouTube & TikTok ဗီဒီယိုများ
                     </p>
                   </div>
@@ -1407,10 +1496,10 @@ export default function App() {
                     e.stopPropagation();
                     setShowLibraryModal(true);
                   }}
-                  className="mt-auto md:mt-0 w-full md:w-auto px-2.5 sm:px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-xs"
+                  className="px-3.5 py-2 rounded-xl neu-btn-indigo font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
                 >
+                  <span>ဖွင့်ရန်</span>
                   <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">စာကြည့်တိုက် ဖွင့်ရန်</span>
                 </button>
               </div>
             </div>

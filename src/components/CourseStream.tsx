@@ -691,7 +691,7 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
         </div>
       )}
 
-      {/* Course Banner Hero — Full Unobstructed 4:1 Google Classroom Header Photo for Mobile, Computer & Web */}
+      {/* Course Banner Hero — Full Unobstructed 4:1 Google Classroom Header Photo with Executive Summary Strip */}
       <div className="neu-card rounded-3xl p-3 sm:p-4 overflow-hidden">
         {/* Pure 4:1 Header Image Container (1000 × 250 proportion on all devices, 100% bright & clear) */}
         <div
@@ -734,36 +734,24 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
           )}
         </div>
 
-        {/* Dedicated Course Title & Metadata Bar below Header Photo (Never covers the photo on mobile or desktop) */}
-        <div className="pt-4 pb-1 px-2 sm:px-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-mono text-indigo-600 dark:text-indigo-400">
-              <span className="font-bold neu-inset-sm px-2.5 py-0.5 rounded-lg">
-                {course.code}
+        {/* Sleek Course Description & Live Stream Status Bar below Header Photo */}
+        <div className="pt-3.5 pb-0.5 px-2 sm:px-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2 min-w-0 flex-1">
+            {course.description}
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 shrink-0">
+            <span className="neu-inset-sm px-2.5 py-1 rounded-xl font-medium">
+              ကျောင်းသား <strong className="font-mono text-slate-900 dark:text-white tabular-nums">{course.enrolledStudentIds.length}</strong> ဦး
+            </span>
+            <span className="neu-inset-sm px-2.5 py-1 rounded-xl font-semibold text-amber-700 dark:text-amber-400">
+              📌 Pinned: <span className="font-mono tabular-nums">{pinnedPosts.length}/3</span>
+            </span>
+            {isInstructor && scheduledPosts.length > 0 && (
+              <span className="neu-inset-sm px-2.5 py-1 rounded-xl font-semibold text-indigo-600 dark:text-indigo-400">
+                ⏰ Scheduled: <span className="font-mono tabular-nums">{scheduledPosts.length}</span>
               </span>
-              <span>·</span>
-              <span className="font-semibold text-slate-700 dark:text-slate-300">{course.batch}</span>
-              <span>·</span>
-              <span className="text-slate-500 dark:text-slate-400">{course.section}</span>
-            </div>
-
-            <h1 className="text-base sm:text-xl md:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-snug">
-              {course.title}
-            </h1>
-
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
-              <span>Instructor: <strong className="text-slate-800 dark:text-slate-200">{course.instructorName}</strong></span>
-              <span>·</span>
-              <span>Enrolled Students: <strong className="text-slate-800 dark:text-slate-200">{course.enrolledStudentIds.length}</strong></span>
-              <span>·</span>
-              <span className="text-amber-600 dark:text-amber-400 font-semibold">📌 Pinned: {pinnedPosts.length}/3</span>
-              {isInstructor && scheduledPosts.length > 0 && (
-                <>
-                  <span>·</span>
-                  <span className="text-indigo-600 dark:text-indigo-400 font-semibold">⏰ Scheduled: {scheduledPosts.length}</span>
-                </>
-              )}
-            </div>
+            )}
           </div>
         </div>
       </div>
