@@ -17,6 +17,54 @@
       window.__pwaDeferredPrompt = null;
       window.__swanarhMounted = false;
 
+      // Prevent Vite 8 dev client (@vite/client) from opening a failing vite-hmr WebSocket in Cloud Run preview environments
+      (function () {
+        try {
+          var NativeWebSocket = window.WebSocket;
+          if (typeof NativeWebSocket === 'function') {
+            var WrappedWebSocket = function (url, protocols) {
+              var urlStr = String(url || '');
+              var protoStr = Array.isArray(protocols) ? protocols.join(',') : String(protocols || '');
+              if (protoStr.indexOf('vite-hmr') !== -1 || protoStr.indexOf('vite-ping') !== -1 || urlStr.indexOf(':24678') !== -1) {
+                var dummyTarget = document.createDocumentFragment();
+                return {
+                  url: urlStr,
+                  protocol: protoStr,
+                  readyState: 1,
+                  OPEN: 1,
+                  CLOSED: 3,
+                   send: function () {},
+                  close: function () {},
+                  addEventListener: function (type, listener, options) {
+                    if (type === 'open' && typeof listener === 'function') {
+                      setTimeout(function () {
+                        try {
+                          listener(new Event('open'));
+                        } catch (e) {}
+                      }, 0);
+                      return;
+                    }
+                    dummyTarget.addEventListener(type, listener, options);
+                  },
+                  removeEventListener: function (type, listener, options) {
+                    dummyTarget.removeEventListener(type, listener, options);
+                  }
+                };
+              }
+              return protocols !== undefined
+                ? new NativeWebSocket(url, protocols)
+                : new NativeWebSocket(url);
+            };
+            WrappedWebSocket.prototype = NativeWebSocket.prototype;
+            WrappedWebSocket.CONNECTING = NativeWebSocket.CONNECTING;
+            WrappedWebSocket.OPEN = NativeWebSocket.OPEN;
+            WrappedWebSocket.CLOSING = NativeWebSocket.CLOSING;
+            WrappedWebSocket.CLOSED = NativeWebSocket.CLOSED;
+            window.WebSocket = WrappedWebSocket;
+          }
+        } catch (e) {}
+      })();
+
       // Suppress benign Vite HMR WebSocket unhandled rejections in Cloud Run preview environments
       window.addEventListener('unhandledrejection', function (event) {
         try {
@@ -27,6 +75,7 @@
             msg.indexOf('failed to connect to websocket') !== -1
           ) {
             event.preventDefault();
+            event.stopImmediatePropagation();
           }
         } catch (e) {}
       });

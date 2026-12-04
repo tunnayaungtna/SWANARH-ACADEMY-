@@ -94,12 +94,35 @@ function syncGhPagesBundlePlugin(): Plugin {
   };
 }
 
+function disableViteHmrWebSocketPlugin(): Plugin {
+  return {
+    name: 'disable-vite-hmr-ws',
+    enforce: 'post',
+    transform(code, id) {
+      if (id.includes('vite/dist/client/client.mjs') || id.includes('@vite/client')) {
+        return code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled in Cloud Run */'
+          )
+          .replace(
+            'console.error(`[vite] failed to connect to websocket (${e}). `);',
+            ''
+          )
+          .replace('throw e;', 'return;');
+      }
+      return null;
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
     base: '/',
     plugins: [
       react(),
       tailwindcss(),
+      disableViteHmrWebSocketPlugin(),
       syncGhPagesBundlePlugin(),
     ],
     build: {
@@ -118,8 +141,9 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio Cloud Run environment to prevent WebSocket connection errors.
-      hmr: false,
+      // HMR and internal WS are disabled in AI Studio Cloud Run environment to prevent WebSocket connection errors.
+      hmr: false as const,
+      ws: false as const,
       watch: null,
     },
   };
