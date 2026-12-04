@@ -243,6 +243,7 @@ function applyActiveProjectHeaders(
   }
   return {
     ...init,
+    cache: 'no-store',
     headers,
   };
 }
@@ -266,6 +267,7 @@ async function fetchSingleRouteWithTimeout(
   try {
     const res = await fetch(url, {
       ...init,
+      cache: 'no-store',
       signal: controller.signal,
     });
     if (
@@ -1380,6 +1382,10 @@ export class SupabaseService {
       clearTimeout(this.hiddenDisconnectTimer);
       this.hiddenDisconnectTimer = null;
     }
+    if (this.realtimeReconnectTimer) {
+      clearTimeout(this.realtimeReconnectTimer);
+      this.realtimeReconnectTimer = null;
+    }
     this.isRealtimeChannelSubscribed = false;
     this.activeRealtimeChannelRole = null;
     if (this.activeRealtimeChannel) {
@@ -1392,9 +1398,24 @@ export class SupabaseService {
     }
   }
 
-  static resumeRealtimeConnection(): void {
+  static resumeRealtimeConnection(forceRecycle: boolean = false): void {
     const currentRole = this.getLoggedUserRole();
-    if (this.activeRealtimeChannel && this.activeRealtimeChannelRole !== currentRole) {
+    const now = Date.now();
+    const wasHiddenLongEnough =
+      this.lastHiddenAtMs > 0 && now - this.lastHiddenAtMs >= 1500;
+    this.lastHiddenAtMs = 0;
+
+    if (forceRecycle || wasHiddenLongEnough) {
+      this.invalidateClientCache();
+    }
+
+    if (
+      this.activeRealtimeChannel &&
+      (forceRecycle ||
+        wasHiddenLongEnough ||
+        !this.isRealtimeChannelSubscribed ||
+        this.activeRealtimeChannelRole !== currentRole)
+    ) {
       this.pauseRealtimeConnection();
     }
     if (!this.activeRealtimeChannel && this.realtimeListeners.size > 0) {
@@ -1405,6 +1426,8 @@ export class SupabaseService {
   private static isRealtimeChannelSubscribed = false;
   private static activeRealtimeChannelRole: UserRole | null = null;
   private static queuedRealtimePayloads: Record<string, unknown>[] = [];
+  private static lastHiddenAtMs = 0;
+  private static realtimeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   private static ensureRealtimeChannel(): void {
     if (typeof window === 'undefined') return;
@@ -1447,6 +1470,7 @@ export class SupabaseService {
       this.visibilityListenerRegistered = true;
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
+          this.lastHiddenAtMs = Date.now();
           if (this.hiddenDisconnectTimer) clearTimeout(this.hiddenDisconnectTimer);
           // Keep Pro Plan Realtime WebSocket connected for 10 minutes in background tabs so switching tabs is instant
           this.hiddenDisconnectTimer = setTimeout(() => {
@@ -1463,6 +1487,19 @@ export class SupabaseService {
           this.resumeRealtimeConnection();
         }
       });
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pagehide', () => {
+          this.lastHiddenAtMs = Date.now();
+        });
+        window.addEventListener('pageshow', (ev) => {
+          if ((ev as PageTransitionEvent).persisted || this.lastHiddenAtMs > 0) {
+            this.resumeRealtimeConnection(true);
+          }
+        });
+        window.addEventListener('online', () => {
+          this.resumeRealtimeConnection(true);
+        });
+      }
     }
     // Never open a Supabase Realtime WebSocket connection on the logged-out Login screen!
     const activeRole = this.getLoggedUserRole();
@@ -1785,6 +1822,33 @@ export class SupabaseService {
             }
           } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
             this.isRealtimeChannelSubscribed = false;
+            if (this.activeRealtimeChannel === ch) {
+              try {
+                supabase.removeChannel(ch).catch(() => {});
+              } catch {
+                // ignore
+              }
+              this.activeRealtimeChannel = null;
+              this.activeRealtimeChannelRole = null;
+            }
+            if (
+              typeof document !== 'undefined' &&
+              document.visibilityState !== 'hidden' &&
+              this.realtimeListeners.size > 0
+            ) {
+              if (this.realtimeReconnectTimer) clearTimeout(this.realtimeReconnectTimer);
+              this.realtimeReconnectTimer = setTimeout(() => {
+                this.realtimeReconnectTimer = null;
+                if (
+                  typeof document !== 'undefined' &&
+                  document.visibilityState !== 'hidden' &&
+                  !this.activeRealtimeChannel &&
+                  this.realtimeListeners.size > 0
+                ) {
+                  this.ensureRealtimeChannel();
+                }
+              }, 1500);
+            }
           }
         });
       this.activeRealtimeChannel = ch;
@@ -2498,19 +2562,8 @@ export class SupabaseService {
         this.savedBytesTotal =
           typeof parsedStats.savedBytes === 'number' ? parsedStats.savedBytes : 0;
       }
-      const rawQueries = localStorage.getItem(this.QUERY_CACHE_STORAGE_KEY);
-      if (rawQueries) {
-        const parsedQueries = JSON.parse(rawQueries) as Record<
-          string,
-          { data: unknown; expiresAt: number; savedBytesEstimate: number }
-        >;
-        const now = Date.now();
-        Object.entries(parsedQueries).forEach(([k, entry]) => {
-          if (entry && typeof entry.expiresAt === 'number' && entry.expiresAt > now) {
-            this.clientQueryCache.set(k, entry);
-          }
-        });
-      }
+      // Always purge any legacy persisted query JSON cache from localStorage so iOS/Android/Desktop never boot with stale table snapshots
+      localStorage.removeItem(this.QUERY_CACHE_STORAGE_KEY);
     } catch {
       // Ignore malformed localStorage cache
     }
@@ -2574,28 +2627,13 @@ export class SupabaseService {
     } catch {
       // ignore
     }
+    // Cap in-memory query deduplication cache to max 3.5 seconds so background/wake-up polls on iOS & all OSes always fetch fresh rows
+    const safeBurstTtlMs = Math.min(ttlMs, 3500);
     this.clientQueryCache.set(key, {
       data,
-      expiresAt: Date.now() + ttlMs,
+      expiresAt: Date.now() + safeBurstTtlMs,
       savedBytesEstimate: byteEstimate,
     });
-    if (typeof window !== 'undefined' && byteEstimate < 180_000) {
-      try {
-        const persistedObj: Record<
-          string,
-          { data: unknown; expiresAt: number; savedBytesEstimate: number }
-        > = {};
-        const now = Date.now();
-        this.clientQueryCache.forEach((val, k) => {
-          if (val.expiresAt > now && val.savedBytesEstimate < 90_000) {
-            persistedObj[k] = val;
-          }
-        });
-        localStorage.setItem(this.QUERY_CACHE_STORAGE_KEY, JSON.stringify(persistedObj));
-      } catch {
-        // ignore quota errors
-      }
-    }
   }
 
   /**

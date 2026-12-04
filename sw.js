@@ -1,4 +1,4 @@
-const CACHE_NAME = 'swanarh-classroom-v20';
+const CACHE_NAME = 'swanarh-classroom-v22';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -19,12 +19,13 @@ function fetchWithTimeout(request, timeoutMs, fetchOptions) {
     }, timeoutMs);
 
     const opts = Object.assign(
-      {},
+      { cache: 'no-store' },
       fetchOptions || {},
       controller ? { signal: controller.signal } : {}
     );
 
-    fetch(request, opts)
+    const targetUrl = typeof request === 'string' ? request : request.url;
+    fetch(targetUrl, opts)
       .then((res) => {
         clearTimeout(timer);
         resolve(res);

@@ -142,17 +142,49 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
         onRefresh();
       }
     });
-    ClassroomDB.syncPrivateNotesFromCloud(false).then((changed) => {
+    ClassroomDB.syncPrivateNotesFromCloud(true).then((changed) => {
+      if (mounted && changed) {
+        setLiveTick((t) => t + 1);
+        onRefresh();
+      }
+    });
+    ClassroomDB.pullFromSupabase({
+      force: true,
+      tables: ['posts', 'courses', 'notifications'],
+    }).then((changed) => {
       if (mounted && changed) {
         setLiveTick((t) => t + 1);
         onRefresh();
       }
     });
 
-    const attTimer = setInterval(() => syncCourseLiveState(false), 15_000);
+    const attTimer = setInterval(() => syncCourseLiveState(false), 12_000);
+    const streamTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        ClassroomDB.pullFromSupabase({
+          force: true,
+          tables: ['posts', 'courses', 'notifications'],
+        }).then((changed) => {
+          if (mounted && changed) {
+            setLiveTick((t) => t + 1);
+            onRefresh();
+          }
+        });
+      }
+    }, 15_000);
     const quizTimer = setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        ClassroomDB.syncQuizzesFromCloud(false).then((changed) => {
+        ClassroomDB.syncQuizzesFromCloud(true).then((changed) => {
+          if (mounted && changed) {
+            setLiveTick((t) => t + 1);
+            onRefresh();
+          }
+        });
+      }
+    }, 20_000);
+    const notesTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        ClassroomDB.syncPrivateNotesFromCloud(true).then((changed) => {
           if (mounted && changed) {
             setLiveTick((t) => t + 1);
             onRefresh();
@@ -160,16 +192,6 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
         });
       }
     }, 25_000);
-    const notesTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        ClassroomDB.syncPrivateNotesFromCloud(false).then((changed) => {
-          if (mounted && changed) {
-            setLiveTick((t) => t + 1);
-            onRefresh();
-          }
-        });
-      }
-    }, 30_000);
 
     const handleCheckInSyncState = () => {
       if (!mounted) return;
@@ -187,6 +209,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
       mounted = false;
       if (toastTimer) clearTimeout(toastTimer);
       clearInterval(attTimer);
+      clearInterval(streamTimer);
       clearInterval(quizTimer);
       clearInterval(notesTimer);
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
@@ -227,7 +250,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
         ClassroomDB.syncAttendanceFromCloud(true).then((attUpdated) => {
           if (attUpdated) onRefresh();
         });
-        ClassroomDB.pullFromSupabase({ background: true }).then((updated) => {
+        ClassroomDB.pullFromSupabase({ force: true, background: true }).then((updated) => {
           if (updated) onRefresh();
         });
       }

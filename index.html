@@ -74,12 +74,15 @@
           if ('caches' in window) {
             caches.keys().then(function (keys) {
               keys.forEach(function (key) {
-                if (key !== 'swanarh-classroom-v20') {
+                if (key !== 'swanarh-classroom-v22') {
                   caches.delete(key).catch(function () {});
                 }
               });
             }).catch(function () {});
           }
+          try {
+            localStorage.removeItem('classroom_os_query_cache_v3_apuyokqz');
+          } catch (e) {}
           if ('serviceWorker' in navigator) {
             navigator.serviceWorker.getRegistrations().then(function (registrations) {
               registrations.forEach(function (reg) {
@@ -98,6 +101,9 @@
               .then(function (reg) {
                 reg.update().catch(function () {});
                 if (reg.waiting) {
+                  try {
+                    reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                  } catch (e) {}
                   window.dispatchEvent(new Event('sw-update-available'));
                 }
                 reg.addEventListener('updatefound', function () {
@@ -105,9 +111,21 @@
                   if (newWorker) {
                     newWorker.addEventListener('statechange', function () {
                       if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                        try {
+                          newWorker.postMessage({ type: 'SKIP_WAITING' });
+                        } catch (e) {}
                         window.dispatchEvent(new Event('sw-update-available'));
                       }
                     });
+                  }
+                });
+                // iOS Standalone PWA & Safari BFCache support: check for SW update whenever app is shown or resumed
+                window.addEventListener('pageshow', function () {
+                  reg.update().catch(function () {});
+                });
+                document.addEventListener('visibilitychange', function () {
+                  if (document.visibilityState === 'visible') {
+                    reg.update().catch(function () {});
                   }
                 });
               })
@@ -150,7 +168,7 @@
         if (window.__swanarhMounted || window.__staticBundleLoaded) return;
         window.__staticBundleLoaded = true;
         try {
-          var bust = 'v20_' + Math.floor(Date.now() / 60000);
+          var bust = 'v22_' + Math.floor(Date.now() / 60000);
           var link = document.createElement('link');
           link.rel = 'stylesheet';
           link.href = '/gh-pages/app.css?v=' + bust;

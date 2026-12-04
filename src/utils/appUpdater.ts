@@ -1,7 +1,7 @@
 import { ClassroomDB } from '../services/storage';
 
-export const APP_VERSION_LABEL = 'v21.1';
-export const ACTIVE_SW_CACHE_NAME = 'swanarh-classroom-v21';
+export const APP_VERSION_LABEL = 'v22.0';
+export const ACTIVE_SW_CACHE_NAME = 'swanarh-classroom-v22';
 
 /**
  * Performs a fast, non-destructive live update of both Classroom Cloud Data (Supabase)

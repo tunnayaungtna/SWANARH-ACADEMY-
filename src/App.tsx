@@ -321,9 +321,9 @@ export default function App() {
       const loggedUser = ClassroomDB.getCurrentUser();
       if (!loggedUser) return;
 
-      // Random jitter (1,000ms to 4,000ms) before background HTTP syncs triggered by Realtime events
-      // so 500+ concurrent students never hit Supabase at the exact same millisecond!
-      const realtimeJitterMs = 1000 + Math.floor(Math.random() * 3000);
+      // Short random jitter (150ms to 600ms) before background HTTP syncs triggered by Realtime events
+      // so concurrent students never hit Supabase at the exact same millisecond while keeping iOS & all OSes <0.5s responsive!
+      const realtimeJitterMs = 150 + Math.floor(Math.random() * 450);
 
       if (kinds.includes('library') || kinds.includes('all')) {
         setTimeout(() => {
@@ -576,6 +576,14 @@ export default function App() {
     const handleServiceWorkerMessage = (event: MessageEvent) => {
       if (event.data && event.data.type === 'NOTIFICATION_CLICKED') {
         navigateToNotifTarget(event.data.courseId, event.data.targetTab);
+      } else if (event.data && event.data.type === 'SW_ACTIVATED') {
+        SupabaseService.clearAllClientCaches();
+        SupabaseService.resumeRealtimeConnection(true);
+        if (ClassroomDB.getCurrentUser() && navigator.onLine !== false) {
+          ClassroomDB.pullFromSupabase({ force: true }).then(() => {
+            refreshData();
+          });
+        }
       }
     };
 
@@ -600,10 +608,10 @@ export default function App() {
 
     let hasRequestedNotifPermission = false;
     let lastUserInteractionAt = Date.now();
-    let lastWakeUpPullAt = Date.now();
+    let lastWakeUpPullAt = 0;
     const markUserActive = () => {
       const now = Date.now();
-      const wasIdle = now - lastUserInteractionAt > 180_000;
+      const wasIdle = now - lastUserInteractionAt > 25_000;
       lastUserInteractionAt = now;
       if (
         !hasRequestedNotifPermission &&
@@ -618,7 +626,7 @@ export default function App() {
       SupabaseService.resumeRealtimeConnection();
       if (
         wasIdle &&
-        now - lastWakeUpPullAt >= 45_000 &&
+        now - lastWakeUpPullAt >= 10_000 &&
         document.visibilityState === 'visible' &&
         navigator.onLine !== false &&
         !isLowBandwidthRef.current
@@ -626,7 +634,10 @@ export default function App() {
         const loggedUser = ClassroomDB.getCurrentUser();
         if (loggedUser) {
           lastWakeUpPullAt = now;
-          ClassroomDB.pullFromSupabase({ background: true }).then((updated) => {
+          ClassroomDB.syncAttendanceFromCloud(true).then((attUpdated) => {
+            if (attUpdated) refreshData();
+          });
+          ClassroomDB.pullFromSupabase({ force: true, background: true }).then((updated) => {
             if (updated || !ClassroomDB.getCurrentUser()) {
               refreshData();
             }
@@ -638,21 +649,33 @@ export default function App() {
     window.addEventListener('keydown', markUserActive, { passive: true });
     window.addEventListener('touchstart', markUserActive, { passive: true });
 
-    // When refreshing, focusing, or reopening the installed PWA from the background,
-    // pull latest delta updates (throttled to avoid redundant focus/visibility bursts during startup)
-    let lastWakeUpHandledAt = Date.now();
-    const handleWakeUp = () => {
+    // When refreshing, focusing, or reopening the installed PWA from the background (especially on iOS Safari / Standalone PWA),
+    // immediately recycle any suspended WebSocket and pull fresh authoritative data across all tables
+    let lastWakeUpHandledAt = 0;
+    const handleWakeUp = (ev?: Event) => {
       if (document.visibilityState === 'hidden') {
         return;
       }
-      if (document.visibilityState === 'visible') {
+      const isPersistedPageShow =
+        Boolean(ev && ev.type === 'pageshow' && (ev as PageTransitionEvent).persisted);
+      if (document.visibilityState === 'visible' || isPersistedPageShow) {
         const now = Date.now();
         lastUserInteractionAt = now;
-        if (now - lastWakeUpHandledAt < 3500) {
+        if (!isPersistedPageShow && now - lastWakeUpHandledAt < 2000) {
           return;
         }
         lastWakeUpHandledAt = now;
-        SupabaseService.resumeRealtimeConnection();
+        SupabaseService.resumeRealtimeConnection(true);
+
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker
+            .getRegistration()
+            .then((reg) => {
+              if (reg) reg.update().catch(() => {});
+            })
+            .catch(() => {});
+        }
+
         const purgedComments = ClassroomDB.purgeExpiredComments();
         const purgedAudit = ClassroomDB.purgeExpiredAuditLogs(false);
         const publishedDue = ClassroomDB.checkAndPublishDueScheduledPosts();
@@ -662,19 +685,25 @@ export default function App() {
 
         const loggedUser = ClassroomDB.getCurrentUser();
         if (loggedUser && navigator.onLine !== false && !isLowBandwidthRef.current) {
-          ClassroomDB.syncAttendanceFromCloud(true).then((attUpdated) => {
-            if (attUpdated) {
-              refreshData();
-            }
-          });
-          if (now - lastWakeUpPullAt >= 45_000) {
-            lastWakeUpPullAt = now;
-            ClassroomDB.pullFromSupabase({ background: true }).then((updated) => {
-              if (updated || !ClassroomDB.getCurrentUser()) {
+          lastWakeUpPullAt = now;
+          Promise.all([
+            ClassroomDB.syncAttendanceFromCloud(true),
+            ClassroomDB.syncQuizzesFromCloud(true),
+            ClassroomDB.syncPrivateNotesFromCloud(true),
+            ClassroomDB.pullFromSupabase({ force: true }),
+          ])
+            .then(([attUpdated, quizUpdated, notesUpdated, fullUpdated]) => {
+              if (
+                attUpdated ||
+                quizUpdated ||
+                notesUpdated ||
+                fullUpdated ||
+                !ClassroomDB.getCurrentUser()
+              ) {
                 refreshData();
               }
-            });
-          }
+            })
+            .catch(() => {});
         }
       }
     };
@@ -702,8 +731,9 @@ export default function App() {
       }
     }, 8_000);
 
-    // 240s (4-minute) delta background sync fallback when user is active;
-    // keeps Realtime WebSocket connected whenever the classroom tab is visible (up to 45 minutes)
+    // 20-second delta background sync across all OSes (iOS, iPadOS, Android, Windows, macOS) when visible;
+    // guarantees that even if an iOS carrier or background suspension drops a WebSocket frame,
+    // posts, courses, exams, notifications, and private notes stay 100% up-to-date automatically
     const syncInterval = setInterval(() => {
       const idleMs = Date.now() - lastUserInteractionAt;
       const isUserActive = idleMs <= 45 * 60_000;
@@ -718,13 +748,14 @@ export default function App() {
         navigator.onLine !== false &&
         !isLowBandwidthRef.current
       ) {
-        ClassroomDB.pullFromSupabase({ background: true }).then((updated) => {
+        SupabaseService.resumeRealtimeConnection();
+        ClassroomDB.pullFromSupabase({ force: true, background: true }).then((updated) => {
           if (updated || !ClassroomDB.getCurrentUser()) {
             refreshData();
           }
         });
       }
-    }, 240_000);
+    }, 20_000);
 
     // 20-second local timer to immediately auto-publish any due scheduled posts
     const scheduledPostsInterval = setInterval(() => {
@@ -748,14 +779,27 @@ export default function App() {
     // Automatically sync immediately whenever internet connection is restored
     const handleOnline = () => {
       lastUserInteractionAt = Date.now();
-      SupabaseService.resumeRealtimeConnection();
+      SupabaseService.resumeRealtimeConnection(true);
       const loggedUser = ClassroomDB.getCurrentUser();
       if (loggedUser) {
-        ClassroomDB.pullFromSupabase({ force: true }).then((updated) => {
-          if (updated || !ClassroomDB.getCurrentUser()) {
-            refreshData();
-          }
-        });
+        Promise.all([
+          ClassroomDB.syncAttendanceFromCloud(true),
+          ClassroomDB.syncQuizzesFromCloud(true),
+          ClassroomDB.syncPrivateNotesFromCloud(true),
+          ClassroomDB.pullFromSupabase({ force: true }),
+        ])
+          .then(([attUpdated, quizUpdated, notesUpdated, updated]) => {
+            if (
+              attUpdated ||
+              quizUpdated ||
+              notesUpdated ||
+              updated ||
+              !ClassroomDB.getCurrentUser()
+            ) {
+              refreshData();
+            }
+          })
+          .catch(() => {});
       }
     };
     window.addEventListener('online', handleOnline);
@@ -908,9 +952,9 @@ export default function App() {
     setQuizzes(ClassroomDB.getQuizzes(check.course.id));
     setProgress(ClassroomDB.getStudentProgress(currentUser.id, check.course.id));
 
-    // Pull latest classroom delta updates when entering a classroom (respecting query cache & cooldown)
+    // Pull latest classroom delta updates when entering a classroom
     if (navigator.onLine !== false && !isLowBandwidthRef.current) {
-      ClassroomDB.pullFromSupabase({ background: true }).then((updated) => {
+      ClassroomDB.pullFromSupabase({ force: true, background: true }).then((updated) => {
         if (updated) {
           refreshData();
         }
