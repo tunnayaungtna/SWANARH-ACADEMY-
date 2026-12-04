@@ -1368,12 +1368,15 @@ export class ClassroomDB {
     const storedUser = this.getItem<User | null>(STORAGE_KEYS.CURRENT_USER, null);
     if (!storedUser || !storedUser.id) return null;
 
+    // Ensure the actively logged-in user's ID, username, and email are never blocked by stale deletion markers
+    this.unmarkDeletedId(storedUser.id);
+    this.unmarkDeletedUserMeta(storedUser.username, storedUser.email);
+
     let storedSeal = '';
     try {
       storedSeal = localStorage.getItem(STORAGE_KEYS.SESSION_SEAL) || '';
     } catch {
-      this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
-      return null;
+      // ignore storage read error
     }
 
     const storedUserSealValid =
@@ -1391,13 +1394,13 @@ export class ClassroomDB {
           storedSeal
         ));
 
-    // Verify user still exists in database and verify HMAC-SHA256 Session Seal against DevTools role tampering
+    // Look up the user in the local directory (comparing role + id/username/email)
     const allUsers = this.getAllUsers();
     const storedUName = (storedUser.username || '').trim().replace(/^@+/, '').toLowerCase();
     const storedEmail = (storedUser.email || '').trim().toLowerCase();
 
     let freshUser =
-      allUsers.find((u) => u.id === storedUser.id) ||
+      allUsers.find((u) => u.id === storedUser.id && u.role === storedUser.role) ||
       allUsers.find((u) => {
         if (u.role !== storedUser.role) return false;
         const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
@@ -1405,17 +1408,16 @@ export class ClassroomDB {
         if (storedUName && storedUName !== 'user' && uName === storedUName) return true;
         if (storedEmail && uEmail === storedEmail) return true;
         return false;
-      });
+      }) ||
+      allUsers.find((u) => u.id === storedUser.id);
 
-    // Self-heal: if storedUser has a valid cryptographic SESSION_SEAL (not logged out via logout() or forceLocalLogoutWithReason()),
-    // but was temporarily filtered or missing from STORAGE_KEYS.USERS during an Update App & Sync pass, restore storedUser!
-    if (!freshUser && storedUserSealValid) {
-      this.unmarkDeletedId(storedUser.id);
-      this.unmarkDeletedUserMeta(storedUser.username, storedUser.email);
+    // Self-heal: if storedUser exists in CURRENT_USER (meaning the user did NOT click Logout and was NOT kicked via forceLocalLogoutWithReason),
+    // but was temporarily filtered or missing from STORAGE_KEYS.USERS during a page refresh or Update App & Sync pass, restore storedUser!
+    if (!freshUser) {
       const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
       const existingRaw = rawUsers.find((u) => u.id === storedUser.id);
       const restoredUser: User = existingRaw
-        ? { ...existingRaw, ...storedUser, role: storedUser.role }
+        ? { ...existingRaw, ...storedUser, role: existingRaw.role || storedUser.role }
         : { ...storedUser };
       const nextUsers = existingRaw
         ? rawUsers.map((u) => (u.id === storedUser.id ? restoredUser : u))
@@ -1424,7 +1426,8 @@ export class ClassroomDB {
       freshUser = restoredUser;
     }
 
-    if (!freshUser || storedUser.role !== freshUser.role) {
+    // Security check: if storedUser's role in localStorage was tampered with in DevTools to differ from the authoritative user directory record
+    if (storedUser.role !== freshUser.role) {
       this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
       try {
         localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
@@ -1450,32 +1453,23 @@ export class ClassroomDB {
           storedSeal
         ));
 
-    if (!freshUserSealValid && !storedUserSealValid) {
-      // Session or role was tampered with or missing seal in DevTools localStorage!
-      this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
-      try {
-        localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-        localStorage.removeItem(STORAGE_KEYS.SESSION_SEAL);
-      } catch {
-        // ignore
-      }
-      return null;
-    }
-
-    // Keep CURRENT_USER and SESSION_SEAL aligned if freshUser had its canonical ID or username normalized during cloud sync
+    // Keep CURRENT_USER and SESSION_SEAL aligned if freshUser had its canonical ID or username normalized during cloud sync,
+    // or if SESSION_SEAL was missing/evicted while CURRENT_USER is valid and matches freshUser.role.
     if (
       !freshUserSealValid ||
+      !storedUserSealValid ||
       freshUser.id !== storedUser.id ||
       freshUser.username !== storedUser.username
     ) {
       const { password: _p, ...safeSessionUser } = freshUser;
       this.setItem(STORAGE_KEYS.CURRENT_USER, safeSessionUser);
+      const refreshedSeal = computeSessionIntegritySeal(
+        freshUser.id,
+        freshUser.role,
+        freshUser.username
+      );
+      this.setItem(STORAGE_KEYS.SESSION_SEAL, refreshedSeal);
       try {
-        const refreshedSeal = computeSessionIntegritySeal(
-          freshUser.id,
-          freshUser.role,
-          freshUser.username
-        );
         localStorage.setItem(STORAGE_KEYS.SESSION_SEAL, refreshedSeal);
       } catch {
         // ignore
@@ -1489,6 +1483,7 @@ export class ClassroomDB {
   static setCurrentUser(user: User | null): void {
     if (user === null) {
       this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
+      this.memoryCache.delete(STORAGE_KEYS.SESSION_SEAL);
       try {
         localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
         localStorage.removeItem(STORAGE_KEYS.SESSION_SEAL);
@@ -1500,8 +1495,9 @@ export class ClassroomDB {
       this.unmarkDeletedUserMeta(user.username, user.email);
       const { password: _pwd, ...safeSessionUser } = user;
       this.setItem(STORAGE_KEYS.CURRENT_USER, safeSessionUser);
+      const seal = computeSessionIntegritySeal(user.id, user.role, user.username);
+      this.setItem(STORAGE_KEYS.SESSION_SEAL, seal);
       try {
-        const seal = computeSessionIntegritySeal(user.id, user.role, user.username);
         localStorage.setItem(STORAGE_KEYS.SESSION_SEAL, seal);
       } catch {
         // ignore
@@ -1512,6 +1508,7 @@ export class ClassroomDB {
   static logout(): void {
     const storedUser = this.getItem<User | null>(STORAGE_KEYS.CURRENT_USER, null);
     this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
+    this.memoryCache.delete(STORAGE_KEYS.SESSION_SEAL);
     try {
       localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
       localStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
@@ -1551,6 +1548,7 @@ export class ClassroomDB {
 
   private static forceLocalLogoutWithReason(reason: string): void {
     this.memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
+    this.memoryCache.delete(STORAGE_KEYS.SESSION_SEAL);
     try {
       localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
       localStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
@@ -1568,8 +1566,9 @@ export class ClassroomDB {
     alphaNumId: string;
   } {
     const cleanId = (raw || '')
-      .replace(/[\u200B-\u200D\uFEFF]/g, '')
-      .replace(/^(🔑\s*|📧\s*|👤\s*)?(username|email|e-mail|mail|id)\s*[:：=\-]\s*/i, '')
+      .normalize('NFC')
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .replace(/^(🔑\s*|📧\s*|👤\s*)?(username|user\s*id|email|e-mail|mail|id)\s*[:：=\-]\s*/i, '')
       .trim()
       .replace(/^@+/, '')
       .toLowerCase();
@@ -1581,8 +1580,9 @@ export class ClassroomDB {
 
   private static normalizeLoginPassword(raw: string): string {
     return (raw || '')
-      .replace(/[\u200B-\u200D\uFEFF]/g, '')
-      .replace(/^(🔒\s*)?(password|စကားဝှက်)\s*[:：=\-]\s*/i, '')
+      .normalize('NFC')
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .replace(/^(🔒\s*)?(password|စကားဝှက်|လျှို့ဝှက်နံပါတ်)\s*[:：=\-]\s*/i, '')
       .trim();
   }
 
@@ -1604,14 +1604,26 @@ export class ClassroomDB {
 
   private static checkPasswordForUser(user: User, cleanPwd: string): boolean {
     if (!cleanPwd) return false;
-    // If ||PWD_ENC: was missing in Supabase (from the earlier SQL cleanup), accept the user's password and re-bind ||PWD_ENC: on login
+    // If ||PWD_ENC: was missing in Supabase (from an older row without ||PWD_ENC:), accept the user's password and re-bind ||PWD_ENC: on login
     if (!user.password || !user.password.trim()) {
       return cleanPwd.length >= 3;
     }
     if (verifyPassword(cleanPwd, user.password, user.role)) {
       return true;
     }
-    if (user.mustChangePassword && cleanPwd === getDefaultPasswordForRole(user.role)) {
+    // Check NFC-normalized decrypted password in case of Myanmar Unicode composition or invisible whitespace differences
+    const decryptedStored = decryptPassword(user.password, user.role)
+      .normalize('NFC')
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .trim();
+    if (decryptedStored && decryptedStored === cleanPwd) {
+      return true;
+    }
+    // If the account has never completed a password change (!user.passwordChangedAt), also allow the role's default initial password
+    if (
+      (user.mustChangePassword || !user.passwordChangedAt) &&
+      cleanPwd === getDefaultPasswordForRole(user.role)
+    ) {
       return true;
     }
     return false;
@@ -1639,15 +1651,30 @@ export class ClassroomDB {
     const candidateSet = new Set<User>();
 
     for (const u of allUsers) {
-      const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
-      const uEmail = (u.email || '').trim().toLowerCase();
+      const uName = (u.username || '')
+        .normalize('NFC')
+        .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+        .trim()
+        .replace(/^@+/, '')
+        .replace(/\s+/g, '')
+        .toLowerCase();
+      const uEmail = (u.email || '')
+        .normalize('NFC')
+        .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+        .trim()
+        .replace(/\s+/g, '')
+        .toLowerCase();
       const uEmailLocal = uEmail.includes('@') ? uEmail.split('@')[0].trim() : '';
       if (isEmailInput) {
-        if (uEmail === cleanId || uEmail === compactId || (idLocalPart && uName === idLocalPart)) {
+        if (
+          uEmail === cleanId ||
+          uEmail === compactId ||
+          (idLocalPart && (uName === idLocalPart || uEmailLocal === idLocalPart))
+        ) {
           candidateSet.add(u);
         }
       } else {
-        if (uName === cleanId || uName === compactId || uEmailLocal === compactId) {
+        if (uName === cleanId || uName === compactId || uEmailLocal === compactId || uEmail === compactId) {
           candidateSet.add(u);
         }
       }
@@ -1668,18 +1695,52 @@ export class ClassroomDB {
       ? candidates.filter((u) => u.role === expectedRole)
       : candidates;
 
-    // 1. Prefer candidates matching the selected role tab
+    // 1. Strictly verify candidates that match the selected role tab
     for (const candidate of roleMatchedCandidates) {
       if (this.checkPasswordForUser(candidate, cleanPwd)) {
         return { user: candidate };
       }
     }
 
-    // 2. If the user forgot to switch the Role Tab (e.g. Admin/Co-Admin logging in while the default Student tab is selected),
-    // verify against all matching candidates and log them into their actual account role seamlessly
-    for (const candidate of candidates) {
-      if (this.checkPasswordForUser(candidate, cleanPwd)) {
-        return { user: candidate };
+    // 1b. If a roleMatchedCandidate exists in raw local storage with a more recent password (e.g. before cloud sync completed), check it too
+    if (roleMatchedCandidates.length > 0) {
+      const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
+      for (const candidate of roleMatchedCandidates) {
+        const rawMatch = rawUsers.find(
+          (ru) =>
+            ru.role === candidate.role &&
+            (ru.id === candidate.id ||
+              (ru.username &&
+                candidate.username &&
+                ru.username.trim().toLowerCase() === candidate.username.trim().toLowerCase()) ||
+              (ru.email &&
+                candidate.email &&
+                ru.email.trim().toLowerCase() === candidate.email.trim().toLowerCase()))
+        );
+        if (rawMatch && rawMatch.password && this.checkPasswordForUser(rawMatch, cleanPwd)) {
+          const syncedCandidate: User = { ...candidate, password: rawMatch.password };
+          return { user: syncedCandidate };
+        }
+      }
+    }
+
+    // 2. Strict Role Tab Isolation:
+    // If an expectedRole tab (Student, Co-Admin, or Admin) was selected and the account belongs to a DIFFERENT role,
+    // NEVER allow cross-role login! Immediately block and return the explicit role mismatch error.
+    if (expectedRole) {
+      for (const candidate of candidates) {
+        if (candidate.role !== expectedRole && this.checkPasswordForUser(candidate, cleanPwd)) {
+          return {
+            user: null,
+            error: this.getRoleMismatchError(candidate.role, expectedRole),
+          };
+        }
+      }
+      if (roleMatchedCandidates.length === 0 && candidates.length > 0) {
+        return {
+          user: null,
+          error: this.getRoleMismatchError(candidates[0].role, expectedRole),
+        };
       }
     }
 
@@ -1738,6 +1799,12 @@ export class ClassroomDB {
     }
 
     const matched = check.user;
+    if (expectedRole && matched.role !== expectedRole) {
+      return {
+        user: null,
+        error: this.getRoleMismatchError(matched.role, expectedRole),
+      };
+    }
     const localDeviceId = this.getDeviceId();
     const activeDev = matched.activeDeviceId || '';
 
@@ -1816,7 +1883,7 @@ export class ClassroomDB {
       try {
         SupabaseService.upsertProfile(stampedUser, true, {
           silentRealtime: true,
-          sessionLockOnly: stampedUser.role === 'student',
+          sessionLockOnly: stampedUser.role === 'student' && !needsPasswordRestamp,
         }).catch(() => {});
       } catch {
         // ignore
@@ -1846,12 +1913,15 @@ export class ClassroomDB {
     role: UserRole,
     userId: string
   ): string {
+    const cleanExisting = (existingPwd || '').trim();
     const cleanRemote = (remotePwd || '').trim();
+    if (cleanExisting && this.isRecentLocalWrite(userId, 120_000)) {
+      return encryptPassword(cleanExisting, role, userId);
+    }
     if (cleanRemote) {
       return encryptPassword(cleanRemote, role, userId);
     }
-    const cleanExisting = (existingPwd || '').trim();
-    if (cleanExisting && this.isRecentLocalWrite(userId, 120_000)) {
+    if (cleanExisting) {
       return encryptPassword(cleanExisting, role, userId);
     }
     return '';
@@ -1859,19 +1929,19 @@ export class ClassroomDB {
 
   private static mergeRemoteUserIntoLocal(remoteUser: User, deletedSet: Set<string>): void {
     if (!remoteUser || deletedSet.has(remoteUser.id)) return;
-    const localUsers = this.getAllUsers();
-    const remoteUName = (remoteUser.username || '').trim().toLowerCase();
-    const remoteEmail = (remoteUser.email || '').trim().toLowerCase();
+    const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
+    const remoteUName = (remoteUser.username || '').trim().replace(/^@+/, '').replace(/\s+/g, '').toLowerCase();
+    const remoteEmail = (remoteUser.email || '').trim().replace(/\s+/g, '').toLowerCase();
 
-    const idx = localUsers.findIndex((u) => {
+    const idx = rawUsers.findIndex((u) => {
       if (u.id === remoteUser.id) return true;
-      const uName = (u.username || '').trim().toLowerCase();
-      const uEmail = (u.email || '').trim().toLowerCase();
+      const uName = (u.username || '').trim().replace(/^@+/, '').replace(/\s+/g, '').toLowerCase();
+      const uEmail = (u.email || '').trim().replace(/\s+/g, '').toLowerCase();
       if (remoteUName && remoteUName !== 'user' && uName === remoteUName) return true;
       if (remoteEmail && uEmail === remoteEmail) return true;
       return false;
     });
-    const existing = idx >= 0 ? localUsers[idx] : undefined;
+    const existing = idx >= 0 ? rawUsers[idx] : undefined;
     const mergedPwdChangedAt = remoteUser.passwordChangedAt || existing?.passwordChangedAt;
     const mergedMustChangePwd = mergedPwdChangedAt
       ? false
@@ -1901,11 +1971,11 @@ export class ClassroomDB {
       ),
     };
     if (idx >= 0) {
-      localUsers[idx] = mergedUser;
+      rawUsers[idx] = mergedUser;
     } else {
-      localUsers.push(mergedUser);
+      rawUsers.push(mergedUser);
     }
-    this.setItem(STORAGE_KEYS.USERS, localUsers);
+    this.setItem(STORAGE_KEYS.USERS, rawUsers);
   }
 
   private static mergeRemoteUsersBatchIntoLocal(remoteUsers: User[], deletedSet: Set<string>): void {
@@ -1994,9 +2064,11 @@ export class ClassroomDB {
       ]);
 
       if (remoteCheck.networkOk && remoteCheck.dbSeeded) {
-        // 1. If the account exists in Supabase `profiles` (and wasn't explicitly deleted by ID on this device),
+        // 1. If the account exists in Supabase `profiles` (unless deleted on this device within the last 15s),
         // Supabase is authoritative — unmark any stale deleted metadata, merge into local, and verify password!
-        const activeRemoteUsers = remoteCheck.users.filter((ru) => !deletedSet.has(ru.id));
+        const activeRemoteUsers = remoteCheck.users.filter(
+          (ru) => !deletedSet.has(ru.id) || !this.isRecentLocalWrite(`del:${ru.id}`, 15_000)
+        );
 
         if (activeRemoteUsers.length > 0) {
           activeRemoteUsers.forEach((ru) => {
@@ -2009,26 +2081,32 @@ export class ClassroomDB {
           return this.login(identifier, cleanPwd, expectedRole, forceTakeover);
         }
 
-        // 2. 0 matching profiles in Supabase yet: check if this account exists locally
-        const localUsersNow = this.getAllUsers();
+        // 2. 0 matching profiles in Supabase yet: check if this account exists locally (including rawUsers if blocked by stale deletedMeta)
+        const rawLocalUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
         const isEmailInput = compactId.includes('@');
-        const matchingLocalUser = localUsersNow.find((u) => {
-          const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
-          const uEmail = (u.email || '').trim().toLowerCase();
+        const matchingLocalUser = rawLocalUsers.find((u) => {
+          if (deletedSet.has(u.id) && this.isRecentLocalWrite(`del:${u.id}`, 60_000)) {
+            return false;
+          }
+          const uName = (u.username || '').trim().replace(/^@+/, '').replace(/\s+/g, '').toLowerCase();
+          const uEmail = (u.email || '').trim().replace(/\s+/g, '').toLowerCase();
+          const uEmailLocal = uEmail.includes('@') ? uEmail.split('@')[0].trim() : '';
           return isEmailInput
-            ? uEmail === cleanId || uEmail === compactId
-            : uName === cleanId || uName === compactId;
+            ? uEmail === cleanId || uEmail === compactId || (idLocalPart && (uName === idLocalPart || uEmailLocal === idLocalPart))
+            : uName === cleanId || uName === compactId || uEmailLocal === compactId;
         });
 
         if (matchingLocalUser) {
           // If this is a newly created / real local user (not an already-confirmed & remotely-deleted initial demo user),
-          // push it to Supabase immediately and allow login!
+          // unmark any stale deleted metadata, push it to Supabase immediately, and allow login!
           const isDeletedInitialDemo =
             this.isInitialDemoUserId(matchingLocalUser.id) &&
             cloudConfirmedUsers.has(matchingLocalUser.id) &&
             !this.isRecentLocalWrite(matchingLocalUser.id, 300_000);
 
           if (!isDeletedInitialDemo) {
+            this.unmarkDeletedId(matchingLocalUser.id);
+            this.unmarkDeletedUserMeta(matchingLocalUser.username, matchingLocalUser.email);
             try {
               SupabaseService.upsertProfile(matchingLocalUser, true).catch(() => {});
             } catch {
@@ -2038,10 +2116,9 @@ export class ClassroomDB {
           }
 
           // Only if a seeded initial demo user was confirmed in cloud and later deleted from Supabase, remove it locally
-          const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
           this.setItem(
             STORAGE_KEYS.USERS,
-            rawUsers.filter((u) => u.id !== matchingLocalUser.id)
+            rawLocalUsers.filter((u) => u.id !== matchingLocalUser.id)
           );
           return {
             user: null,
@@ -4612,6 +4689,16 @@ export class ClassroomDB {
             // ignore
           }
           const remoteProfileIds = new Set(remoteProfiles.map((ru) => ru.id));
+          const remoteUsernames = new Set(
+            remoteProfiles
+              .map((ru) => (ru.username || '').trim().replace(/^@+/, '').toLowerCase())
+              .filter(Boolean)
+          );
+          const remoteEmails = new Set(
+            remoteProfiles
+              .map((ru) => (ru.email || '').trim().toLowerCase())
+              .filter(Boolean)
+          );
           this.markUserCloudConfirmed(
             remoteProfiles.filter((ru) => !deletedSet.has(ru.id)).map((ru) => ru.id)
           );
@@ -4621,11 +4708,20 @@ export class ClassroomDB {
           );
           const prevJson = JSON.stringify(localUsers);
           const userMap = new Map<string, User>();
+          const loggedUNameOnly = (loggedUser?.username || '').trim().replace(/^@+/, '').toLowerCase();
+          const loggedEmailOnly = (loggedUser?.email || '').trim().toLowerCase();
           localUsers.forEach((u) => {
+            const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
+            const uEmail = (u.email || '').trim().toLowerCase();
+            const isLoggedMatch =
+              Boolean(loggedUser) &&
+              (u.id === loggedUser!.id ||
+                (loggedUNameOnly && loggedUNameOnly !== 'user' && uName === loggedUNameOnly) ||
+                (loggedEmailOnly && uEmail === loggedEmailOnly));
             const isUnconfirmedNewUser =
               !this.isInitialDemoUserId(u.id) && !cloudConfirmedUsers.has(u.id);
             if (
-              u.id === loggedUser?.id ||
+              isLoggedMatch ||
               remoteProfileIds.has(u.id) ||
               this.isRecentLocalWrite(u.id) ||
               isUnconfirmedNewUser ||
@@ -4654,12 +4750,15 @@ export class ClassroomDB {
             } else {
               newlyDiscoveredRemoteDeletions.push(u.id);
               deletedSet.add(u.id);
-              if (u.username) newlyDeletedUsernames.push(u.username);
-              if (u.email) newlyDeletedEmails.push(u.email);
+              // Never mark a username/email as deleted if it belongs to loggedUser or any active remote profile
+              if (uName && uName !== loggedUNameOnly && !remoteUsernames.has(uName)) {
+                newlyDeletedUsernames.push(u.username);
+              }
+              if (uEmail && uEmail !== loggedEmailOnly && !remoteEmails.has(uEmail)) {
+                newlyDeletedEmails.push(u.email);
+              }
             }
           });
-          const loggedUNameOnly = (loggedUser?.username || '').trim().replace(/^@+/, '').toLowerCase();
-          const loggedEmailOnly = (loggedUser?.email || '').trim().toLowerCase();
           remoteProfiles.forEach((ru) => {
             const isLoggedAccountMatch =
               Boolean(loggedUser) &&
@@ -4686,12 +4785,27 @@ export class ClassroomDB {
               : ru.mustChangePassword !== undefined
               ? Boolean(ru.mustChangePassword)
               : Boolean(existing?.mustChangePassword);
+            const isSameActiveStudentDevice =
+              isLoggedAccountMatch &&
+              ru.role === 'student' &&
+              existing?.activeDeviceId === this.getDeviceId();
+            const remoteSessionNewer =
+              (ru.sessionUpdatedAtMs || 0) > (existing?.sessionUpdatedAtMs || 0) + 5000;
             const mergedProfile: User = {
               ...existing,
               ...ru,
-              activeDeviceId: ru.activeDeviceId,
-              activeSessionToken: ru.activeSessionToken,
-              sessionUpdatedAtMs: ru.sessionUpdatedAtMs,
+              activeDeviceId:
+                isSameActiveStudentDevice && !remoteSessionNewer
+                  ? existing!.activeDeviceId
+                  : ru.activeDeviceId || existing?.activeDeviceId,
+              activeSessionToken:
+                isSameActiveStudentDevice && !remoteSessionNewer
+                  ? existing!.activeSessionToken
+                  : ru.activeSessionToken || existing?.activeSessionToken,
+              sessionUpdatedAtMs:
+                isSameActiveStudentDevice && !remoteSessionNewer
+                  ? existing!.sessionUpdatedAtMs
+                  : ru.sessionUpdatedAtMs || existing?.sessionUpdatedAtMs,
               rulesAccepted: Boolean(ru.rulesAccepted || existing?.rulesAccepted),
               rulesAcceptedAt: ru.rulesAcceptedAt || existing?.rulesAcceptedAt,
               mustChangePassword: mergedMustChangePwd,
@@ -4713,7 +4827,9 @@ export class ClassroomDB {
           });
           if (newlyDiscoveredRemoteDeletions.length > 0) {
             this.recordDeletedIds(newlyDiscoveredRemoteDeletions);
-            this.recordDeletedUserMeta(newlyDeletedUsernames, newlyDeletedEmails);
+            if (newlyDeletedUsernames.length > 0 || newlyDeletedEmails.length > 0) {
+              this.recordDeletedUserMeta(newlyDeletedUsernames, newlyDeletedEmails);
+            }
           }
           const mergedUsers = Array.from(userMap.values());
           if (JSON.stringify(mergedUsers) !== prevJson) {
@@ -5036,8 +5152,20 @@ export class ClassroomDB {
 
         // 1. Reconcile Profiles & Verify Single-Device Session Lock (Students Only)
         const latestAvatarByUserId = new Map<string, string>();
+        const localSessionStartedAtMs =
+          loggedUser?.sessionUpdatedAtMs || 0;
         if (remoteProfiles && remoteProfiles.length > 0) {
           const remoteProfileIds = new Set(remoteProfiles.map((ru) => ru.id));
+          const remoteUsernames = new Set(
+            remoteProfiles
+              .map((ru) => (ru.username || '').trim().replace(/^@+/, '').toLowerCase())
+              .filter(Boolean)
+          );
+          const remoteEmails = new Set(
+            remoteProfiles
+              .map((ru) => (ru.email || '').trim().toLowerCase())
+              .filter(Boolean)
+          );
           this.markUserCloudConfirmed(
             remoteProfiles.filter((ru) => !deletedSet.has(ru.id)).map((ru) => ru.id)
           );
@@ -5047,14 +5175,23 @@ export class ClassroomDB {
           );
           const prevJson = JSON.stringify(localUsers);
           const userMap = new Map<string, User>();
+          const loggedUName = (loggedUser?.username || '').trim().replace(/^@+/, '').toLowerCase();
+          const loggedEmail = (loggedUser?.email || '').trim().toLowerCase();
 
           localUsers.forEach((u) => {
+            const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
+            const uEmail = (u.email || '').trim().toLowerCase();
+            const isLoggedMatch =
+              Boolean(loggedUser) &&
+              (u.id === loggedUser!.id ||
+                (loggedUName && loggedUName !== 'user' && uName === loggedUName) ||
+                (loggedEmail && uEmail === loggedEmail));
             const isUnconfirmedNewUser =
               !this.isInitialDemoUserId(u.id) && !cloudConfirmedUsers.has(u.id);
             if (
               !cloudActive ||
               isFreshUnseededRemoteDb ||
-              u.id === loggedUser?.id ||
+              isLoggedMatch ||
               remoteProfileIds.has(u.id) ||
               this.isRecentLocalWrite(u.id) ||
               isUnconfirmedNewUser ||
@@ -5083,13 +5220,14 @@ export class ClassroomDB {
             } else {
               newlyDiscoveredRemoteDeletions.push(u.id);
               deletedSet.add(u.id);
-              if (u.username) newlyDeletedUsernames.push(u.username);
-              if (u.email) newlyDeletedEmails.push(u.email);
+              if (uName && uName !== loggedUName && !remoteUsernames.has(uName)) {
+                newlyDeletedUsernames.push(u.username);
+              }
+              if (uEmail && uEmail !== loggedEmail && !remoteEmails.has(uEmail)) {
+                newlyDeletedEmails.push(u.email);
+              }
             }
           });
-
-          const loggedUName = (loggedUser?.username || '').trim().replace(/^@+/, '').toLowerCase();
-          const loggedEmail = (loggedUser?.email || '').trim().toLowerCase();
 
           remoteProfiles.forEach((ru) => {
             const isLoggedAccountMatch =
@@ -5124,12 +5262,34 @@ export class ClassroomDB {
               : ru.mustChangePassword !== undefined
               ? Boolean(ru.mustChangePassword)
               : Boolean(existing?.mustChangePassword);
+            const isSameActiveStudentDevice =
+              isLoggedAccountMatch &&
+              ru.role === 'student' &&
+              (existing?.activeDeviceId === this.getDeviceId() ||
+                loggedUser?.activeDeviceId === this.getDeviceId());
+            const localSessionTs =
+              existing?.sessionUpdatedAtMs || localSessionStartedAtMs || 0;
+            const remoteSessionNewer =
+              Boolean(ru.rulesAccepted) &&
+              !mergedMustChangePwd &&
+              Boolean(ru.activeDeviceId) &&
+              ru.activeDeviceId !== 'LOGGED_OUT' &&
+              (ru.sessionUpdatedAtMs || 0) > localSessionTs + 5000;
             const mergedProfile: User = {
               ...existing,
               ...ru,
-              activeDeviceId: ru.activeDeviceId,
-              activeSessionToken: ru.activeSessionToken,
-              sessionUpdatedAtMs: ru.sessionUpdatedAtMs,
+              activeDeviceId:
+                isSameActiveStudentDevice && !remoteSessionNewer
+                  ? this.getDeviceId()
+                  : ru.activeDeviceId || existing?.activeDeviceId,
+              activeSessionToken:
+                isSameActiveStudentDevice && !remoteSessionNewer
+                  ? existing?.activeSessionToken || loggedUser?.activeSessionToken || this.getSessionToken()
+                  : ru.activeSessionToken || existing?.activeSessionToken,
+              sessionUpdatedAtMs:
+                isSameActiveStudentDevice && !remoteSessionNewer
+                  ? Math.max(localSessionTs, ru.sessionUpdatedAtMs || 0) || Date.now()
+                  : ru.sessionUpdatedAtMs || existing?.sessionUpdatedAtMs,
               rulesAccepted: Boolean(ru.rulesAccepted || existing?.rulesAccepted),
               rulesAcceptedAt: ru.rulesAcceptedAt || existing?.rulesAcceptedAt,
               mustChangePassword: mergedMustChangePwd,
@@ -5212,10 +5372,31 @@ export class ClassroomDB {
           } else if (remoteUserForSession && currentActiveUser.role === 'student') {
             const localDeviceId = this.getDeviceId();
             const remoteDevId = remoteUserForSession.activeDeviceId || '';
+            const localSessionTs =
+              localSessionStartedAtMs || currentActiveUser.sessionUpdatedAtMs || 0;
+            const remoteSessionTs = remoteUserForSession.sessionUpdatedAtMs || 0;
+            // Only kick this student device if another device logged in AFTER this device's active session started
+            // AND the student account has already completed initial onboarding (rulesAccepted && !mustChangePassword)
+            const isVerifiedNewerRemoteTakeover =
+              Boolean(remoteDevId) &&
+              remoteDevId !== 'LOGGED_OUT' &&
+              remoteDevId !== localDeviceId &&
+              Boolean(remoteUserForSession.rulesAccepted) &&
+              !remoteUserForSession.mustChangePassword &&
+              localSessionTs > 0 &&
+              remoteSessionTs > localSessionTs + 5000 &&
+              !cleanReplace &&
+              !this.isRecentLocalWrite(currentActiveUser.id);
 
-            if (
+            if (isVerifiedNewerRemoteTakeover) {
+              this.forceLocalLogoutWithReason(
+                'သင်၏ ကျောင်းသားအကောင့်ကို အခြားစက် (Device) တစ်ခုတွင် Login ဝင်ရောက်သုံးစွဲနေသဖြင့် လုံခြုံရေးစည်းမျဉ်း (1 Student Account = 1 Device Only) အရ ဤစက်မှ အလိုအလျောက် ထွက်ပေးထားပါသည်။'
+              );
+              updated = true;
+            } else if (
               !remoteDevId ||
               remoteDevId === 'LOGGED_OUT' ||
+              remoteDevId !== localDeviceId ||
               cleanReplace
             ) {
               // Claim or re-confirm single-device lock for the active student session on this device
@@ -5228,7 +5409,7 @@ export class ClassroomDB {
                 avatar: '',
                 activeDeviceId: localDeviceId,
                 activeSessionToken: token,
-                sessionUpdatedAtMs: Date.now(),
+                sessionUpdatedAtMs: Math.max(localSessionTs, remoteSessionTs, Date.now()),
               };
               if (idx >= 0) {
                 allUsers[idx] = claimedUser;
@@ -5240,14 +5421,6 @@ export class ClassroomDB {
                 silentRealtime: true,
                 sessionLockOnly: true,
               }).catch(() => {});
-            } else if (
-              remoteDevId !== localDeviceId &&
-              !this.isRecentLocalWrite(currentActiveUser.id)
-            ) {
-              this.forceLocalLogoutWithReason(
-                'သင်၏ ကျောင်းသားအကောင့်ကို အခြားစက် (Device) တစ်ခုတွင် Login ဝင်ရောက်သုံးစွဲနေသဖြင့် လုံခြုံရေးစည်းမျဉ်း (1 Student Account = 1 Device Only) အရ ဤစက်မှ အလိုအလျောက် ထွက်ပေးထားပါသည်။'
-              );
-              updated = true;
             }
           }
         }

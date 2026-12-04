@@ -120,7 +120,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setErrorMessage(res.error);
     } else if (res.user) {
       if (res.user.role !== activeRole) {
-        setActiveRole(res.user.role);
+        ClassroomDB.logout();
+        setErrorMessage(ClassroomDB.getRoleMismatchError(res.user.role, activeRole));
+        return;
       }
       onLoginSuccess(res.user);
     }

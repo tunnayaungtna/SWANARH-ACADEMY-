@@ -330,9 +330,10 @@ export function computeSessionIntegritySeal(
   role: UserRole,
   username: string
 ): string {
-  const payload = `${MASTER_PEPPER}::SESSION_SEAL_V1::${userId.trim()}::${role.trim()}::${username
-    .trim()
-    .toLowerCase()}`;
+  const safeId = (userId || '').trim();
+  const safeRole = (role || 'student').trim();
+  const safeUser = (username || '').trim().toLowerCase();
+  const payload = `${MASTER_PEPPER}::SESSION_SEAL_V1::${safeId}::${safeRole}::${safeUser}`;
   const digest = sha256Bytes(utf8ToBytes(payload));
   return `SEAL_V1:${bytesToHex(digest.subarray(0, 16))}`;
 }
