@@ -1634,12 +1634,16 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
     const res = ClassroomDB.adminUpdateStudentPassword(resettingUser.id, newUserPassword);
     if (res.success) {
       setToastMsg(
-        `အသုံးပြုသူ "${resettingUser.name}" (@${resettingUser.username}) ၏ စကားဝှက်အသစ်ကို ပြောင်းလဲသိမ်းဆည်းပြီးပါပြီ။`
+        `✅ အသုံးပြုသူ "${resettingUser.name}" (@${resettingUser.username}) ၏ စကားဝှက်အသစ်ကို ပြောင်းလဲသိမ်းဆည်းပြီးပါပြီ။`
       );
       setResettingUser(null);
       setNewUserPassword('');
       onRefresh();
       setTimeout(() => setToastMsg(null), 4000);
+    } else {
+      setErrorMsg(res.error || 'စကားဝှက် ပြောင်းလဲရာတွင် အမှားဖြစ်ပေါ်ခဲ့ပါသည်။');
+      setToastMsg(`⚠️ ${res.error || 'စကားဝှက် ပြောင်းလဲရာတွင် အမှားဖြစ်ပေါ်ခဲ့ပါသည်။'}`);
+      setTimeout(() => setToastMsg(null), 5000);
     }
   };
 
@@ -1834,6 +1838,15 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                 >
                   <Edit3 className="w-3 h-3" />
                   <span>Edit Info</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteUser(existingUser)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                  title="ဤအကောင့်ကို စနစ်မှ အပြီးတိုင်ဖျက်မည် (Delete Account)"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>ဖျက်မည်</span>
                 </button>
               </div>
             )}
@@ -3877,11 +3890,12 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                             <button
                               type="button"
                               onClick={() => handleDeleteUser(user)}
-                              className="p-2 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-xl transition-colors cursor-pointer"
-                              title="Delete Account"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-600 hover:text-white dark:hover:bg-rose-600 dark:hover:text-white border border-rose-200/80 dark:border-rose-800/60 rounded-xl text-[11px] font-bold transition-colors cursor-pointer"
+                              title="အကောင့် အပြီးတိုင်ဖျက်မည် (Delete Account)"
                               aria-label="Delete user"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>ဖျက်မည်</span>
                             </button>
                           )}
                         </div>

@@ -5641,34 +5641,80 @@ export class SupabaseService {
     }
   ): Promise<{ success: boolean; error?: string }> {
     try {
+      const cleanUName = (user.username || '').trim().replace(/^@+/, '').toLowerCase();
+      const cleanEmail = (user.email || '').trim().toLowerCase();
       let resolvedPassword = user.password;
-      if (!resolvedPassword && typeof window !== 'undefined') {
+      let resolvedMustChangePwd = user.mustChangePassword;
+      let resolvedPwdChangedAt = user.passwordChangedAt;
+
+      if (typeof window !== 'undefined') {
         try {
-          const rawUsers = localStorage.getItem('classroom_users');
-          if (rawUsers) {
-            const parsed = JSON.parse(rawUsers) as User[];
-            const match = Array.isArray(parsed)
-              ? parsed.find(
-                  (u) =>
-                    u &&
-                    u.password &&
-                    (u.id === user.id ||
-                      (u.username &&
-                        user.username &&
-                        u.username.trim().toLowerCase() === user.username.trim().toLowerCase()) ||
-                      (u.email &&
-                        user.email &&
-                        u.email.trim().toLowerCase() === user.email.trim().toLowerCase()))
-                )
-              : undefined;
-            if (match?.password) {
-              resolvedPassword = match.password;
+          const rawLedger = localStorage.getItem('classroom_pwd_ledger_v1');
+          if (rawLedger) {
+            const ledger = JSON.parse(rawLedger) as Record<
+              string,
+              { encryptedPassword?: string; passwordChangedAt?: string; updatedAtMs?: number }
+            >;
+            const candidates = [
+              ledger[`id:${user.id}`],
+              cleanUName && cleanUName !== 'user' ? ledger[`u:${cleanUName}`] : undefined,
+              cleanEmail ? ledger[`e:${cleanEmail}`] : undefined,
+            ].filter(Boolean) as Array<{
+              encryptedPassword?: string;
+              passwordChangedAt?: string;
+              updatedAtMs?: number;
+            }>;
+            if (candidates.length > 0) {
+              candidates.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+              const best = candidates[0];
+              if (best.encryptedPassword) {
+                resolvedPassword = best.encryptedPassword;
+                resolvedMustChangePwd = false;
+                if (best.passwordChangedAt) {
+                  resolvedPwdChangedAt = best.passwordChangedAt;
+                }
+              }
             }
           }
         } catch {
           // ignore
         }
+
+        if (!resolvedPassword || options?.sessionLockOnly) {
+          try {
+            const rawUsers = localStorage.getItem('classroom_users');
+            if (rawUsers) {
+              const parsed = JSON.parse(rawUsers) as User[];
+              const match = Array.isArray(parsed)
+                ? parsed.find(
+                    (u) =>
+                      u &&
+                      u.password &&
+                      (u.id === user.id ||
+                        (u.username &&
+                          cleanUName &&
+                          u.username.trim().toLowerCase() === cleanUName) ||
+                        (u.email && cleanEmail && u.email.trim().toLowerCase() === cleanEmail))
+                  )
+                : undefined;
+              if (match?.password && !resolvedPassword) {
+                resolvedPassword = match.password;
+              }
+              if (match && options?.sessionLockOnly) {
+                if (match.passwordChangedAt && !resolvedPwdChangedAt) {
+                  resolvedPwdChangedAt = match.passwordChangedAt;
+                }
+                if (match.mustChangePassword === false) {
+                  resolvedMustChangePwd = false;
+                }
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
       }
+
       // If still missing during a sessionLockOnly update, query the existing remote title to preserve ||PWD_ENC:
       if (!resolvedPassword && options?.sessionLockOnly) {
         try {
@@ -5682,16 +5728,23 @@ export class SupabaseService {
             if (decodedExisting.encryptedPassword) {
               resolvedPassword = decodedExisting.encryptedPassword;
             }
+            if (decodedExisting.passwordChangedAt && !resolvedPwdChangedAt) {
+              resolvedPwdChangedAt = decodedExisting.passwordChangedAt;
+              resolvedMustChangePwd = false;
+            }
           }
         } catch {
           // ignore
         }
       }
+
       const normalizedUser: User = {
         ...user,
-        username: (user.username || '').trim().toLowerCase(),
-        email: (user.email || '').trim().toLowerCase(),
+        username: cleanUName,
+        email: cleanEmail,
         password: resolvedPassword,
+        mustChangePassword: resolvedPwdChangedAt ? false : resolvedMustChangePwd,
+        passwordChangedAt: resolvedPwdChangedAt,
       };
       const payload = this.buildProfilePayload(normalizedUser, this.profileSchemaMode);
       const sigKey = `profile:${normalizedUser.id}`;
@@ -5708,6 +5761,45 @@ export class SupabaseService {
         }
       }
 
+      // Helper to remove any duplicate rows with a different id sharing the same username or email when forceUpload is active
+      const syncOrCleanDuplicateProfileRows = async () => {
+        if (!forceUpload || options?.sessionLockOnly) return;
+        try {
+          const safeU = cleanUName.replace(/[,()"'\\]/g, '');
+          const safeE = cleanEmail.replace(/[,()"'\\]/g, '');
+          const encodedTitle = encodeTitleWithRules(normalizedUser);
+          const dupTasks: PromiseLike<unknown>[] = [];
+          if (safeU && safeU !== 'user') {
+            dupTasks.push(
+              supabase
+                .from('profiles')
+                .update({ title: encodedTitle })
+                .ilike('username', safeU)
+                .neq('id', normalizedUser.id),
+              supabase
+                .from('profiles')
+                .update({ title: encodedTitle })
+                .ilike('title', `%||USR:${safeU}%`)
+                .neq('id', normalizedUser.id)
+            );
+          }
+          if (safeE) {
+            dupTasks.push(
+              supabase
+                .from('profiles')
+                .update({ title: encodedTitle })
+                .ilike('email', safeE)
+                .neq('id', normalizedUser.id)
+            );
+          }
+          if (dupTasks.length > 0) {
+            await Promise.allSettled(dupTasks);
+          }
+        } catch {
+          // ignore
+        }
+      };
+
       const emitProfilePeerUpdate = () => {
         if (options?.silentRealtime) return;
         if (options?.sessionLockOnly || normalizedUser.role === 'student') {
@@ -5721,6 +5813,7 @@ export class SupabaseService {
 
       if (!error) {
         this.recordSignature(sigKey, payload);
+        await syncOrCleanDuplicateProfileRows();
         emitProfilePeerUpdate();
         return { success: true };
       }
@@ -5765,6 +5858,7 @@ export class SupabaseService {
             .upsert(payload, { onConflict: 'id' });
           if (!retryErr) {
             this.recordSignature(sigKey, payload);
+            await syncOrCleanDuplicateProfileRows();
             emitProfilePeerUpdate();
             return { success: true };
           }
@@ -5789,6 +5883,7 @@ export class SupabaseService {
             this.profileSchemaMode = 'no_password';
           }
           this.recordSignature(sigKey, payload);
+          await syncOrCleanDuplicateProfileRows();
           emitProfilePeerUpdate();
           return { success: true };
         }
@@ -5805,6 +5900,7 @@ export class SupabaseService {
           this.profileSchemaMode = 'core';
         }
         this.recordSignature(sigKey, payload);
+        await syncOrCleanDuplicateProfileRows();
         emitProfilePeerUpdate();
         return { success: true };
       }
@@ -5817,6 +5913,7 @@ export class SupabaseService {
 
       if (!minError) {
         this.recordSignature(sigKey, payload);
+        await syncOrCleanDuplicateProfileRows();
         emitProfilePeerUpdate();
         return { success: true };
       }
@@ -5830,7 +5927,7 @@ export class SupabaseService {
 
   /**
    * Delete a profile and all associated student submissions & notifications from Supabase SQL database
-   * (Deletes by id AND any duplicate rows matching username or email so deleted accounts can NEVER log in again)
+   * (Deletes by id AND any duplicate rows matching username, email, or ||USR: in title so deleted accounts can NEVER log in again)
    */
   static async deleteProfile(
     userId: string,
@@ -5840,6 +5937,13 @@ export class SupabaseService {
     try {
       this.lastUpsertSignatures.delete(`profile:${userId}`);
       this.invalidateClientCache('profiles');
+      this.invalidateClientCache('profile_candidates');
+      for (const k of Array.from(this.inflightGetRequests.keys())) {
+        if (k.startsWith('profiles') || k.startsWith('profile_candidates')) {
+          this.inflightGetRequests.delete(k);
+        }
+      }
+
       const cleanUName = (username || '')
         .trim()
         .replace(/^@+/, '')
@@ -5850,22 +5954,47 @@ export class SupabaseService {
         .replace(/[,()"'\\]/g, '')
         .toLowerCase();
 
-      // Lookup any duplicate profile IDs sharing the same username or email so their submissions/notifications are also deleted
+      // Lookup any duplicate profile IDs sharing the same username, email, or ||USR: marker in title
       const allTargetIds = new Set<string>([userId]);
       if (cleanUName || cleanEmail) {
         try {
-          const filters: string[] = [];
-          if (cleanUName && cleanUName !== 'user') filters.push(`username.ilike.${cleanUName}`);
-          if (cleanEmail) filters.push(`email.ilike.${cleanEmail}`);
-          if (filters.length > 0) {
-            const { data: dupRows } = await supabase
+          const primaryFilters: string[] = [];
+          if (cleanUName && cleanUName !== 'user') {
+            primaryFilters.push(`username.ilike.${cleanUName}`);
+            primaryFilters.push(`title.ilike.%||USR:${cleanUName}%`);
+          }
+          if (cleanEmail) {
+            primaryFilters.push(`email.ilike.${cleanEmail}`);
+          }
+          if (primaryFilters.length > 0) {
+            const { data: dupRows, error: dupErr } = await supabase
               .from('profiles')
               .select('id')
-              .or(filters.join(','));
-            if (Array.isArray(dupRows)) {
+              .or(primaryFilters.join(','));
+            if (!dupErr && Array.isArray(dupRows)) {
               dupRows.forEach((r) => {
                 if (r?.id) allTargetIds.add(String(r.id));
               });
+            } else if (dupErr) {
+              // Fallback without username column if table schema lacks username
+              const fallbackFilters: string[] = [];
+              if (cleanUName && cleanUName !== 'user') {
+                fallbackFilters.push(`title.ilike.%||USR:${cleanUName}%`);
+              }
+              if (cleanEmail) {
+                fallbackFilters.push(`email.ilike.${cleanEmail}`);
+              }
+              if (fallbackFilters.length > 0) {
+                const { data: fbRows } = await supabase
+                  .from('profiles')
+                  .select('id')
+                  .or(fallbackFilters.join(','));
+                if (Array.isArray(fbRows)) {
+                  fbRows.forEach((r) => {
+                    if (r?.id) allTargetIds.add(String(r.id));
+                  });
+                }
+              }
             }
           }
         } catch {
@@ -5874,7 +6003,10 @@ export class SupabaseService {
       }
 
       const idList = Array.from(allTargetIds);
-      idList.forEach((id) => this.lastUpsertSignatures.delete(`profile:${id}`));
+      idList.forEach((id) => {
+        this.lastUpsertSignatures.delete(`profile:${id}`);
+        this.ignoredRealtimeDeleteIds.add(id);
+      });
 
       await Promise.allSettled([
         supabase.from('assignment_submissions').delete().in('student_id', idList),
@@ -5888,7 +6020,10 @@ export class SupabaseService {
         supabase.from('profiles').delete().in('id', idList),
       ];
       if (cleanUName && cleanUName !== 'user') {
-        deleteTasks.push(supabase.from('profiles').delete().ilike('username', cleanUName));
+        deleteTasks.push(
+          supabase.from('profiles').delete().ilike('username', cleanUName),
+          supabase.from('profiles').delete().ilike('title', `%||USR:${cleanUName}%`)
+        );
       }
       if (cleanEmail) {
         deleteTasks.push(supabase.from('profiles').delete().ilike('email', cleanEmail));
@@ -5897,6 +6032,9 @@ export class SupabaseService {
       const primaryOk =
         results[0].status === 'fulfilled' &&
         !(results[0].value as { error?: unknown })?.error;
+
+      this.invalidateClientCache('profiles');
+      this.invalidateClientCache('profile_candidates');
 
       this.notifyRealtimePeers('delete', {
         deletedIds: idList,

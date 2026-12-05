@@ -189,6 +189,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     setPwdError(null);
     const res = ClassroomDB.changePassword(currentUser.id, currentPwd.trim(), newPwd.trim());
     if (res.success) {
+      const freshUser = ClassroomDB.getCurrentUser();
+      if (freshUser) {
+        onUpdateCurrentUser(freshUser);
+      }
       setPwdSuccess('စကားဝှက် (Password) အသစ်ကို အောင်မြင်စွာ ပြောင်းလဲပြီးပါပြီ!');
       setCurrentPwd('');
       setNewPwd('');

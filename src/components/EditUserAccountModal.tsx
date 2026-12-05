@@ -12,6 +12,7 @@ import {
   X,
   BookOpen,
   Shield,
+  Trash2,
 } from 'lucide-react';
 
 interface EditUserAccountModalProps {
@@ -19,6 +20,7 @@ interface EditUserAccountModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (updatedUser: User) => void;
+  onDeleted?: (deletedUser: User) => void;
   courses?: Course[];
 }
 
@@ -27,11 +29,18 @@ export const EditUserAccountModal: React.FC<EditUserAccountModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
+  onDeleted,
   courses,
 }) => {
   const currentLoggedUser = ClassroomDB.getCurrentUser();
   const allCourses: Course[] = courses || ClassroomDB.getCourses(currentLoggedUser || user);
   const isEditingSelf = currentLoggedUser?.id === user.id;
+  const canDeleteTargetAccount =
+    !isEditingSelf &&
+    Boolean(currentLoggedUser) &&
+    (currentLoggedUser!.role === 'admin' || currentLoggedUser!.role === 'co_admin') &&
+    (user.role === 'student' ||
+      (currentLoggedUser!.role === 'admin' && user.role === 'co_admin'));
 
   const [name, setName] = useState(user.name || '');
   const [username, setUsername] = useState(user.username || '');
@@ -53,6 +62,7 @@ export const EditUserAccountModal: React.FC<EditUserAccountModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
 
   useEffect(() => {
     if (isOpen && user) {
@@ -74,6 +84,7 @@ export const EditUserAccountModal: React.FC<EditUserAccountModalProps> = ({
       setErrorMsg(null);
       setSuccessMsg(null);
       setCopiedNotice(false);
+      setConfirmDeleteAccount(false);
     }
   }, [isOpen, user, courses]);
 
@@ -198,6 +209,22 @@ export const EditUserAccountModal: React.FC<EditUserAccountModalProps> = ({
     setTimeout(() => {
       onClose();
     }, 900);
+  };
+
+  const handleDeleteAccount = () => {
+    setErrorMsg(null);
+    const res = ClassroomDB.deleteUser(user.id);
+    if (!res.success) {
+      setErrorMsg(res.error || 'အကောင့်ဖျက်သိမ်းရာတွင် အမှားဖြစ်ပေါ်ခဲ့ပါသည်။');
+      setConfirmDeleteAccount(false);
+      return;
+    }
+    if (onDeleted) {
+      onDeleted(user);
+    } else {
+      onSuccess(user);
+    }
+    onClose();
   };
 
   const roleBadgeLabel =
@@ -542,34 +569,81 @@ export const EditUserAccountModal: React.FC<EditUserAccountModalProps> = ({
             </div>
           )}
 
+          {/* Inline Delete Confirmation Banner */}
+          {canDeleteTargetAccount && confirmDeleteAccount && (
+            <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border-2 border-rose-300 dark:border-rose-700 space-y-2.5">
+              <div className="text-xs font-extrabold text-rose-900 dark:text-rose-100 flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>
+                  &ldquo;{user.name}&rdquo; (@{user.username}) အကောင့်ကို စနစ်တစ်ခုလုံးမှ အပြီးတိုင် ဖျက်သိမ်းရန် သေချာပါသလား?
+                </span>
+              </div>
+              <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                အကောင့်ဖျက်ပြီးပါက ဤအသုံးပြုသူသည် အတန်းအားလုံးမှ ထုတ်ပယ်ခံရမည်ဖြစ်ပြီး ပြန်လည် Login ဝင်ရောက်နိုင်တော့မည် မဟုတ်ပါ။
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteAccount(false)}
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer"
+                >
+                  မဖျက်တော့ပါ
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteAccount}
+                  className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold cursor-pointer flex items-center gap-1.5 shadow-xs"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>သေချာသည်၊ အပြီးတိုင်ဖျက်မည်</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Footer Action Buttons */}
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
-            >
-              မလုပ်တော့ပါ (Cancel)
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <div>
+              {canDeleteTargetAccount && !confirmDeleteAccount && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteAccount(true)}
+                  className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-600 hover:text-white dark:hover:bg-rose-600 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-bold cursor-pointer flex items-center gap-1.5 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>အကောင့်အပြီးတိုင်ဖျက်မည် (Delete Account)</span>
+                </button>
+              )}
+            </div>
 
-            <button
-              type="button"
-              onClick={() => handleSave(true)}
-              disabled={Boolean(duplicateUsernameOwner || duplicateEmailOwner)}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer shadow-xs flex items-center gap-1.5 disabled:opacity-50"
-            >
-              {copiedNotice ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-              <span>သိမ်းဆည်းပြီး Login Info Copy ကူးမည်</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+              >
+                မလုပ်တော့ပါ (Cancel)
+              </button>
 
-            <button
-              type="submit"
-              disabled={Boolean(duplicateUsernameOwner || duplicateEmailOwner)}
-              className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer shadow-xs flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Check className="w-4 h-4" />
-              <span>ပြင်ဆင်မှု သိမ်းဆည်းမည် (Save Changes)</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => handleSave(true)}
+                disabled={Boolean(duplicateUsernameOwner || duplicateEmailOwner)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer shadow-xs flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {copiedNotice ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>သိမ်းဆည်းပြီး Login Info Copy ကူးမည်</span>
+              </button>
+
+              <button
+                type="submit"
+                disabled={Boolean(duplicateUsernameOwner || duplicateEmailOwner)}
+                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer shadow-xs flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Check className="w-4 h-4" />
+                <span>ပြင်ဆင်မှု သိမ်းဆည်းမည် (Save Changes)</span>
+              </button>
+            </div>
           </div>
         </form>
       </div>

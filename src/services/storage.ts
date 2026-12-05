@@ -113,6 +113,7 @@ const STORAGE_KEYS = {
   LIBRARY_ITEMS: 'classroom_library_items_v1',
   LIBRARY_CHANNEL_CONFIGS: 'classroom_library_channel_configs_v1',
   TELEGRAM_HOTLINE_CONFIG: 'classroom_telegram_hotline_config_v1',
+  PASSWORD_OVERRIDE_LEDGER: 'classroom_pwd_ledger_v1',
 };
 
 const DEFAULT_TELEGRAM_HOTLINE_CONFIG: TelegramHotlineConfig = {
@@ -254,7 +255,12 @@ export class ClassroomDB {
   private static recordDeletedIds(ids: string[]): void {
     if (!ids.length) return;
     const current = new Set(this.getDeletedIds());
-    ids.forEach((id) => current.add(id));
+    ids.forEach((id) => {
+      if (id) {
+        current.add(id);
+        this.markLocalWrite(`del:${id}`);
+      }
+    });
     // Bound DELETED_IDS to the latest 800 items so localStorage stays lean
     const bounded = Array.from(current).slice(-800);
     this.setItem(STORAGE_KEYS.DELETED_IDS, bounded);
@@ -340,6 +346,252 @@ export class ClassroomDB {
     if (uName && uName !== 'user' && meta.usernames.includes(uName)) return true;
     if (uEmail && meta.emails.includes(uEmail)) return true;
     return false;
+  }
+
+  private static getPasswordLedger(): Record<
+    string,
+    { encryptedPassword: string; passwordChangedAt: string; updatedAtMs: number }
+  > {
+    return this.getItem<
+      Record<string, { encryptedPassword: string; passwordChangedAt: string; updatedAtMs: number }>
+    >(STORAGE_KEYS.PASSWORD_OVERRIDE_LEDGER, {});
+  }
+
+  private static recordPasswordInLedger(
+    user: { id: string; username?: string; email?: string; role: UserRole },
+    plainOrEncryptedPwd: string,
+    passwordChangedAt: string,
+    updatedAtMs: number = Date.now()
+  ): void {
+    const encryptedPassword = encryptPassword(plainOrEncryptedPwd, user.role, user.id);
+    const ledger = { ...this.getPasswordLedger() };
+    const entry = {
+      encryptedPassword,
+      passwordChangedAt,
+      updatedAtMs,
+    };
+    if (user.id) {
+      ledger[`id:${user.id}`] = entry;
+      this.markLocalWrite(user.id);
+    }
+    const cleanU = (user.username || '').trim().replace(/^@+/, '').toLowerCase();
+    if (cleanU && cleanU !== 'user') {
+      ledger[`u:${cleanU}`] = entry;
+    }
+    const cleanE = (user.email || '').trim().toLowerCase();
+    if (cleanE) {
+      ledger[`e:${cleanE}`] = entry;
+    }
+    this.setItem(STORAGE_KEYS.PASSWORD_OVERRIDE_LEDGER, ledger);
+  }
+
+  private static getLedgerEntryForUser(user: {
+    id?: string;
+    username?: string;
+    email?: string;
+  }): { encryptedPassword: string; passwordChangedAt: string; updatedAtMs: number } | null {
+    const ledger = this.getPasswordLedger();
+    const cleanU = (user.username || '').trim().replace(/^@+/, '').toLowerCase();
+    const cleanE = (user.email || '').trim().toLowerCase();
+    const matches = [
+      user.id ? ledger[`id:${user.id}`] : undefined,
+      cleanU && cleanU !== 'user' ? ledger[`u:${cleanU}`] : undefined,
+      cleanE ? ledger[`e:${cleanE}`] : undefined,
+    ].filter(Boolean) as Array<{
+      encryptedPassword: string;
+      passwordChangedAt: string;
+      updatedAtMs: number;
+    }>;
+    if (matches.length === 0) return null;
+    matches.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+    return matches[0];
+  }
+
+  private static removeUserFromPasswordLedger(
+    ids: string[],
+    usernames: string[],
+    emails: string[]
+  ): void {
+    const ledger = { ...this.getPasswordLedger() };
+    let changed = false;
+    ids.forEach((id) => {
+      if (id && ledger[`id:${id}`]) {
+        delete ledger[`id:${id}`];
+        changed = true;
+      }
+    });
+    usernames.forEach((u) => {
+      const cleanU = (u || '').trim().replace(/^@+/, '').toLowerCase();
+      if (cleanU && ledger[`u:${cleanU}`]) {
+        delete ledger[`u:${cleanU}`];
+        changed = true;
+      }
+    });
+    emails.forEach((e) => {
+      const cleanE = (e || '').trim().toLowerCase();
+      if (cleanE && ledger[`e:${cleanE}`]) {
+        delete ledger[`e:${cleanE}`];
+        changed = true;
+      }
+    });
+    if (changed) {
+      this.setItem(STORAGE_KEYS.PASSWORD_OVERRIDE_LEDGER, ledger);
+    }
+  }
+
+  private static parsePasswordChangedTimestampMs(stamp?: string): number {
+    if (!stamp || !stamp.trim()) return 0;
+    const parsed = Date.parse(stamp.trim());
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  private static resolveStoredEncryptedPasswordForUser(user: User): string {
+    const ledgerEntry = this.getLedgerEntryForUser(user);
+    if (ledgerEntry?.encryptedPassword) {
+      return ledgerEntry.encryptedPassword;
+    }
+    if (user.password && user.password.trim()) {
+      return user.password;
+    }
+    const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
+    const cleanU = (user.username || '').trim().replace(/^@+/, '').toLowerCase();
+    const cleanE = (user.email || '').trim().toLowerCase();
+    const found = rawUsers.find((ru) => {
+      if (!ru.password || !ru.password.trim()) return false;
+      if (ru.id === user.id) return true;
+      if (ru.role !== user.role) return false;
+      const ruU = (ru.username || '').trim().replace(/^@+/, '').toLowerCase();
+      const ruE = (ru.email || '').trim().toLowerCase();
+      if (cleanU && cleanU !== 'user' && ruU === cleanU) return true;
+      if (cleanE && ruE === cleanE) return true;
+      return false;
+    });
+    return found?.password || '';
+  }
+
+  private static reconcileRemoteAndLocalPassword(
+    remoteUser: User,
+    existingUser?: User
+  ): {
+    password: string;
+    mustChangePassword: boolean;
+    passwordChangedAt?: string;
+    shouldRepushToCloud: boolean;
+  } {
+    const ledgerEntry =
+      this.getLedgerEntryForUser({
+        id: remoteUser.id,
+        username: remoteUser.username || existingUser?.username,
+        email: remoteUser.email || existingUser?.email,
+      }) || (existingUser ? this.getLedgerEntryForUser(existingUser) : null);
+
+    const cleanRemoteEnc = (remoteUser.password || '').trim();
+    const cleanExistingEnc = (existingUser?.password || '').trim();
+    const remotePlain = cleanRemoteEnc ? decryptPassword(cleanRemoteEnc, remoteUser.role) : '';
+    const existingPlain = cleanExistingEnc
+      ? decryptPassword(cleanExistingEnc, existingUser?.role || remoteUser.role)
+      : '';
+    const ledgerPlain = ledgerEntry?.encryptedPassword
+      ? decryptPassword(ledgerEntry.encryptedPassword, remoteUser.role)
+      : '';
+
+    const remoteChangedMs = this.parsePasswordChangedTimestampMs(remoteUser.passwordChangedAt);
+    const existingChangedMs = this.parsePasswordChangedTimestampMs(existingUser?.passwordChangedAt);
+    const ledgerChangedMs = ledgerEntry?.updatedAtMs || 0;
+
+    if (ledgerEntry && ledgerPlain) {
+      if (remotePlain && remotePlain === ledgerPlain && !remoteUser.mustChangePassword) {
+        return {
+          password: encryptPassword(ledgerPlain, remoteUser.role, remoteUser.id),
+          mustChangePassword: false,
+          passwordChangedAt: remoteUser.passwordChangedAt || ledgerEntry.passwordChangedAt,
+          shouldRepushToCloud: false,
+        };
+      }
+
+      // Only accept remote password over local ledger if remote has a strictly newer passwordChangedAt timestamp
+      if (
+        remotePlain &&
+        remotePlain !== ledgerPlain &&
+        !remoteUser.mustChangePassword &&
+        remoteChangedMs > ledgerChangedMs + 2000 &&
+        remoteUser.passwordChangedAt
+      ) {
+        this.recordPasswordInLedger(
+          remoteUser,
+          remotePlain,
+          remoteUser.passwordChangedAt,
+          remoteChangedMs
+        );
+        return {
+          password: encryptPassword(remotePlain, remoteUser.role, remoteUser.id),
+          mustChangePassword: false,
+          passwordChangedAt: remoteUser.passwordChangedAt,
+          shouldRepushToCloud: false,
+        };
+      }
+
+      // Local password change in ledger is newer than stale remote row — preserve local password and schedule cloud re-push!
+      return {
+        password: encryptPassword(ledgerPlain, remoteUser.role, remoteUser.id),
+        mustChangePassword: false,
+        passwordChangedAt: ledgerEntry.passwordChangedAt || existingUser?.passwordChangedAt,
+        shouldRepushToCloud: true,
+      };
+    }
+
+    const mergedPwdChangedAt =
+      remoteChangedMs >= existingChangedMs
+        ? remoteUser.passwordChangedAt || existingUser?.passwordChangedAt
+        : existingUser?.passwordChangedAt || remoteUser.passwordChangedAt;
+    const mergedMustChangePwd = mergedPwdChangedAt
+      ? false
+      : remoteUser.mustChangePassword !== undefined
+      ? Boolean(remoteUser.mustChangePassword)
+      : Boolean(existingUser?.mustChangePassword);
+
+    if (this.isRecentLocalWrite(remoteUser.id, 120_000) && existingPlain) {
+      return {
+        password: encryptPassword(existingPlain, remoteUser.role, remoteUser.id),
+        mustChangePassword: mergedMustChangePwd,
+        passwordChangedAt: mergedPwdChangedAt,
+        shouldRepushToCloud: Boolean(remotePlain !== existingPlain),
+      };
+    }
+
+    if (existingChangedMs > remoteChangedMs + 2000 && existingPlain) {
+      return {
+        password: encryptPassword(existingPlain, remoteUser.role, remoteUser.id),
+        mustChangePassword: false,
+        passwordChangedAt: existingUser?.passwordChangedAt,
+        shouldRepushToCloud: true,
+      };
+    }
+
+    if (remotePlain) {
+      return {
+        password: encryptPassword(remotePlain, remoteUser.role, remoteUser.id),
+        mustChangePassword: mergedMustChangePwd,
+        passwordChangedAt: mergedPwdChangedAt,
+        shouldRepushToCloud: false,
+      };
+    }
+
+    if (existingPlain) {
+      return {
+        password: encryptPassword(existingPlain, remoteUser.role, remoteUser.id),
+        mustChangePassword: mergedMustChangePwd,
+        passwordChangedAt: mergedPwdChangedAt,
+        shouldRepushToCloud: false,
+      };
+    }
+
+    return {
+      password: '',
+      mustChangePassword: mergedMustChangePwd,
+      passwordChangedAt: mergedPwdChangedAt,
+      shouldRepushToCloud: false,
+    };
   }
 
   /**
@@ -1604,22 +1856,23 @@ export class ClassroomDB {
 
   private static checkPasswordForUser(user: User, cleanPwd: string): boolean {
     if (!cleanPwd) return false;
+    const effectiveEncryptedPwd = this.resolveStoredEncryptedPasswordForUser(user);
     // If ||PWD_ENC: was missing in Supabase (from an older row without ||PWD_ENC:), accept the user's password and re-bind ||PWD_ENC: on login
-    if (!user.password || !user.password.trim()) {
+    if (!effectiveEncryptedPwd || !effectiveEncryptedPwd.trim()) {
       return cleanPwd.length >= 3;
     }
-    if (verifyPassword(cleanPwd, user.password, user.role)) {
+    if (verifyPassword(cleanPwd, effectiveEncryptedPwd, user.role)) {
       return true;
     }
     // Check NFC-normalized decrypted password in case of Myanmar Unicode composition or invisible whitespace differences
-    const decryptedStored = decryptPassword(user.password, user.role)
+    const decryptedStored = decryptPassword(effectiveEncryptedPwd, user.role)
       .normalize('NFC')
       .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
       .trim();
-    if (decryptedStored && decryptedStored === cleanPwd) {
-      return true;
+    if (decryptedStored) {
+      return decryptedStored === cleanPwd;
     }
-    // If the account has never completed a password change (!user.passwordChangedAt), also allow the role's default initial password
+    // Only if stored ciphertext could not be decrypted at all and the account has never changed its password, allow the role's default initial password
     if (
       (user.mustChangePassword || !user.passwordChangedAt) &&
       cleanPwd === getDefaultPasswordForRole(user.role)
@@ -1767,14 +2020,16 @@ export class ClassroomDB {
     if (currentLogged.role === 'co_admin' && user.role === 'admin') {
       return '••••••••';
     }
-    return decryptPassword(user.password, user.role);
+    const storedEnc = this.resolveStoredEncryptedPasswordForUser(user);
+    return decryptPassword(storedEnc, user.role);
   }
 
   /**
    * Returns a short cryptographic fingerprint (e.g., ENC_V1:9f3a2b…e491c0) of the user's encrypted password.
    */
   static getPasswordFingerprint(user: User): string {
-    return getEncryptedHashFingerprint(user.password, user.role, user.id);
+    const storedEnc = this.resolveStoredEncryptedPasswordForUser(user);
+    return getEncryptedHashFingerprint(storedEnc, user.role, user.id);
   }
 
   static login(
@@ -1907,28 +2162,9 @@ export class ClassroomDB {
     return { user: stampedUser };
   }
 
-  private static resolveMergedPassword(
-    remotePwd: string | undefined,
-    existingPwd: string | undefined,
-    role: UserRole,
-    userId: string
-  ): string {
-    const cleanExisting = (existingPwd || '').trim();
-    const cleanRemote = (remotePwd || '').trim();
-    if (cleanExisting && this.isRecentLocalWrite(userId, 120_000)) {
-      return encryptPassword(cleanExisting, role, userId);
-    }
-    if (cleanRemote) {
-      return encryptPassword(cleanRemote, role, userId);
-    }
-    if (cleanExisting) {
-      return encryptPassword(cleanExisting, role, userId);
-    }
-    return '';
-  }
-
   private static mergeRemoteUserIntoLocal(remoteUser: User, deletedSet: Set<string>): void {
-    if (!remoteUser || deletedSet.has(remoteUser.id)) return;
+    const deletedMeta = this.getDeletedUsersMeta();
+    if (!remoteUser || this.isUserDeleted(remoteUser, deletedSet, deletedMeta)) return;
     const rawUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
     const remoteUName = (remoteUser.username || '').trim().replace(/^@+/, '').replace(/\s+/g, '').toLowerCase();
     const remoteEmail = (remoteUser.email || '').trim().replace(/\s+/g, '').toLowerCase();
@@ -1942,12 +2178,7 @@ export class ClassroomDB {
       return false;
     });
     const existing = idx >= 0 ? rawUsers[idx] : undefined;
-    const mergedPwdChangedAt = remoteUser.passwordChangedAt || existing?.passwordChangedAt;
-    const mergedMustChangePwd = mergedPwdChangedAt
-      ? false
-      : remoteUser.mustChangePassword !== undefined
-      ? Boolean(remoteUser.mustChangePassword)
-      : Boolean(existing?.mustChangePassword);
+    const reconciledPwd = this.reconcileRemoteAndLocalPassword(remoteUser, existing);
     const mergedUser: User = {
       ...(existing || {}),
       ...remoteUser,
@@ -1961,14 +2192,9 @@ export class ClassroomDB {
       sessionUpdatedAtMs: remoteUser.sessionUpdatedAtMs,
       rulesAccepted: Boolean(remoteUser.rulesAccepted || existing?.rulesAccepted),
       rulesAcceptedAt: remoteUser.rulesAcceptedAt || existing?.rulesAcceptedAt,
-      mustChangePassword: mergedMustChangePwd,
-      passwordChangedAt: mergedPwdChangedAt,
-      password: this.resolveMergedPassword(
-        remoteUser.password,
-        existing?.password,
-        remoteUser.role,
-        remoteUser.id
-      ),
+      mustChangePassword: reconciledPwd.mustChangePassword,
+      passwordChangedAt: reconciledPwd.passwordChangedAt,
+      password: reconciledPwd.password,
     };
     if (idx >= 0) {
       rawUsers[idx] = mergedUser;
@@ -1980,20 +2206,16 @@ export class ClassroomDB {
 
   private static mergeRemoteUsersBatchIntoLocal(remoteUsers: User[], deletedSet: Set<string>): void {
     if (!remoteUsers || remoteUsers.length === 0) return;
-    const localUsers = this.getAllUsers().filter((u) => !deletedSet.has(u.id));
+    const deletedMeta = this.getDeletedUsersMeta();
+    const localUsers = this.getAllUsers().filter((u) => !this.isUserDeleted(u, deletedSet, deletedMeta));
     const userMap = new Map<string, User>();
     localUsers.forEach((u) => userMap.set(u.id, u));
 
     remoteUsers.forEach((ru) => {
-      if (deletedSet.has(ru.id)) return;
+      if (this.isUserDeleted(ru, deletedSet, deletedMeta)) return;
       const existing = userMap.get(ru.id);
       const ruName = (ru.username || '').trim().toLowerCase();
-      const mergedPwdChangedAt = ru.passwordChangedAt || existing?.passwordChangedAt;
-      const mergedMustChangePwd = mergedPwdChangedAt
-        ? false
-        : ru.mustChangePassword !== undefined
-        ? Boolean(ru.mustChangePassword)
-        : Boolean(existing?.mustChangePassword);
+      const reconciledPwd = this.reconcileRemoteAndLocalPassword(ru, existing);
       userMap.set(ru.id, {
         ...(existing || {}),
         ...ru,
@@ -2006,15 +2228,10 @@ export class ClassroomDB {
         sessionUpdatedAtMs: ru.sessionUpdatedAtMs,
         rulesAccepted: Boolean(ru.rulesAccepted || existing?.rulesAccepted),
         rulesAcceptedAt: ru.rulesAcceptedAt || existing?.rulesAcceptedAt,
-        mustChangePassword: mergedMustChangePwd,
-        passwordChangedAt: mergedPwdChangedAt,
+        mustChangePassword: reconciledPwd.mustChangePassword,
+        passwordChangedAt: reconciledPwd.passwordChangedAt,
         avatar: ru.role !== 'admin' ? '' : ru.avatar || existing?.avatar || '',
-        password: this.resolveMergedPassword(
-          ru.password,
-          existing?.password,
-          ru.role,
-          ru.id
-        ),
+        password: reconciledPwd.password,
       });
     });
 
@@ -2055,6 +2272,18 @@ export class ClassroomDB {
     const deletedMeta = this.getDeletedUsersMeta();
     const cloudConfirmedUsers = this.getCloudConfirmedUserIds();
 
+    // Immediately block any account explicitly deleted on this device
+    if (
+      deletedMeta.usernames.includes(compactId) ||
+      deletedMeta.usernames.includes(idLocalPart) ||
+      deletedMeta.emails.includes(compactId)
+    ) {
+      return {
+        user: null,
+        error: 'ဤအကောင့်သည် စနစ်မှ ဖျက်သိမ်းထားပြီးဖြစ်ပါသည်။',
+      };
+    }
+
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       const remoteCheck = await Promise.race([
         SupabaseService.checkRemoteLoginCandidates(identifier),
@@ -2064,28 +2293,31 @@ export class ClassroomDB {
       ]);
 
       if (remoteCheck.networkOk && remoteCheck.dbSeeded) {
-        // 1. If the account exists in Supabase `profiles` (unless deleted on this device within the last 15s),
-        // Supabase is authoritative — unmark any stale deleted metadata, merge into local, and verify password!
+        // 1. Filter out any remote profile that has been explicitly deleted
         const activeRemoteUsers = remoteCheck.users.filter(
-          (ru) => !deletedSet.has(ru.id) || !this.isRecentLocalWrite(`del:${ru.id}`, 15_000)
+          (ru) => !this.isUserDeleted(ru, deletedSet, deletedMeta)
         );
 
         if (activeRemoteUsers.length > 0) {
           activeRemoteUsers.forEach((ru) => {
-            this.unmarkDeletedId(ru.id);
-            this.unmarkDeletedUserMeta(ru.username, ru.email);
-            deletedSet.delete(ru.id);
             this.markUserCloudConfirmed(ru.id);
             this.mergeRemoteUserIntoLocal(ru, deletedSet);
           });
           return this.login(identifier, cleanPwd, expectedRole, forceTakeover);
         }
 
-        // 2. 0 matching profiles in Supabase yet: check if this account exists locally (including rawUsers if blocked by stale deletedMeta)
+        // If remote had rows that were marked deleted locally, ensure we also purge them from Supabase in background
+        remoteCheck.users.forEach((ru) => {
+          if (this.isUserDeleted(ru, deletedSet, deletedMeta)) {
+            SupabaseService.deleteProfile(ru.id, ru.username, ru.email).catch(() => {});
+          }
+        });
+
+        // 2. 0 active matching profiles in Supabase: check if this account exists locally and has NOT been deleted
         const rawLocalUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
         const isEmailInput = compactId.includes('@');
         const matchingLocalUser = rawLocalUsers.find((u) => {
-          if (deletedSet.has(u.id) && this.isRecentLocalWrite(`del:${u.id}`, 60_000)) {
+          if (this.isUserDeleted(u, deletedSet, deletedMeta)) {
             return false;
           }
           const uName = (u.username || '').trim().replace(/^@+/, '').replace(/\s+/g, '').toLowerCase();
@@ -2097,16 +2329,13 @@ export class ClassroomDB {
         });
 
         if (matchingLocalUser) {
-          // If this is a newly created / real local user (not an already-confirmed & remotely-deleted initial demo user),
-          // unmark any stale deleted metadata, push it to Supabase immediately, and allow login!
-          const isDeletedInitialDemo =
-            this.isInitialDemoUserId(matchingLocalUser.id) &&
+          // If this account was previously confirmed in Supabase and now has 0 rows in Supabase (and wasn't just created in the last 2 minutes),
+          // it was deleted by an Admin/Co-Admin on another device! Purge it locally and block login.
+          const wasConfirmedAndRemotelyDeleted =
             cloudConfirmedUsers.has(matchingLocalUser.id) &&
-            !this.isRecentLocalWrite(matchingLocalUser.id, 300_000);
+            !this.isRecentLocalWrite(matchingLocalUser.id, 120_000);
 
-          if (!isDeletedInitialDemo) {
-            this.unmarkDeletedId(matchingLocalUser.id);
-            this.unmarkDeletedUserMeta(matchingLocalUser.username, matchingLocalUser.email);
+          if (!wasConfirmedAndRemotelyDeleted) {
             try {
               SupabaseService.upsertProfile(matchingLocalUser, true).catch(() => {});
             } catch {
@@ -2115,7 +2344,12 @@ export class ClassroomDB {
             return this.login(identifier, cleanPwd, expectedRole, forceTakeover);
           }
 
-          // Only if a seeded initial demo user was confirmed in cloud and later deleted from Supabase, remove it locally
+          // Remotely deleted by Admin/Co-Admin: record deletion locally and remove from local storage
+          this.recordDeletedIds([matchingLocalUser.id]);
+          this.recordDeletedUserMeta(
+            matchingLocalUser.username ? [matchingLocalUser.username] : [],
+            matchingLocalUser.email ? [matchingLocalUser.email] : []
+          );
           this.setItem(
             STORAGE_KEYS.USERS,
             rawLocalUsers.filter((u) => u.id !== matchingLocalUser.id)
@@ -2139,18 +2373,6 @@ export class ClassroomDB {
             : 'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။',
         };
       }
-    }
-
-    // Fallback when offline or when network timed out (still strictly blocks any locally known deleted user)
-    if (
-      deletedMeta.usernames.includes(compactId) ||
-      deletedMeta.usernames.includes(idLocalPart) ||
-      deletedMeta.emails.includes(compactId)
-    ) {
-      return {
-        user: null,
-        error: 'ဤအကောင့်သည် စနစ်မှ ဖျက်သိမ်းထားပြီးဖြစ်ပါသည်။',
-      };
     }
 
     return this.login(identifier, cleanPwd, expectedRole, forceTakeover);
@@ -2598,8 +2820,11 @@ export class ClassroomDB {
       };
     }
 
-    let resolvedEncryptedPassword = targetUser.password;
+    let resolvedEncryptedPassword =
+      this.resolveStoredEncryptedPasswordForUser(targetUser) || targetUser.password;
     let nextPwdChangedAt = targetUser.passwordChangedAt;
+    let nextMustChangePwd = Boolean(targetUser.mustChangePassword);
+    let didChangePassword = false;
     if (updates.newPassword !== undefined && updates.newPassword.trim() !== '') {
       const cleanNewPwd = updates.newPassword.trim();
       if (cleanNewPwd.length < 4) {
@@ -2608,14 +2833,20 @@ export class ClassroomDB {
           error: 'Password အသစ်သည် အနည်းဆုံး စာလုံး (၄) လုံး ရှိရပါမည်။',
         };
       }
+      const currentDecrypted = this.getDecryptedPassword(targetUser);
       resolvedEncryptedPassword = encryptPassword(cleanNewPwd, targetUser.role, targetUser.id);
-      nextPwdChangedAt = new Date().toLocaleString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
+      if (cleanNewPwd !== currentDecrypted || !targetUser.passwordChangedAt) {
+        didChangePassword = true;
+        nextPwdChangedAt = new Date().toLocaleString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        nextMustChangePwd = false;
+      }
     }
 
     const updatedUser: User = {
@@ -2630,8 +2861,13 @@ export class ClassroomDB {
         updates.address !== undefined ? updates.address.trim() || undefined : targetUser.address,
       password: resolvedEncryptedPassword,
       passwordChangedAt: nextPwdChangedAt,
+      mustChangePassword: nextMustChangePwd,
       avatar: targetUser.role !== 'admin' ? '' : targetUser.avatar,
     };
+
+    if (didChangePassword && resolvedEncryptedPassword && nextPwdChangedAt) {
+      this.recordPasswordInLedger(updatedUser, resolvedEncryptedPassword, nextPwdChangedAt);
+    }
 
     users[targetIdx] = updatedUser;
     this.setItem(STORAGE_KEYS.USERS, users);
@@ -2762,8 +2998,12 @@ export class ClassroomDB {
       minute: '2-digit',
     });
 
+    const resolvedPwd =
+      this.resolveStoredEncryptedPasswordForUser(users[userIndex]) || users[userIndex].password;
+
     users[userIndex] = {
       ...users[userIndex],
+      password: resolvedPwd,
       rulesAccepted: true,
       rulesAcceptedAt: acceptedStamp,
     };
@@ -2775,7 +3015,7 @@ export class ClassroomDB {
     }
 
     try {
-      SupabaseService.upsertProfile(users[userIndex]).catch(() => {});
+      SupabaseService.upsertProfile(users[userIndex], true).catch(() => {});
     } catch {
       // ignore
     }
@@ -2794,7 +3034,7 @@ export class ClassroomDB {
       return { success: false, error: 'အသုံးပြုသူ အကောင့် မတွေ့ရှိပါ။' };
     }
 
-    if (!verifyPassword(oldPassword.trim(), users[userIndex].password, users[userIndex].role)) {
+    if (!this.checkPasswordForUser(users[userIndex], oldPassword.trim())) {
       return { success: false, error: 'လက်ရှိ လျှို့ဝှက်နံပါတ် (Current Password) မှားယွင်းနေပါသည်။' };
     }
 
@@ -2813,10 +3053,30 @@ export class ClassroomDB {
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
+      second: '2-digit',
     });
-    users[userIndex].password = encryptedNewPwd;
-    users[userIndex].mustChangePassword = false;
-    users[userIndex].passwordChangedAt = changedStamp;
+    const targetUName = (users[userIndex].username || '').trim().replace(/^@+/, '').toLowerCase();
+    const targetEmail = (users[userIndex].email || '').trim().toLowerCase();
+
+    // Update all matching records in users list (by id, username, or email) so no duplicate local entry retains an old password
+    users.forEach((u, idx) => {
+      const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
+      const uEmail = (u.email || '').trim().toLowerCase();
+      if (
+        u.id === userId ||
+        (targetUName && targetUName !== 'user' && uName === targetUName) ||
+        (targetEmail && uEmail === targetEmail)
+      ) {
+        users[idx] = {
+          ...u,
+          password: encryptPassword(newPassword.trim(), u.role, u.id),
+          mustChangePassword: false,
+          passwordChangedAt: changedStamp,
+        };
+      }
+    });
+
+    this.recordPasswordInLedger(users[userIndex], encryptedNewPwd, changedStamp);
     this.markLocalWrite(userId);
     this.setItem(STORAGE_KEYS.USERS, users);
 
@@ -2886,6 +3146,7 @@ export class ClassroomDB {
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
+      second: '2-digit',
     });
 
     const encryptedNewPwd = encryptPassword(
@@ -2894,13 +3155,26 @@ export class ClassroomDB {
       users[userIndex].id
     );
 
-    users[userIndex] = {
-      ...users[userIndex],
-      password: encryptedNewPwd,
-      mustChangePassword: false,
-      passwordChangedAt: changedStamp,
-    };
+    const targetUName = (users[userIndex].username || '').trim().replace(/^@+/, '').toLowerCase();
+    const targetEmail = (users[userIndex].email || '').trim().toLowerCase();
+    users.forEach((u, idx) => {
+      const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
+      const uEmail = (u.email || '').trim().toLowerCase();
+      if (
+        u.id === userId ||
+        (targetUName && targetUName !== 'user' && uName === targetUName) ||
+        (targetEmail && uEmail === targetEmail)
+      ) {
+        users[idx] = {
+          ...u,
+          password: encryptPassword(cleanNew, u.role, u.id),
+          mustChangePassword: false,
+          passwordChangedAt: changedStamp,
+        };
+      }
+    });
 
+    this.recordPasswordInLedger(users[userIndex], encryptedNewPwd, changedStamp);
     this.markLocalWrite(userId);
     this.setItem(STORAGE_KEYS.USERS, users);
 
@@ -2954,22 +3228,53 @@ export class ClassroomDB {
       return { success: false, error: 'လျှို့ဝှက်နံပါတ်သည် အနည်းဆုံး ၄ လုံး ရှိရပါမည်။' };
     }
 
+    const cleanNew = newPassword.trim();
+    const changedStamp = new Date().toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
     const encryptedNewPwd = encryptPassword(
-      newPassword.trim(),
+      cleanNew,
       users[userIndex].role,
       users[userIndex].id
     );
-    users[userIndex].password = encryptedNewPwd;
+
+    const targetUName = (users[userIndex].username || '').trim().replace(/^@+/, '').toLowerCase();
+    const targetEmail = (users[userIndex].email || '').trim().toLowerCase();
+    users.forEach((u, idx) => {
+      const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
+      const uEmail = (u.email || '').trim().toLowerCase();
+      if (
+        u.id === studentId ||
+        (targetUName && targetUName !== 'user' && uName === targetUName) ||
+        (targetEmail && uEmail === targetEmail)
+      ) {
+        users[idx] = {
+          ...u,
+          password: encryptPassword(cleanNew, u.role, u.id),
+          mustChangePassword: false,
+          passwordChangedAt: changedStamp,
+        };
+      }
+    });
+
+    this.recordPasswordInLedger(users[userIndex], encryptedNewPwd, changedStamp);
     this.markLocalWrite(studentId);
     this.setItem(STORAGE_KEYS.USERS, users);
 
     if (currentLogged && currentLogged.id === studentId) {
       currentLogged.password = encryptedNewPwd;
+      currentLogged.mustChangePassword = false;
+      currentLogged.passwordChangedAt = changedStamp;
       this.setCurrentUser(currentLogged);
     }
 
     try {
-      SupabaseService.upsertProfile(users[userIndex]).catch(() => {});
+      SupabaseService.upsertProfile(users[userIndex], true).catch(() => {});
     } catch {
       // ignore
     }
@@ -3010,6 +3315,9 @@ export class ClassroomDB {
     if (currentLogged.role === 'co_admin' && target.role === 'admin') {
       return { success: false, error: 'ခွင့်ပြုချက် မရှိပါ: Main Admin အကောင့်အား Co-Admin မှ ဖျက်ခွင့်မရှိပါ။' };
     }
+    if (currentLogged.role === 'co_admin' && target.role === 'co_admin' && currentLogged.id !== target.id) {
+      return { success: false, error: 'ခွင့်ပြုချက် မရှိပါ: Co-Admin အကောင့်အား Primary Admin မှသာ ဖျက်ခွင့်ရှိပါသည်။' };
+    }
     const adminCount = users.filter((u) => u.role === 'admin').length;
     if (target.role === 'admin' && adminCount <= 1) {
       return { success: false, error: 'တစ်ခုတည်းသော Primary Admin အား ဖျက်၍မရပါ။' };
@@ -3038,6 +3346,11 @@ export class ClassroomDB {
       targetUName ? [targetUName] : [],
       targetEmail ? [targetEmail] : []
     );
+    this.removeUserFromPasswordLedger(
+      allDeletedUserIds,
+      targetUName ? [targetUName] : [],
+      targetEmail ? [targetEmail] : []
+    );
     allDeletedUserIds.forEach((id) => this.clearLocalWrite(id));
 
     const updatedUsers = rawUsers.filter((u) => !matchingUserIds.has(u.id));
@@ -3058,6 +3371,7 @@ export class ClassroomDB {
         ...c,
         enrolledStudentIds: c.enrolledStudentIds.filter((id) => !matchingUserIds.has(id)),
       };
+      this.markLocalWrite(updatedCourse.id);
       try {
         SupabaseService.upsertCourse(updatedCourse).catch(() => {});
       } catch {
@@ -3108,7 +3422,7 @@ export class ClassroomDB {
       this.setItem(STORAGE_KEYS.POSTS, updatedPosts);
     }
 
-    // Clean up local student submissions, quiz submissions, progress & notifications
+    // Clean up local student submissions, quiz submissions, progress, private notes & notifications
     const submissions = this.getItem<AssignmentSubmission[]>(STORAGE_KEYS.SUBMISSIONS, INITIAL_SUBMISSIONS);
     const removedSubIds = submissions
       .filter((s) => matchingUserIds.has(s.studentId))
@@ -3131,18 +3445,29 @@ export class ClassroomDB {
       allProgress.filter((p) => !matchingUserIds.has(p.studentId))
     );
 
+    const privateNotes = this.getItem<Array<{ id: string; studentId: string }>>(
+      STORAGE_KEYS.PRIVATE_NOTES,
+      []
+    );
+    this.setItem(
+      STORAGE_KEYS.PRIVATE_NOTES,
+      privateNotes.filter((pn) => !matchingUserIds.has(pn.studentId))
+    );
+
     const notifs = this.getItem<NotificationItem[]>(STORAGE_KEYS.NOTIFICATIONS, INITIAL_NOTIFICATIONS);
     this.setItem(
       STORAGE_KEYS.NOTIFICATIONS,
       notifs.filter((n) => !matchingUserIds.has(n.userId))
     );
 
-    // Auto-delete from Supabase SQL database (by ID + username + email)
-    try {
-      SupabaseService.deleteProfile(userId, targetUName, targetEmail).catch(() => {});
-    } catch {
-      // ignore
-    }
+    // Auto-delete from Supabase SQL database (by all matching IDs + username + email)
+    allDeletedUserIds.forEach((delId) => {
+      try {
+        SupabaseService.deleteProfile(delId, targetUName, targetEmail).catch(() => {});
+      } catch {
+        // ignore
+      }
+    });
 
     this.recordAuditLog({
       actor: currentLogged,
@@ -4770,7 +5095,12 @@ export class ClassroomDB {
                       loggedUNameOnly) ||
                     (loggedEmailOnly &&
                       (ru.email || '').trim().toLowerCase() === loggedEmailOnly))));
-            if (!isLoggedAccountMatch && this.isUserDeleted(ru, deletedSet, deletedMeta)) return;
+            if (!isLoggedAccountMatch && this.isUserDeleted(ru, deletedSet, deletedMeta)) {
+              if (loggedUser && (loggedUser.role === 'admin' || loggedUser.role === 'co_admin')) {
+                SupabaseService.deleteProfile(ru.id, ru.username, ru.email).catch(() => {});
+              }
+              return;
+            }
             const existing =
               userMap.get(ru.id) || (isLoggedAccountMatch && loggedUser ? userMap.get(loggedUser.id) : undefined);
             const resolvedAvatar =
@@ -4779,12 +5109,7 @@ export class ClassroomDB {
                 : this.isRecentLocalWrite(ru.id)
                 ? existing?.avatar || ru.avatar || ''
                 : ru.avatar || existing?.avatar || '';
-            const mergedPwdChangedAt = ru.passwordChangedAt || existing?.passwordChangedAt;
-            const mergedMustChangePwd = mergedPwdChangedAt
-              ? false
-              : ru.mustChangePassword !== undefined
-              ? Boolean(ru.mustChangePassword)
-              : Boolean(existing?.mustChangePassword);
+            const reconciledPwd = this.reconcileRemoteAndLocalPassword(ru, existing);
             const isSameActiveStudentDevice =
               isLoggedAccountMatch &&
               ru.role === 'student' &&
@@ -4808,16 +5133,10 @@ export class ClassroomDB {
                   : ru.sessionUpdatedAtMs || existing?.sessionUpdatedAtMs,
               rulesAccepted: Boolean(ru.rulesAccepted || existing?.rulesAccepted),
               rulesAcceptedAt: ru.rulesAcceptedAt || existing?.rulesAcceptedAt,
-              mustChangePassword: mergedMustChangePwd,
-              passwordChangedAt: mergedPwdChangedAt,
+              mustChangePassword: reconciledPwd.mustChangePassword,
+              passwordChangedAt: reconciledPwd.passwordChangedAt,
               avatar: resolvedAvatar,
-              password: encryptPassword(
-                this.isRecentLocalWrite(ru.id)
-                  ? existing?.password || ru.password
-                  : ru.password || existing?.password,
-                ru.role,
-                ru.id
-              ),
+              password: reconciledPwd.password,
             };
             userMap.set(ru.id, mergedProfile);
             if (isLoggedAccountMatch && loggedUser && ru.id !== loggedUser.id) {
@@ -5239,12 +5558,11 @@ export class ClassroomDB {
                     (ru.username || '').trim().replace(/^@+/, '').toLowerCase() === loggedUName) ||
                     (loggedEmail && (ru.email || '').trim().toLowerCase() === loggedEmail))));
 
-            // If profile exists in Supabase, ensure it is not blocked by stale deletedSet unless deleted on this device in last 15s
-            if (deletedSet.has(ru.id) && !this.isRecentLocalWrite(`del:${ru.id}`, 15_000)) {
-              deletedSet.delete(ru.id);
-              this.unmarkDeletedId(ru.id);
-              this.unmarkDeletedUserMeta(ru.username, ru.email);
-            } else if (!isLoggedAccountMatch && deletedSet.has(ru.id)) {
+            // Never auto-resurrect a deleted profile! If a deleted account still exists in Supabase, trigger a background cleanup delete.
+            if (!isLoggedAccountMatch && this.isUserDeleted(ru, deletedSet, deletedMeta)) {
+              if (loggedUser && (loggedUser.role === 'admin' || loggedUser.role === 'co_admin')) {
+                SupabaseService.deleteProfile(ru.id, ru.username, ru.email).catch(() => {});
+              }
               return;
             }
             const existing =
@@ -5256,12 +5574,7 @@ export class ClassroomDB {
                 : this.isRecentLocalWrite(ru.id)
                 ? existing?.avatar || ru.avatar || ''
                 : ru.avatar || existing?.avatar || '';
-            const mergedPwdChangedAt = ru.passwordChangedAt || existing?.passwordChangedAt;
-            const mergedMustChangePwd = mergedPwdChangedAt
-              ? false
-              : ru.mustChangePassword !== undefined
-              ? Boolean(ru.mustChangePassword)
-              : Boolean(existing?.mustChangePassword);
+            const reconciledPwd = this.reconcileRemoteAndLocalPassword(ru, existing);
             const isSameActiveStudentDevice =
               isLoggedAccountMatch &&
               ru.role === 'student' &&
@@ -5271,7 +5584,7 @@ export class ClassroomDB {
               existing?.sessionUpdatedAtMs || localSessionStartedAtMs || 0;
             const remoteSessionNewer =
               Boolean(ru.rulesAccepted) &&
-              !mergedMustChangePwd &&
+              !reconciledPwd.mustChangePassword &&
               Boolean(ru.activeDeviceId) &&
               ru.activeDeviceId !== 'LOGGED_OUT' &&
               (ru.sessionUpdatedAtMs || 0) > localSessionTs + 5000;
@@ -5292,16 +5605,10 @@ export class ClassroomDB {
                   : ru.sessionUpdatedAtMs || existing?.sessionUpdatedAtMs,
               rulesAccepted: Boolean(ru.rulesAccepted || existing?.rulesAccepted),
               rulesAcceptedAt: ru.rulesAcceptedAt || existing?.rulesAcceptedAt,
-              mustChangePassword: mergedMustChangePwd,
-              passwordChangedAt: mergedPwdChangedAt,
+              mustChangePassword: reconciledPwd.mustChangePassword,
+              passwordChangedAt: reconciledPwd.passwordChangedAt,
               avatar: resolvedAvatar,
-              password: encryptPassword(
-                this.isRecentLocalWrite(ru.id)
-                  ? existing?.password || ru.password
-                  : ru.password || existing?.password,
-                ru.role,
-                ru.id
-              ),
+              password: reconciledPwd.password,
             };
             userMap.set(ru.id, mergedProfile);
             if (isLoggedAccountMatch && loggedUser && ru.id !== loggedUser.id) {

@@ -23,6 +23,7 @@ import {
   Edit3,
   BarChart3,
   Download,
+  Trash2,
 } from 'lucide-react';
 
 interface PeopleViewProps {
@@ -41,6 +42,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   const allUsers = ClassroomDB.getAllUsers();
   const [showAddModal, setShowAddModal] = useState(false);
   const [studentToUnenroll, setStudentToUnenroll] = useState<User | null>(null);
+  const [studentToDeleteAccount, setStudentToDeleteAccount] = useState<User | null>(null);
   const [editingAccountUser, setEditingAccountUser] = useState<User | null>(null);
   const [inspectReportStudent, setInspectReportStudent] = useState<User | null>(null);
   const [enrollmentStatusMessage, setEnrollmentStatusMessage] = useState<string | null>(null);
@@ -82,6 +84,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   // Step-by-step mobile Back button handlers for PeopleView modals
   useBackHandler(showAddModal, () => setShowAddModal(false));
   useBackHandler(!!studentToUnenroll, () => setStudentToUnenroll(null));
+  useBackHandler(!!studentToDeleteAccount, () => setStudentToDeleteAccount(null));
   useBackHandler(!!editingAccountUser, () => setEditingAccountUser(null));
   useBackHandler(!!inspectReportStudent, () => setInspectReportStudent(null));
 
@@ -123,6 +126,25 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
     setStudentToUnenroll(null);
     onRefresh();
     setTimeout(() => setEnrollmentStatusMessage(null), 5000);
+  };
+
+  const handleConfirmDeleteAccount = () => {
+    if (!studentToDeleteAccount) return;
+    const target = studentToDeleteAccount;
+    const res = ClassroomDB.deleteUser(target.id);
+    if (!res.success) {
+      setEnrollmentStatusMessage(`⚠️ ${res.error || 'အကောင့်ဖျက်သိမ်းရာတွင် အမှားဖြစ်ပေါ်ခဲ့ပါသည်။'}`);
+      setStudentToDeleteAccount(null);
+      setTimeout(() => setEnrollmentStatusMessage(null), 5000);
+      return;
+    }
+    setEnrollmentStatusMessage(
+      `🗑️ ကျောင်းသားအကောင့် "${target.name}" (@${target.username}) ကို စနစ်နှင့် အတန်းအားလုံးမှ အပြီးတိုင် ဖျက်သိမ်းပြီးပါပြီ။`
+    );
+    setStudentToDeleteAccount(null);
+    setStudentToUnenroll(null);
+    onRefresh();
+    setTimeout(() => setEnrollmentStatusMessage(null), 6000);
   };
 
   return (
@@ -318,7 +340,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               {currentUser.role === 'admin' || currentUser.role === 'co_admin'
-                ? 'Instructor / Admin ကွပ်ကဲရေး: ဤအတန်းတွင် စာရင်းဝင်ထားသော ကျောင်းသားများအားလုံးကို ကြည့်ရှုခြင်း၊ ထပ်ထည့်ခြင်းနှင့် ထုတ်ပယ်ခြင်း ပြုလုပ်နိုင်ပါသည်။'
+                ? 'Instructor / Admin ကွပ်ကဲရေး: ဤအတန်းတွင် စာရင်းဝင်ထားသော ကျောင်းသားများအားလုံးကို ကြည့်ရှုခြင်း၊ ထပ်ထည့်ခြင်း၊ အတန်းမှထုတ်ခြင်းနှင့် အကောင့်အပြီးတိုင်ဖျက်ခြင်း ပြုလုပ်နိုင်ပါသည်။'
                 : 'ဤအတန်းတွင် အတူတကွ တက်ရောက်သင်ယူနေကြသော အတန်းဖော် ကျောင်းသား/သူများ စာရင်း'}
             </p>
           </div>
@@ -515,7 +537,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                       </button>
                     )}
 
-                    {/* Admin / Co-Admin Edit Student Info & Remove Actions */}
+                    {/* Admin / Co-Admin Edit Student Info, Unenroll & Permanent Account Delete Actions */}
                     {isStaff && (
                       <>
                         <button
@@ -530,11 +552,20 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setStudentToUnenroll(student)}
-                          className="flex items-center gap-1 px-2.5 py-1 text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                          title="အတန်းမှ ထုတ်ပယ်မည်"
+                          className="flex items-center gap-1 px-2.5 py-1 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800/70 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                          title="ဤအတန်းမှသာ ထုတ်ပယ်မည် (အကောင့်မပျက်ပါ)"
                         >
                           <UserX className="w-3.5 h-3.5" />
                           <span>Remove</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudentToDeleteAccount(student)}
+                          className="flex items-center gap-1 px-2.5 py-1 text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-600 hover:text-white dark:hover:bg-rose-600 dark:hover:text-white border border-rose-200 dark:border-rose-800/70 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                          title="ကျောင်းသားအကောင့်ကို စနစ်တစ်ခုလုံးမှ အပြီးတိုင်ဖျက်မည် (Delete Account)"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>အကောင့်ဖျက်မည်</span>
                         </button>
                       </>
                     )}
@@ -571,12 +602,12 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
         )}
       </section>
 
-      {/* Confirmation Modal for Removing Student */}
+      {/* Confirmation Modal for Removing Student from Class */}
       {studentToUnenroll && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
           <div className="relative w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
@@ -584,33 +615,100 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                   Confirm Student Removal (အတန်းမှ ထုတ်ပယ်ရန် အတည်ပြုပါ)
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                  ကျောင်းသား <strong>"{studentToUnenroll.name}"</strong> (@{studentToUnenroll.username}) ကို{' '}
-                  <strong>{course.code} ({course.batch})</strong> အတန်းမှ အမှန်တကယ် ထုတ်ပယ်လိုပါသလား?
+                  ကျောင်းသား <strong>&ldquo;{studentToUnenroll.name}&rdquo;</strong> (@{studentToUnenroll.username}) ကို{' '}
+                  <strong>{course.code} ({course.batch})</strong> အတန်းမှ ထုတ်ပယ်လိုပါသလား၊ သို့မဟုတ် အကောင့်ကိုပါ စနစ်မှ အပြီးတိုင် ဖျက်လိုပါသလား?
                 </p>
               </div>
             </div>
 
-            <div className="p-3 bg-rose-50/70 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 rounded-xl text-[11px] text-rose-800 dark:text-rose-300 space-y-1">
-              <strong>လုံခြုံရေး အကျိုးသက်ရောက်မှု:</strong>
+            <div className="p-3 bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 rounded-xl text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+              <strong>ရွေးချယ်နိုင်သော လုပ်ဆောင်ချက် (၂) မျိုး:</strong>
               <div>
-                • ထုတ်ပယ်လိုက်သည်နှင့် Row-Level Security မူဝါဒအရ ၎င်းကျောင်းသား၏ Dashboard မှ ဤသင်ခန်းစာများအားလုံး ချက်ချင်း ပုန်းကွယ်သွားမည်ဖြစ်ပြီး ဝင်ရောက်ခွင့် ပိတ်ပင်သွားပါမည်။
+                • <strong>အတန်းမှသာ ထုတ်ပယ်မည်:</strong> ဤအတန်းမှသာ ထွက်သွားမည်ဖြစ်ပြီး အကောင့်ဆက်ရှိနေပါမည်။
+              </div>
+              <div>
+                • <strong>အကောင့်အပြီးတိုင်ဖျက်မည်:</strong> ကျောင်းသားအကောင့်ကို စနစ်တစ်ခုလုံးနှင့် အတန်းအားလုံးမှ အပြီးတိုင် ဖျက်သိမ်းပါမည်။
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = studentToUnenroll;
+                  setStudentToUnenroll(null);
+                  setStudentToDeleteAccount(target);
+                }}
+                className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>အကောင့်အပြီးတိုင်ဖျက်မည်</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStudentToUnenroll(null)}
+                  className="px-3.5 py-1.5 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  မပြုလုပ်ပါ
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmUnenroll}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl shadow-xs transition-colors cursor-pointer"
+                >
+                  အတန်းမှသာ ထုတ်ပယ်မည်
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal for Permanently Deleting Student Account */}
+      {studentToDeleteAccount && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
+          <div className="relative w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-rose-200 dark:border-rose-800/70 p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
+                  Delete Student Account (အကောင့် အပြီးတိုင်ဖျက်သိမ်းရန်)
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                  ကျောင်းသား <strong>&ldquo;{studentToDeleteAccount.name}&rdquo;</strong> (@{studentToDeleteAccount.username} · {studentToDeleteAccount.email}) ၏ အကောင့်ကို စနစ်မှ အပြီးတိုင် ဖျက်သိမ်းလိုပါသလား?
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 bg-rose-50/80 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 rounded-xl text-[11px] text-rose-800 dark:text-rose-200 space-y-1">
+              <strong>⚠️ အပြီးတိုင် ဖျက်သိမ်းမှု သတိပေးချက်:</strong>
+              <div>
+                • အကောင့်ဖျက်လိုက်သည်နှင့် ဤကျောင်းသားသည် အတန်းအားလုံးမှ ထုတ်ပယ်ခံရမည်ဖြစ်ပြီး စနစ်ထဲသို့ ပြန်လည် Login ဝင်ရောက်နိုင်တော့မည် မဟုတ်ပါ။
+              </div>
+              <div>
+                • ၎င်း၏ Attendance၊ Exam ဖြေဆိုမှုမှတ်တမ်းများနှင့် Form အချက်အလက်များပါ တစ်ပါတည်း ရှင်းလင်းသွားပါမည်။
               </div>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
-                onClick={() => setStudentToUnenroll(null)}
-                className="px-3.5 py-1.5 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
+                onClick={() => setStudentToDeleteAccount(null)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
               >
-                မပြုလုပ်ပါ
+                မဖျက်တော့ပါ (Cancel)
               </button>
               <button
                 type="button"
-                onClick={handleConfirmUnenroll}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl shadow-xs transition-colors cursor-pointer"
+                onClick={handleConfirmDeleteAccount}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
               >
-                အတန်းမှ ထုတ်ပယ်မည်
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>အကောင့် အပြီးတိုင်ဖျက်မည်</span>
               </button>
             </div>
           </div>
@@ -636,6 +734,14 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
             onRefresh();
             setEnrollmentStatusMessage(
               `✅ "${updatedUser.name}" (@${updatedUser.username}) ၏ အကောင့်အချက်အလက်များကို အောင်မြင်စွာ ပြင်ဆင်သိမ်းဆည်းပြီးပါပြီ!`
+            );
+            setTimeout(() => setEnrollmentStatusMessage(null), 5000);
+          }}
+          onDeleted={(deletedUser) => {
+            setEditingAccountUser(null);
+            onRefresh();
+            setEnrollmentStatusMessage(
+              `🗑️ "${deletedUser.name}" (@${deletedUser.username}) ၏ အကောင့်ကို စနစ်မှ အပြီးတိုင် ဖျက်သိမ်းပြီးပါပြီ!`
             );
             setTimeout(() => setEnrollmentStatusMessage(null), 5000);
           }}
