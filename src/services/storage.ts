@@ -4056,6 +4056,72 @@ export class ClassroomDB {
     return updatedCourse;
   }
 
+  private static courseHasMorePostsMap = new Map<string, boolean>();
+
+  static hasMoreCoursePosts(courseId: string): boolean {
+    if (this.courseHasMorePostsMap.has(courseId)) {
+      return Boolean(this.courseHasMorePostsMap.get(courseId));
+    }
+    const localCount = this.getItem<CoursePost[]>(STORAGE_KEYS.POSTS, INITIAL_POSTS).filter(
+      (p) => p.courseId === courseId
+    ).length;
+    return localCount >= 20;
+  }
+
+  static async loadMoreCoursePosts(
+    courseId: string,
+    pageSize: number = 20
+  ): Promise<{ loadedCount: number; hasMore: boolean }> {
+    const deletedSet = new Set(this.getDeletedIds());
+    const currentPosts = this.getItem<CoursePost[]>(STORAGE_KEYS.POSTS, INITIAL_POSTS).filter(
+      (p) => p.id !== 'post-103' && !deletedSet.has(p.id) && !deletedSet.has(p.courseId)
+    );
+    const existingCoursePosts = currentPosts.filter((p) => p.courseId === courseId);
+    const offset = existingCoursePosts.length;
+
+    const remotePage = await SupabaseService.getOlderRemotePostsForCourse(
+      courseId,
+      offset,
+      pageSize
+    );
+    if (!remotePage) {
+      return { loadedCount: 0, hasMore: this.hasMoreCoursePosts(courseId) };
+    }
+
+    this.courseHasMorePostsMap.set(courseId, remotePage.hasMore);
+    if (remotePage.posts.length === 0) {
+      return { loadedCount: 0, hasMore: false };
+    }
+
+    this.markPostCloudConfirmed(remotePage.posts.map((p) => p.id));
+    const postMap = new Map<string, CoursePost>();
+    currentPosts.forEach((p) => postMap.set(p.id, p));
+
+    let addedCount = 0;
+    remotePage.posts.forEach((rp) => {
+      if (rp.id === 'post-103' || deletedSet.has(rp.id) || deletedSet.has(rp.courseId)) return;
+      if (!postMap.has(rp.id)) {
+        addedCount++;
+      }
+      postMap.set(rp.id, {
+        ...postMap.get(rp.id),
+        ...rp,
+      });
+    });
+
+    const merged = Array.from(postMap.values()).sort(
+      (a, b) => this.getPostSortTimestamp(b) - this.getPostSortTimestamp(a)
+    );
+    this.setItem(STORAGE_KEYS.POSTS, merged);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('storage'));
+    }
+    return {
+      loadedCount: addedCount,
+      hasMore: remotePage.hasMore,
+    };
+  }
+
   static deleteCourse(
     courseId: string,
     currentUser: User
@@ -5752,6 +5818,25 @@ export class ClassroomDB {
           this.markPostCloudConfirmed(remotePosts.map((rp) => rp.id));
           const confirmedCloudPosts = this.getCloudConfirmedPostIds();
 
+          const fetchedCountByCourse = new Map<string, number>();
+          const oldestFetchedMsByCourse = new Map<string, number>();
+          remotePosts.forEach((rp) => {
+            const cid = rp.courseId;
+            fetchedCountByCourse.set(cid, (fetchedCountByCourse.get(cid) || 0) + 1);
+            const ts = this.getPostSortTimestamp(rp);
+            const curOldest = oldestFetchedMsByCourse.get(cid);
+            if (curOldest === undefined || ts < curOldest) {
+              oldestFetchedMsByCourse.set(cid, ts);
+            }
+          });
+          fetchedCountByCourse.forEach((cnt, cid) => {
+            if (!this.courseHasMorePostsMap.has(cid)) {
+              this.courseHasMorePostsMap.set(cid, cnt >= 20);
+            } else if (cnt < 20) {
+              this.courseHasMorePostsMap.set(cid, false);
+            }
+          });
+
           const scopedCourseSet = studentScopedCourseIds ? new Set(studentScopedCourseIds) : null;
           const localPosts = this.getItem<CoursePost[]>(STORAGE_KEYS.POSTS, INITIAL_POSTS).filter(
             (p) => p.id !== 'post-103' && !deletedSet.has(p.id) && !deletedSet.has(p.courseId)
@@ -5765,8 +5850,12 @@ export class ClassroomDB {
             const isInitialDemo = /^post-\d{3}$/.test(p.id || '');
             const wasConfirmedInCloud = confirmedCloudPosts.has(p.id);
             const isRecentWrite = this.isRecentLocalWrite(p.id);
+            const courseFetchedCount = fetchedCountByCourse.get(p.courseId) || 0;
+            const courseOldestMs = oldestFetchedMsByCourse.get(p.courseId) || 0;
+            const isOlderPaginatedPost =
+              courseFetchedCount >= 20 && this.getPostSortTimestamp(p) <= courseOldestMs;
 
-            if (remotePostIds.has(p.id)) {
+            if (remotePostIds.has(p.id) || isOlderPaginatedPost) {
               postMap.set(p.id, p);
             } else if (!isInQueriedScope) {
               // Out of student's queried course scope: keep locally without ever pushing to cloud!
@@ -10935,7 +11024,6 @@ export class ClassroomDB {
 
     sessions.forEach((sess) => {
       const rec = this.getStudentAttendanceRecord(sess, studentId);
-      const status = rec?.status || (sess.isOpen ? 'pending' : 'absent');
       if (rec?.status === 'present') {
         presentCount++;
         weightedAttended += 1;
@@ -10945,10 +11033,11 @@ export class ClassroomDB {
       } else if (rec?.status === 'excused') {
         excusedCount++;
         weightedAttended += 1; // Excused leave does not penalize percentage
-      } else if (status === 'absent') {
-        absentCount++;
-      } else if (status === 'pending') {
+      } else if (sess.isOpen) {
+        // Never count a currently open session as absent prematurely while check-in is still open
         pendingOpenCount++;
+      } else {
+        absentCount++;
       }
     });
 

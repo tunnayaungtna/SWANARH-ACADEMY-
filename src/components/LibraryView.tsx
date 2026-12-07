@@ -8,7 +8,7 @@ import {
   LibraryChannelConfig,
 } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
-import { SupabaseService } from '../services/supabase';
+import { SupabaseService, supabase } from '../services/supabase';
 import { AcademyLogo } from './AcademyLogo';
 import { AudioReaderPlayer } from './AudioReaderPlayer';
 import { OFFICIAL_ACADEMY_LOGO } from '../assets/officialLogoData';
@@ -839,6 +839,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     hideWhenRestricted: true,
   });
   const [isFetchingOembed, setIsFetchingOembed] = useState(false);
+  const [isUploadingEbookFile, setIsUploadingEbookFile] = useState(false);
   const richEditorRef = React.useRef<HTMLDivElement | null>(null);
 
   const execRichCommand = (command: string, value?: string) => {
@@ -1825,7 +1826,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
-  const handleEbookFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleEbookFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
@@ -1834,18 +1835,81 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (!formTitle.trim()) {
       setFormTitle(file.name.replace(/\.[^/.]+$/, ''));
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setFormFileUrl(reader.result);
-        showToast(`"${file.name}" (${sizeMB} MB) တင်သွင်းပြီးပါပြီ။`, 'info');
+
+    setIsUploadingEbookFile(true);
+    try {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+      const storagePath = `library/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeName}`;
+      const mimeType =
+        file.type ||
+        (file.name.toLowerCase().endsWith('.pdf')
+          ? 'application/pdf'
+          : 'application/octet-stream');
+
+      let { error: uploadError } = await supabase.storage
+        .from('classroom-files')
+        .upload(storagePath, file, {
+          cacheControl: '3600',
+          upsert: true,
+          contentType: mimeType,
+        });
+
+      if (uploadError && /bucket.*not found/i.test(uploadError.message || '')) {
+        try {
+          await supabase.storage.createBucket('classroom-files', {
+            public: true,
+            fileSizeLimit: 52428800,
+          });
+          const retryRes = await supabase.storage
+            .from('classroom-files')
+            .upload(storagePath, file, {
+              cacheControl: '3600',
+              upsert: true,
+              contentType: mimeType,
+            });
+          uploadError = retryRes.error;
+        } catch {
+          // ignore
+        }
       }
-    };
-    reader.readAsDataURL(file);
+
+      if (uploadError) {
+        showToast(
+          `Supabase Storage (classroom-files) သို့ ဖိုင်တင်ရာတွင် အမှားဖြစ်ပေါ်နေပါသည်: ${uploadError.message}`,
+          'warning'
+        );
+        return;
+      }
+
+      const { data: pubData } = supabase.storage
+        .from('classroom-files')
+        .getPublicUrl(storagePath);
+
+      if (pubData?.publicUrl) {
+        setFormFileUrl(pubData.publicUrl);
+        showToast(
+          `"${file.name}" (${sizeMB} MB) ကို Supabase Storage (classroom-files) သို့ အောင်မြင်စွာ တင်သွင်းပြီးပါပြီ!`,
+          'success'
+        );
+      }
+    } catch (err: unknown) {
+      showToast(
+        `Supabase Storage သို့ ဖိုင်တင်ရာတွင် အမှားဖြစ်ပေါ်နေပါသည်: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        'warning'
+      );
+    } finally {
+      setIsUploadingEbookFile(false);
+    }
   };
 
   const handleSaveItem = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploadingEbookFile) {
+      showToast('ဖိုင်ကို Supabase Storage သို့ တင်နေဆဲဖြစ်ပါသည်။ ခေတ္တစောင့်ဆိုင်းပေးပါ။', 'info');
+      return;
+    }
     if (!formTitle.trim()) {
       showToast('ကျေးဇူးပြု၍ ခေါင်းစဉ် (Title) ထည့်သွင်းပေးပါ။', 'warning');
       return;
@@ -3597,11 +3661,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                       <label className="px-3.5 py-2 rounded-xl neu-btn font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5 cursor-pointer w-fit">
                         <Upload className="w-3.5 h-3.5" />
-                        <span>PDF / eBook ဖိုင် ရွေးချယ်ရန်</span>
+                        <span>
+                          {isUploadingEbookFile
+                            ? 'Uploading to Supabase Storage...'
+                            : 'PDF / eBook ဖိုင် ရွေးချယ်ရန်'}
+                        </span>
                         <input
                           type="file"
-                          accept=".pdf,.epub,.doc,.docx"
+                          accept=".pdf,.epub,.doc,.docx,image/*"
                           onChange={handleEbookFileUpload}
+                          disabled={isUploadingEbookFile}
                           className="hidden"
                         />
                       </label>

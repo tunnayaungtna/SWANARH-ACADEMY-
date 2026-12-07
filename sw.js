@@ -1,4 +1,4 @@
-const CACHE_NAME = 'swanarh-classroom-v26';
+const CACHE_NAME = 'swanarh-classroom-v27';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -10,6 +10,24 @@ const PRECACHE_ASSETS = [
   '/icon.svg',
 ];
 
+const IS_PREVIEW_HOST =
+  self.location.hostname.includes('.run.app') ||
+  self.location.hostname.includes('.googleusercontent.com');
+
+function cleanRedirectedResponse(response) {
+  if (!response || !response.redirected) {
+    return Promise.resolve(response);
+  }
+  return response.blob().then(
+    (bodyBlob) =>
+      new Response(bodyBlob, {
+        status: response.status || 200,
+        statusText: response.statusText,
+        headers: response.headers,
+      })
+  );
+}
+
 function fetchWithTimeout(request, timeoutMs, fetchOptions) {
   return new Promise((resolve, reject) => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -19,7 +37,7 @@ function fetchWithTimeout(request, timeoutMs, fetchOptions) {
     }, timeoutMs);
 
     const opts = Object.assign(
-      { cache: 'no-store' },
+      { cache: 'no-store', credentials: 'same-origin' },
       fetchOptions || {},
       controller ? { signal: controller.signal } : {}
     );
@@ -39,13 +57,16 @@ function fetchWithTimeout(request, timeoutMs, fetchOptions) {
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
+  if (IS_PREVIEW_HOST) {
+    return;
+  }
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
       return Promise.allSettled(
         PRECACHE_ASSETS.map((assetUrl) =>
           fetch(assetUrl, { cache: 'reload' })
             .then((res) => {
-              if (res && res.status === 200) {
+              if (res && res.status === 200 && !res.redirected) {
                 return cache.put(assetUrl, res);
               }
               return undefined;
@@ -58,6 +79,17 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
+  if (IS_PREVIEW_HOST) {
+    event.waitUntil(
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .then(() => self.registration.unregister())
+        .catch(() => {})
+    );
+    return;
+  }
+
   event.waitUntil(
     Promise.all([
       self.clients.claim(),
@@ -126,6 +158,19 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
+  // Never intercept AI Studio / Cloud Run preview hosts or __aistudio_auth_token handshake redirects
+  if (
+    IS_PREVIEW_HOST ||
+    url.hostname.includes('.run.app') ||
+    url.hostname.includes('.googleusercontent.com') ||
+    url.search.includes('__aistudio_auth_token')
+  ) {
+    if (IS_PREVIEW_HOST) {
+      self.registration.unregister().catch(() => {});
+    }
+    return;
+  }
+
   // Strict Network-Only for external API calls (Supabase REST/Auth) and /api/* endpoints
   if (
     url.origin !== self.location.origin ||
@@ -147,6 +192,7 @@ self.addEventListener('fetch', (event) => {
   ) {
     event.respondWith(
       fetchWithTimeout(request, 4000, { cache: 'no-store' })
+        .then((response) => cleanRedirectedResponse(response))
         .then((response) => {
           if (response && response.status === 200 && response.type === 'basic') {
             const cloned = response.clone();
@@ -158,6 +204,7 @@ self.addEventListener('fetch', (event) => {
           caches
             .match(request)
             .then((cached) => cached || caches.match('/') || caches.match('/index.html'))
+            .then((cached) => cleanRedirectedResponse(cached))
         )
     );
     return;
@@ -178,6 +225,7 @@ self.addEventListener('fetch', (event) => {
             response &&
             response.status === 200 &&
             response.type === 'basic' &&
+            !response.redirected &&
             !ct.toLowerCase().includes('text/html')
           ) {
             const cloned = response.clone();
@@ -195,7 +243,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request, { cache: 'no-cache' })
         .then((response) => {
-          if (response && response.status === 200) {
+          if (response && response.status === 200 && !response.redirected) {
             const cloned = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, cloned)).catch(() => {});
           }

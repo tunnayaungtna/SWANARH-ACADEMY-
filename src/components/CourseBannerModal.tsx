@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { Course } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
+import { supabase } from '../services/supabase';
 import {
   X,
   Upload,
@@ -10,6 +11,18 @@ import {
   Link as LinkIcon,
   SlidersHorizontal,
 } from 'lucide-react';
+
+function dataUrlToJpegBlob(dataUrl: string): Blob {
+  const parts = dataUrl.split(',');
+  const mimeMatch = parts[0]?.match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const bstr = atob(parts[1] || '');
+  const u8arr = new Uint8Array(bstr.length);
+  for (let i = 0; i < bstr.length; i++) {
+    u8arr[i] = bstr.charCodeAt(i);
+  }
+  return new Blob([u8arr], { type: mime });
+}
 
 export interface PresetBannerItem {
   id: string;
@@ -325,11 +338,79 @@ export const CourseBannerModal: React.FC<CourseBannerModalProps> = ({
     setSelectedBanner(customUrl.trim());
   };
 
-  const handleSaveBanner = () => {
+  const handleSaveBanner = async () => {
     if (!selectedBanner.trim()) return;
+    setErrorMsg(null);
+
+    let finalBannerToStore = resolveCourseBannerUrl(selectedBanner);
+
+    // If user uploaded a custom image (data:image/jpeg;base64,...), upload it to Supabase Storage 'classroom-files' bucket
+    // and store ONLY the public URL in the database instead of Base64 strings.
+    if (finalBannerToStore.startsWith('data:image/')) {
+      setIsProcessing(true);
+      try {
+        const blob = dataUrlToJpegBlob(finalBannerToStore);
+        const safeCourseId = (course.id || 'course').replace(/[^a-zA-Z0-9_-]/g, '_');
+        const storagePath = `banners/${safeCourseId}_${Date.now()}.jpg`;
+
+        let { error: uploadError } = await supabase.storage
+          .from('classroom-files')
+          .upload(storagePath, blob, {
+            cacheControl: '3600',
+            upsert: true,
+            contentType: 'image/jpeg',
+          });
+
+        if (uploadError && /bucket.*not found/i.test(uploadError.message || '')) {
+          try {
+            await supabase.storage.createBucket('classroom-files', {
+              public: true,
+              fileSizeLimit: 52428800,
+            });
+            const retryRes = await supabase.storage
+              .from('classroom-files')
+              .upload(storagePath, blob, {
+                cacheControl: '3600',
+                upsert: true,
+                contentType: 'image/jpeg',
+              });
+            uploadError = retryRes.error;
+          } catch {
+            // ignore
+          }
+        }
+
+        if (uploadError) {
+          setErrorMsg(
+            `Supabase Storage (classroom-files) သို့ ပုံတင်ရာတွင် အမှားဖြစ်ပေါ်နေပါသည်: ${uploadError.message}`
+          );
+          setIsProcessing(false);
+          return;
+        }
+
+        const { data: pubData } = supabase.storage
+          .from('classroom-files')
+          .getPublicUrl(storagePath);
+
+        if (pubData?.publicUrl) {
+          finalBannerToStore = pubData.publicUrl;
+        }
+      } catch (err: unknown) {
+        setErrorMsg(
+          `Supabase Storage သို့ ပုံတင်ရာတွင် အမှားဖြစ်ပေါ်နေပါသည်: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        setIsProcessing(false);
+        return;
+      } finally {
+        setIsProcessing(false);
+      }
+    }
+
     ClassroomDB.updateCourseBanner(
       course.id,
-      resolveCourseBannerUrl(selectedBanner),
+      finalBannerToStore,
       applyToAllCourses
     );
     onSuccess();

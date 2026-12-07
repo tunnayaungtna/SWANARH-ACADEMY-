@@ -388,11 +388,14 @@ const geoResilientSupabaseFetch: typeof fetch = async (input, init) => {
     now - activeWinningRouteTimestamp < ROUTE_CACHE_TTL_MS &&
     baseCandidates.includes(activeWinningRoute);
 
+  const isStorageRequest = rawUrl.includes('/storage/v1/');
   const primaryRoute: AutoRouteType =
     hasValidCachedWinner && activeWinningRoute ? activeWinningRoute : 'direct';
   const backupRoute: AutoRouteType =
     baseCandidates.find((r) => r !== primaryRoute) || 'direct';
-  const primaryTimeoutMs = hasValidCachedWinner ? 4500 : 1800;
+  const primaryTimeoutMs = isStorageRequest ? 45_000 : hasValidCachedWinner ? 4500 : 1800;
+  const backupTimeoutMs = isStorageRequest ? 45_000 : 5500;
+  const directFallbackTimeoutMs = isStorageRequest ? 45_000 : 8000;
 
   try {
     const primaryUrl = buildRouteUrl(rawUrl, primaryRoute);
@@ -410,7 +413,7 @@ const geoResilientSupabaseFetch: typeof fetch = async (input, init) => {
       const backupRes = await fetchSingleRouteWithTimeout(
         backupUrl,
         applyActiveProjectHeaders(init, backupRoute),
-        5500
+        backupTimeoutMs
       );
       saveWinningRoute(backupRoute);
       return backupRes;
@@ -419,7 +422,7 @@ const geoResilientSupabaseFetch: typeof fetch = async (input, init) => {
       const directRes = await fetchSingleRouteWithTimeout(
         directUrl,
         applyActiveProjectHeaders(init, 'direct'),
-        8000
+        directFallbackTimeoutMs
       );
       saveWinningRoute('direct');
       return directRes;
@@ -819,48 +822,68 @@ SET search_path = public
 AS $$
 DECLARE
   v_is_open BOOLEAN;
-  v_opened_by TEXT;
   v_records JSONB;
 BEGIN
-  SELECT is_open, opened_by, COALESCE(records, '{}'::jsonb)
-    INTO v_is_open, v_opened_by, v_records
+  IF p_record IS NULL THEN
+    UPDATE public.attendance_sessions
+       SET records = COALESCE(records, '{}'::jsonb) - p_student_id
+     WHERE id = p_session_id
+       AND is_open = true
+       AND (opened_by IS NULL OR opened_by NOT LIKE '%||ATT_STATE:0||%')
+    RETURNING is_open, records INTO v_is_open, v_records;
+  ELSE
+    UPDATE public.attendance_sessions
+       SET records = jsonb_set(COALESCE(records, '{}'::jsonb), ARRAY[p_student_id], p_record, true)
+     WHERE id = p_session_id
+       AND is_open = true
+       AND (opened_by IS NULL OR opened_by NOT LIKE '%||ATT_STATE:0||%')
+    RETURNING is_open, records INTO v_is_open, v_records;
+  END IF;
+
+  IF FOUND AND COALESCE(v_is_open, false) THEN
+    RETURN jsonb_build_object(
+      'success', true,
+      'is_open', v_is_open,
+      'records', v_records
+    );
+  END IF;
+
+  SELECT is_open, COALESCE(records, '{}'::jsonb)
+    INTO v_is_open, v_records
     FROM public.attendance_sessions
-    WHERE id = p_session_id
-    FOR UPDATE;
+   WHERE id = p_session_id;
 
   IF NOT FOUND THEN
     RETURN jsonb_build_object('success', false, 'not_found', true);
   END IF;
 
-  IF NOT COALESCE(v_is_open, false) OR (v_opened_by IS NOT NULL AND v_opened_by LIKE '%||ATT_STATE:0||%') THEN
-    RETURN jsonb_build_object(
-      'success', false,
-      'closed_remotely', true,
-      'is_open', false,
-      'records', v_records
-    );
-  END IF;
-
-  IF p_record IS NULL THEN
-    v_records := COALESCE(v_records, '{}'::jsonb) - p_student_id;
-  ELSE
-    v_records := jsonb_set(COALESCE(v_records, '{}'::jsonb), ARRAY[p_student_id], p_record, true);
-  END IF;
-
-  UPDATE public.attendance_sessions
-     SET records = v_records
-   WHERE id = p_session_id
-     AND is_open = true;
-
   RETURN jsonb_build_object(
-    'success', true,
-    'is_open', true,
+    'success', false,
+    'closed_remotely', true,
+    'is_open', false,
     'records', v_records
   );
 END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.atomic_student_checkin(TEXT, TEXT, JSONB) TO anon, authenticated, service_role;
+
+-- 12B. Supabase Storage Bucket ('classroom-files') for PDFs, eBooks, and Header Images
+INSERT INTO storage.buckets (id, name, public, file_size_limit)
+VALUES ('classroom-files', 'classroom-files', true, 52428800)
+ON CONFLICT (id) DO UPDATE SET public = true, file_size_limit = 52428800;
+
+DROP POLICY IF EXISTS "Classroom files public read" ON storage.objects;
+DROP POLICY IF EXISTS "Classroom files upload access" ON storage.objects;
+DROP POLICY IF EXISTS "Classroom files update access" ON storage.objects;
+DROP POLICY IF EXISTS "Classroom files delete access" ON storage.objects;
+DROP POLICY IF EXISTS "Classroom files full access" ON storage.objects;
+
+CREATE POLICY "Classroom files full access"
+  ON storage.objects FOR ALL
+  TO anon, authenticated, service_role
+  USING (bucket_id = 'classroom-files')
+  WITH CHECK (bucket_id = 'classroom-files');
 
 -- 13. Silent 7-Day Auto-Delete for Replied Private Notes (Supabase Pro pg_cron Daily 3:00 AM Job)
 CREATE OR REPLACE FUNCTION public.cleanup_replied_private_notes_7d()
@@ -1000,48 +1023,67 @@ SET search_path = public
 AS $$
 DECLARE
   v_is_open BOOLEAN;
-  v_opened_by TEXT;
   v_records JSONB;
 BEGIN
-  SELECT is_open, opened_by, COALESCE(records, '{}'::jsonb)
-    INTO v_is_open, v_opened_by, v_records
+  IF p_record IS NULL THEN
+    UPDATE public.attendance_sessions
+       SET records = COALESCE(records, '{}'::jsonb) - p_student_id
+     WHERE id = p_session_id
+       AND is_open = true
+       AND (opened_by IS NULL OR opened_by NOT LIKE '%||ATT_STATE:0||%')
+    RETURNING is_open, records INTO v_is_open, v_records;
+  ELSE
+    UPDATE public.attendance_sessions
+       SET records = jsonb_set(COALESCE(records, '{}'::jsonb), ARRAY[p_student_id], p_record, true)
+     WHERE id = p_session_id
+       AND is_open = true
+       AND (opened_by IS NULL OR opened_by NOT LIKE '%||ATT_STATE:0||%')
+    RETURNING is_open, records INTO v_is_open, v_records;
+  END IF;
+
+  IF FOUND AND COALESCE(v_is_open, false) THEN
+    RETURN jsonb_build_object(
+      'success', true,
+      'is_open', v_is_open,
+      'records', v_records
+    );
+  END IF;
+
+  SELECT is_open, COALESCE(records, '{}'::jsonb)
+    INTO v_is_open, v_records
     FROM public.attendance_sessions
-    WHERE id = p_session_id
-    FOR UPDATE;
+   WHERE id = p_session_id;
 
   IF NOT FOUND THEN
     RETURN jsonb_build_object('success', false, 'not_found', true);
   END IF;
 
-  IF NOT COALESCE(v_is_open, false) OR (v_opened_by IS NOT NULL AND v_opened_by LIKE '%||ATT_STATE:0||%') THEN
-    RETURN jsonb_build_object(
-      'success', false,
-      'closed_remotely', true,
-      'is_open', false,
-      'records', v_records
-    );
-  END IF;
-
-  IF p_record IS NULL THEN
-    v_records := COALESCE(v_records, '{}'::jsonb) - p_student_id;
-  ELSE
-    v_records := jsonb_set(COALESCE(v_records, '{}'::jsonb), ARRAY[p_student_id], p_record, true);
-  END IF;
-
-  UPDATE public.attendance_sessions
-     SET records = v_records
-   WHERE id = p_session_id
-     AND is_open = true;
-
   RETURN jsonb_build_object(
-    'success', true,
-    'is_open', true,
+    'success', false,
+    'closed_remotely', true,
+    'is_open', false,
     'records', v_records
   );
 END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.atomic_student_checkin(TEXT, TEXT, JSONB) TO anon, authenticated, service_role;
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit)
+VALUES ('classroom-files', 'classroom-files', true, 52428800)
+ON CONFLICT (id) DO UPDATE SET public = true, file_size_limit = 52428800;
+
+DROP POLICY IF EXISTS "Classroom files public read" ON storage.objects;
+DROP POLICY IF EXISTS "Classroom files upload access" ON storage.objects;
+DROP POLICY IF EXISTS "Classroom files update access" ON storage.objects;
+DROP POLICY IF EXISTS "Classroom files delete access" ON storage.objects;
+DROP POLICY IF EXISTS "Classroom files full access" ON storage.objects;
+
+CREATE POLICY "Classroom files full access"
+  ON storage.objects FOR ALL
+  TO anon, authenticated, service_role
+  USING (bucket_id = 'classroom-files')
+  WITH CHECK (bucket_id = 'classroom-files');
 `;
 
 const DEFAULT_FALLBACK_AVATAR = resolveAvatarUrl(DEFAULT_AVATAR_PRESET_KEY);
@@ -3614,6 +3656,123 @@ export class SupabaseService {
    * - When `knownPosts` is provided on background polls, queries lightweight metadata first and only downloads
    *   `content` and `comments` for newly created posts or posts whose title/commentCount/contentLen changed!
    */
+  private static mapPostRowToCoursePost(row: Record<string, unknown>): CoursePost {
+    const pId = String(row.id || '');
+    const rawAttachments = Array.isArray(row.attachments) ? row.attachments : [];
+    let metaObj: Record<string, unknown> = {};
+    const visibleAttachments = rawAttachments.filter((att: Record<string, unknown>) => {
+      if (att && att.id === '__post_meta__' && typeof att.url === 'string') {
+        try {
+          metaObj = JSON.parse(att.url) as Record<string, unknown>;
+        } catch {
+          // ignore malformed meta
+        }
+        return false;
+      }
+      return true;
+    });
+
+    const parsedRowMs = row.created_at ? new Date(String(row.created_at)).getTime() : undefined;
+    const metaCreatedMs =
+      typeof metaObj.createdAtMs === 'number' && Number.isFinite(metaObj.createdAtMs)
+        ? metaObj.createdAtMs
+        : undefined;
+    const effectiveCreatedMs =
+      metaCreatedMs && parsedRowMs
+        ? Math.max(metaCreatedMs, parsedRowMs)
+        : metaCreatedMs || (parsedRowMs && !isNaN(parsedRowMs) ? parsedRowMs : undefined);
+
+    const authorRole =
+      ((row.author_role as UserRole) || (metaObj.authorRole as UserRole) || 'admin');
+    const status: CoursePost['status'] =
+      ((row.status as CoursePost['status']) ||
+        (metaObj.status as CoursePost['status']) ||
+        'published');
+    const scheduledFor =
+      (row.scheduled_for ? String(row.scheduled_for) : undefined) ||
+      (typeof metaObj.scheduledFor === 'string' ? metaObj.scheduledFor : undefined);
+    const scheduledForDisplay =
+      (row.scheduled_for_display ? String(row.scheduled_for_display) : undefined) ||
+      (typeof metaObj.scheduledForDisplay === 'string' ? metaObj.scheduledForDisplay : undefined);
+    const isPinned =
+      row.is_pinned !== undefined && row.is_pinned !== null
+        ? Boolean(row.is_pinned)
+        : Boolean(metaObj.isPinned);
+    const pinnedAt =
+      (row.pinned_at ? String(row.pinned_at) : undefined) ||
+      (typeof metaObj.pinnedAt === 'string' ? metaObj.pinnedAt : undefined);
+    const pinOrder =
+      typeof row.pin_order === 'number'
+        ? row.pin_order
+        : typeof metaObj.pinOrder === 'number'
+        ? metaObj.pinOrder
+        : undefined;
+
+    const resolvedContent = String(row.content || '');
+    const rawCommentsSource = Array.isArray(row.comments)
+      ? (row.comments as Record<string, unknown>[])
+      : [];
+
+    const comments = rawCommentsSource.map((cm: Record<string, unknown>) => ({
+      ...cm,
+      authorAvatar: cm.authorRole !== 'admin' ? '' : String(cm.authorAvatar || ''),
+      createdAtMs: resolveCommentTimestampMs(cm, effectiveCreatedMs),
+    }));
+
+    const formattedCreatedAt =
+      status === 'scheduled'
+        ? `Scheduled for ${
+            scheduledForDisplay ||
+            (scheduledFor
+              ? new Date(scheduledFor).toLocaleString('en-US', {
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: true,
+                })
+              : 'upcoming')
+          }`
+        : effectiveCreatedMs
+        ? new Date(effectiveCreatedMs).toLocaleString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          })
+        : 'Recently';
+
+    return {
+      id: pId,
+      courseId: String(row.course_id || ''),
+      authorId: String(row.author_id || 'user-admin-1'),
+      authorName: String(row.author_name || 'Instructor'),
+      authorRole,
+      authorAvatar: '',
+      title: String(row.title || ''),
+      content: resolvedContent,
+      createdAt: formattedCreatedAt,
+      createdAtMs: effectiveCreatedMs,
+      postType: (row.post_type as CoursePost['postType']) || 'announcement',
+      status,
+      scheduledFor: status === 'scheduled' ? scheduledFor : undefined,
+      scheduledForDisplay: status === 'scheduled' ? scheduledForDisplay : undefined,
+      isPinned,
+      pinnedAt,
+      pinOrder,
+      attachments: visibleAttachments as CoursePost['attachments'],
+      likes: Array.isArray(row.likes) ? (row.likes as string[]) : [],
+      comments: comments as CoursePost['comments'],
+    };
+  }
+
+  /**
+   * Fetch posts from Supabase (loads the 20 newest posts per course initially to keep bandwidth low and page loads fast).
+   * Older posts beyond the initial 20 per course are fetched on demand via `getOlderRemotePostsForCourse`.
+   */
   static async getRemotePosts(
     courseIds?: string[],
     knownPosts?: Map<
@@ -3627,15 +3786,15 @@ export class SupabaseService {
         pinOrder?: number;
       }
     >,
-    forceRefresh: boolean = false
+    forceRefresh: boolean = false,
+    limitPerCourse: number = 20
   ): Promise<CoursePost[] | null> {
     if (courseIds && courseIds.length === 0) {
       return [];
     }
-    // Cloud-First: bypass clientQueryCache and remove knownPosts delta-skip logic so attachments and content are never stale (#attachment)
     const scopeKey = `${
       courseIds && courseIds.length > 0 ? courseIds.slice().sort().join(',') : 'all'
-    }:full`;
+    }:limit${limitPerCourse}`;
     const cacheKey = `posts:${scopeKey}`;
     this.invalidateClientCache('posts');
     if (forceRefresh) {
@@ -3647,11 +3806,37 @@ export class SupabaseService {
         const fullColsNoAvatar =
           'id,course_id,author_id,author_name,title,content,post_type,attachments,likes,comments,created_at';
 
+        if (courseIds && courseIds.length > 0 && courseIds.length <= 10) {
+          // Fetch strictly the 20 newest posts per course in parallel
+          const perCourseResults = await Promise.all(
+            courseIds.map(async (cid) => {
+              const { data, error } = await supabase
+                .from('posts')
+                .select(fullColsNoAvatar)
+                .eq('course_id', cid)
+                .order('created_at', { ascending: false })
+                .limit(limitPerCourse);
+              if (error || !data) return null;
+              return (data as unknown as Record<string, unknown>[]).map((r) =>
+                this.mapPostRowToCoursePost(r)
+              );
+            })
+          );
+          if (perCourseResults.every((r) => r === null)) {
+            return null;
+          }
+          const combined: CoursePost[] = [];
+          perCourseResults.forEach((arr) => {
+            if (arr) combined.push(...arr);
+          });
+          return combined;
+        }
+
         let query = supabase
           .from('posts')
           .select(fullColsNoAvatar)
           .order('created_at', { ascending: false })
-          .limit(80);
+          .limit(limitPerCourse * 2);
 
         if (courseIds && courseIds.length > 0 && courseIds.length <= 25) {
           query = query.in('course_id', courseIds);
@@ -3661,124 +3846,120 @@ export class SupabaseService {
         if (error || !data) return null;
 
         const rows = data as unknown as Record<string, unknown>[];
-
-        const mappedPosts = rows.map((row) => {
-          const pId = String(row.id || '');
-          const rawAttachments = Array.isArray(row.attachments) ? row.attachments : [];
-          let metaObj: Record<string, unknown> = {};
-          const visibleAttachments = rawAttachments.filter((att: Record<string, unknown>) => {
-            if (att && att.id === '__post_meta__' && typeof att.url === 'string') {
-              try {
-                metaObj = JSON.parse(att.url) as Record<string, unknown>;
-              } catch {
-                // ignore malformed meta
-              }
-              return false;
-            }
-            return true;
-          });
-
-          const parsedRowMs = row.created_at ? new Date(String(row.created_at)).getTime() : undefined;
-          const metaCreatedMs =
-            typeof metaObj.createdAtMs === 'number' && Number.isFinite(metaObj.createdAtMs)
-              ? metaObj.createdAtMs
-              : undefined;
-          const effectiveCreatedMs =
-            metaCreatedMs && parsedRowMs
-              ? Math.max(metaCreatedMs, parsedRowMs)
-              : metaCreatedMs || (parsedRowMs && !isNaN(parsedRowMs) ? parsedRowMs : undefined);
-
-          const authorRole =
-            ((row.author_role as UserRole) || (metaObj.authorRole as UserRole) || 'admin');
-          const status: CoursePost['status'] =
-            ((row.status as CoursePost['status']) ||
-              (metaObj.status as CoursePost['status']) ||
-              'published');
-          const scheduledFor =
-            (row.scheduled_for ? String(row.scheduled_for) : undefined) ||
-            (typeof metaObj.scheduledFor === 'string' ? metaObj.scheduledFor : undefined);
-          const scheduledForDisplay =
-            (row.scheduled_for_display ? String(row.scheduled_for_display) : undefined) ||
-            (typeof metaObj.scheduledForDisplay === 'string' ? metaObj.scheduledForDisplay : undefined);
-          const isPinned =
-            row.is_pinned !== undefined && row.is_pinned !== null
-              ? Boolean(row.is_pinned)
-              : Boolean(metaObj.isPinned);
-          const pinnedAt =
-            (row.pinned_at ? String(row.pinned_at) : undefined) ||
-            (typeof metaObj.pinnedAt === 'string' ? metaObj.pinnedAt : undefined);
-          const pinOrder =
-            typeof row.pin_order === 'number'
-              ? row.pin_order
-              : typeof metaObj.pinOrder === 'number'
-              ? metaObj.pinOrder
-              : undefined;
-
-          const resolvedContent = String(row.content || '');
-          const rawCommentsSource = Array.isArray(row.comments)
-            ? (row.comments as Record<string, unknown>[])
-            : [];
-
-          const comments = rawCommentsSource.map((cm: Record<string, unknown>) => ({
-            ...cm,
-            authorAvatar: cm.authorRole !== 'admin' ? '' : String(cm.authorAvatar || ''),
-            createdAtMs: resolveCommentTimestampMs(cm, effectiveCreatedMs),
-          }));
-
-          const formattedCreatedAt =
-            status === 'scheduled'
-              ? `Scheduled for ${
-                  scheduledForDisplay ||
-                  (scheduledFor
-                    ? new Date(scheduledFor).toLocaleString('en-US', {
-                        month: 'short',
-                        day: 'numeric',
-                        year: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        hour12: true,
-                      })
-                    : 'upcoming')
-                }`
-              : effectiveCreatedMs
-              ? new Date(effectiveCreatedMs).toLocaleString('en-US', {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  hour12: true,
-                })
-              : 'Recently';
-
-          return {
-            id: pId,
-            courseId: String(row.course_id || ''),
-            authorId: String(row.author_id || 'user-admin-1'),
-            authorName: String(row.author_name || 'Instructor'),
-            authorRole,
-            authorAvatar: '',
-            title: String(row.title || ''),
-            content: resolvedContent,
-            createdAt: formattedCreatedAt,
-            createdAtMs: effectiveCreatedMs,
-            postType: (row.post_type as CoursePost['postType']) || 'announcement',
-            status,
-            scheduledFor: status === 'scheduled' ? scheduledFor : undefined,
-            scheduledForDisplay: status === 'scheduled' ? scheduledForDisplay : undefined,
-            isPinned,
-            pinnedAt,
-            pinOrder,
-            attachments: visibleAttachments as CoursePost['attachments'],
-            likes: Array.isArray(row.likes) ? (row.likes as string[]) : [],
-            comments: comments as CoursePost['comments'],
-          };
+        const countByCourse = new Map<string, number>();
+        const filteredRows = rows.filter((row) => {
+          const cid = String(row.course_id || '');
+          const count = countByCourse.get(cid) || 0;
+          if (count >= limitPerCourse) return false;
+          countByCourse.set(cid, count + 1);
+          return true;
         });
-        return mappedPosts;
+
+        return filteredRows.map((row) => this.mapPostRowToCoursePost(row));
       } catch {
         return null;
       }
     });
+  }
+
+  /**
+   * Fetch older posts for a single course on demand (Paginated by offset & limit, default 20 posts per page).
+   */
+  static async getOlderRemotePostsForCourse(
+    courseId: string,
+    offset: number,
+    limit: number = 20
+  ): Promise<{ posts: CoursePost[]; hasMore: boolean } | null> {
+    if (!courseId) return { posts: [], hasMore: false };
+    try {
+      const fullColsNoAvatar =
+        'id,course_id,author_id,author_name,title,content,post_type,attachments,likes,comments,created_at';
+      const { data, error } = await supabase
+        .from('posts')
+        .select(fullColsNoAvatar)
+        .eq('course_id', courseId)
+        .order('created_at', { ascending: false })
+        .range(offset, offset + limit);
+
+      if (error || !data) return null;
+      const rows = data as unknown as Record<string, unknown>[];
+      const hasMore = rows.length > limit;
+      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+      return {
+        posts: pageRows.map((r) => this.mapPostRowToCoursePost(r)),
+        hasMore,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Upload a PDF, eBook, or Course Banner Image to Supabase Storage bucket `classroom-files`
+   * and return its public URL (preventing Base64 bloat in localStorage or SQL tables).
+   */
+  static async uploadFileToClassroomStorage(
+    fileOrBlob: File | Blob,
+    folder: 'library' | 'banners' | 'attachments',
+    fileName: string,
+    contentType?: string
+  ): Promise<{ publicUrl: string | null; error?: string }> {
+    try {
+      const safeName = (fileName || 'file')
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .replace(/_+/g, '_')
+        .slice(0, 100);
+      const storagePath = `${folder}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeName}`;
+      const mimeType =
+        contentType || (fileOrBlob instanceof File && fileOrBlob.type) || 'application/octet-stream';
+
+      let { error: uploadError } = await supabase.storage
+        .from('classroom-files')
+        .upload(storagePath, fileOrBlob, {
+          cacheControl: '3600',
+          upsert: true,
+          contentType: mimeType,
+        });
+
+      if (uploadError && /bucket.*not found/i.test(uploadError.message || '')) {
+        try {
+          await supabase.storage.createBucket('classroom-files', {
+            public: true,
+            fileSizeLimit: 52428800,
+          });
+          const retryRes = await supabase.storage
+            .from('classroom-files')
+            .upload(storagePath, fileOrBlob, {
+              cacheControl: '3600',
+              upsert: true,
+              contentType: mimeType,
+            });
+          uploadError = retryRes.error;
+        } catch {
+          // ignore createBucket failure if anon key lacks bucket creation privilege
+        }
+      }
+
+      if (uploadError) {
+        return {
+          publicUrl: null,
+          error: uploadError.message || 'Failed to upload file to Supabase Storage (classroom-files).',
+        };
+      }
+
+      const { data: pubData } = supabase.storage
+        .from('classroom-files')
+        .getPublicUrl(storagePath);
+
+      return {
+        publicUrl: pubData?.publicUrl || null,
+      };
+    } catch (err: unknown) {
+      return {
+        publicUrl: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   /**
@@ -6813,13 +6994,32 @@ export class SupabaseService {
       const maxAttempts = 4;
       let rpcMissing = false;
 
-      // 1. Primary path: PostgreSQL atomic_student_checkin RPC with 4x automatic retry
+      // 1. Primary path: PostgreSQL atomic_student_checkin RPC with 4x automatic retry & exponential backoff
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const { data: rpcData, error: rpcErr } = await supabase.rpc('atomic_student_checkin', {
           p_session_id: sessionId,
           p_student_id: studentId,
           p_record: record,
         });
+
+        if (!rpcErr && typeof rpcData === 'boolean') {
+          if (rpcData === true) {
+            this.invalidateClientCache('attendance');
+            return {
+              success: true,
+              remoteIsOpen: true,
+              remoteStatusUpdatedAtMs: fallbackSession?.statusUpdatedAtMs || Date.now(),
+              mergedRecords: accumulatedRecords,
+            };
+          } else {
+            return {
+              success: false,
+              closedRemotely: true,
+              remoteIsOpen: false,
+              remoteStatusUpdatedAtMs: Date.now(),
+            };
+          }
+        }
 
         if (!rpcErr && rpcData && typeof rpcData === 'object') {
           const resultObj = rpcData as {
@@ -6881,13 +7081,16 @@ export class SupabaseService {
         }
 
         if (attempt < maxAttempts - 1) {
-          const backoffMs = 250 * (attempt + 1) + Math.floor(Math.random() * 200);
+          const backoffMs = 250 * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
           await new Promise((r) => setTimeout(r, backoffMs));
         }
       }
 
-      // 2. Fallback path if RPC is not installed yet or session row hasn't been created in Supabase yet
-      const fallbackAttempts = rpcMissing ? maxAttempts : 2;
+      // 2. Only fall back to row read-modify-write if the RPC function is not yet created in Supabase
+      if (!rpcMissing) {
+        return { success: false };
+      }
+      const fallbackAttempts = maxAttempts;
       for (let attempt = 0; attempt < fallbackAttempts; attempt++) {
         const { data: existingRow, error: fetchErr } = await supabase
           .from('attendance_sessions')

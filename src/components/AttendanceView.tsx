@@ -584,7 +584,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     onRefresh();
   };
 
-  const renderStatusBadge = (status?: AttendanceStatus) => {
+  const renderStatusBadge = (status?: AttendanceStatus, isOpenSession?: boolean) => {
     switch (status) {
       case 'present':
         return (
@@ -608,6 +608,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           </span>
         );
       default:
+        if (isOpenSession) {
+          return (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
+              <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400 animate-pulse" />
+              Pending (နှိပ်ရန် ဖွင့်ထားဆဲ)
+            </span>
+          );
+        }
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60">
             <XCircle className="w-3 h-3 text-rose-600 dark:text-rose-400" />
@@ -1064,7 +1072,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             </button>
                           </div>
                         )}
-                        {renderStatusBadge(myRec?.status)}
+                        {renderStatusBadge(myRec?.status, sess.isOpen)}
                       </div>
                     </div>
                   );

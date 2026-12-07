@@ -98,11 +98,16 @@
         }
       } catch (e) {}
 
-      // Immediately clean up any ?wake= query parameter from the address bar
+      // Immediately clean up any ?wake= or consumed ?__aistudio_auth_token= query parameter from the address bar
       try {
-        if (window.location.search && window.location.search.indexOf('wake=') !== -1) {
+        if (
+          window.location.search &&
+          (window.location.search.indexOf('wake=') !== -1 ||
+            window.location.search.indexOf('__aistudio_auth_token=') !== -1)
+        ) {
           var cleanUrl = new URL(window.location.href);
           cleanUrl.searchParams.delete('wake');
+          cleanUrl.searchParams.delete('__aistudio_auth_token');
           window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
         }
       } catch (e) {}
@@ -117,13 +122,18 @@
         window.dispatchEvent(new Event('pwa-installed'));
       });
 
-      // Immediately purge any stale Workbox or old version caches on startup and register Service Worker
+      // Immediately purge any stale Workbox or old version caches on startup and manage Service Worker
       (function () {
         try {
+          var host = (window.location && window.location.hostname) || '';
+          var isCloudRunPreview =
+            host.indexOf('.run.app') !== -1 ||
+            host.indexOf('.googleusercontent.com') !== -1;
+
           if ('caches' in window) {
             caches.keys().then(function (keys) {
               keys.forEach(function (key) {
-                if (key !== 'swanarh-classroom-v22') {
+                if (isCloudRunPreview || key !== 'swanarh-classroom-v27') {
                   caches.delete(key).catch(function () {});
                 }
               });
@@ -132,7 +142,18 @@
           try {
             localStorage.removeItem('classroom_os_query_cache_v3_apuyokqz');
           } catch (e) {}
+
           if ('serviceWorker' in navigator) {
+            if (isCloudRunPreview) {
+              // Never run a Service Worker inside AI Studio Cloud Run preview (.run.app) so __aistudio_auth_token redirects are never intercepted
+              navigator.serviceWorker.getRegistrations().then(function (registrations) {
+                registrations.forEach(function (reg) {
+                  reg.unregister().catch(function () {});
+                });
+              }).catch(function () {});
+              return;
+            }
+
             navigator.serviceWorker.getRegistrations().then(function (registrations) {
               registrations.forEach(function (reg) {
                 var scriptURL = (reg.active && reg.active.scriptURL) || (reg.installing && reg.installing.scriptURL) || (reg.waiting && reg.waiting.scriptURL) || '';
@@ -144,7 +165,7 @@
               });
             }).catch(function () {});
 
-            // Register Service Worker early at root scope so beforeinstallprompt & WebAPK are ready immediately
+            // Register Service Worker early at root scope on production domains so beforeinstallprompt & WebAPK are ready immediately
             navigator.serviceWorker
               .register('/sw.js', { scope: '/', updateViaCache: 'none' })
               .then(function (reg) {

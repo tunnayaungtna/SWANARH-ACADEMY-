@@ -112,31 +112,34 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
 
   // Scheduled posts drawer expand state
   const [scheduledDrawerOpen, setScheduledDrawerOpen] = useState(true);
-  // Progressive stream post limit for smooth 60fps scrolling
-  const [visiblePostLimit, setVisiblePostLimit] = useState<number>(12);
-  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  // Stream Post Pagination: Load 20 newest posts initially and fetch older posts on demand
+  const [visiblePostLimit, setVisiblePostLimit] = useState<number>(20);
+  const [isLoadingOlderPosts, setIsLoadingOlderPosts] = useState<boolean>(false);
+  const [hasMoreRemotePosts, setHasMoreRemotePosts] = useState<boolean>(() =>
+    ClassroomDB.hasMoreCoursePosts(course.id)
+  );
 
   useEffect(() => {
-    setVisiblePostLimit(12);
+    setVisiblePostLimit(20);
+    setHasMoreRemotePosts(ClassroomDB.hasMoreCoursePosts(course.id));
   }, [course.id]);
 
-  // Automatically load next batch of posts smoothly as user scrolls near bottom
   useEffect(() => {
-    const sentinel = loadMoreSentinelRef.current;
-    if (!sentinel || visiblePostLimit >= posts.length) return;
-    if (typeof IntersectionObserver === 'undefined') return;
+    setHasMoreRemotePosts(ClassroomDB.hasMoreCoursePosts(course.id));
+  }, [course.id, posts.length]);
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setVisiblePostLimit((prev) => Math.min(posts.length, prev + 12));
-        }
-      },
-      { rootMargin: '420px 0px' }
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [visiblePostLimit, posts.length]);
+  const handleLoadMorePosts = async () => {
+    if (isLoadingOlderPosts) return;
+    setIsLoadingOlderPosts(true);
+    try {
+      const res = await ClassroomDB.loadMoreCoursePosts(course.id, 20);
+      setHasMoreRemotePosts(res.hasMore);
+      setVisiblePostLimit((prev) => prev + Math.max(20, res.loadedCount));
+      onRefresh();
+    } finally {
+      setIsLoadingOlderPosts(false);
+    }
+  };
 
   const userByIdMap = useMemo(
     () => new Map<string, User>(ClassroomDB.getAllUsers().map((u) => [u.id, u])),
@@ -206,13 +209,18 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
       setStreamAttTick((t) => t + 1);
       onRefresh();
     };
+    const handleCheckInSyncState = () => {
+      setStreamAttTick((t) => t + 1);
+    };
     window.addEventListener('attendance-closed-remotely', handleRemoteAttendanceClosed);
     window.addEventListener('attendance-opened-remotely', handleRemoteAttendanceOpened);
     window.addEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
+    window.addEventListener('attendance-checkin-sync-state', handleCheckInSyncState);
     return () => {
       window.removeEventListener('attendance-closed-remotely', handleRemoteAttendanceClosed);
       window.removeEventListener('attendance-opened-remotely', handleRemoteAttendanceOpened);
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
+      window.removeEventListener('attendance-checkin-sync-state', handleCheckInSyncState);
     };
   }, [course.id, currentUser.role]);
 
@@ -814,6 +822,7 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
           <div className="space-y-2.5">
             {openAttendanceSessions.map((sess) => {
               const myRec = ClassroomDB.getStudentAttendanceRecord(sess, currentUser);
+              const syncState = ClassroomDB.getStudentCheckInSyncState(sess.id);
               const isEditingThis = Boolean(editingStreamAttIds[sess.id]);
               const isInstructorApprovedExcused =
                 myRec?.status === 'excused' && myRec?.checkedInBy === 'instructor';
@@ -832,6 +841,30 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
                         <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
                           {sess.title}
                         </h4>
+                        {syncState?.status === 'saving' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 animate-pulse">
+                            ⏳ Saving... (သိမ်းဆည်းနေပါသည်)
+                          </span>
+                        )}
+                        {syncState?.status === 'saved' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
+                            Cloud Saved ✓
+                          </span>
+                        )}
+                        {syncState?.status === 'error' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (myRec?.status === 'present' || myRec?.status === 'late') {
+                                handleStreamStudentAttendance(sess.id, myRec.status);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 hover:bg-rose-200 dark:hover:bg-rose-900 cursor-pointer"
+                            title="Network error — click to retry"
+                          >
+                            ⚠️ Network Error — Retry (ပြန်ပို့မည်)
+                          </button>
+                        )}
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         ဆရာ {sess.openedBy} မှ Attendance ဖွင့်ပေးထားပါသည်။ ခွင့်တိုင်လိုပါက "သီးသန့်စာ" Tab မှ ပေးပို့ပြီး ဆရာ Approve ပေးသည့်အခါ အလိုအလျောက် Excused ဖြစ်ပါမည်။
@@ -2288,30 +2321,32 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
           })
         )}
 
-        {/* Load Older Posts Sentinel & Button */}
-        {posts.length > visiblePostLimit && (
-          <div
-            ref={loadMoreSentinelRef}
-            className="neu-card rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs"
-          >
+        {/* Load More Posts Button (Pagination: 20 newest initially, load older on demand) */}
+        {(posts.length > visiblePostLimit || hasMoreRemotePosts) && (
+          <div className="neu-card rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
             <span className="text-slate-600 dark:text-slate-300 font-medium">
-              ပြသထားသော ပို့စ်: <strong>{visiblePostLimit}</strong> / စုစုပေါင်း <strong>{posts.length}</strong> ခု
+              ပြသထားသော ပို့စ်: <strong>{Math.min(visiblePostLimit, posts.length)}</strong> / လက်ရှိ <strong>{posts.length}</strong> ခု
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setVisiblePostLimit((prev) => Math.min(posts.length, prev + 15))}
-                className="px-4 py-2 rounded-xl neu-btn-indigo font-bold cursor-pointer"
+                onClick={handleLoadMorePosts}
+                disabled={isLoadingOlderPosts}
+                className="px-4 py-2 rounded-xl neu-btn-indigo font-bold cursor-pointer disabled:opacity-60"
               >
-                + ပို့စ်အဟောင်းများ ထပ်ပြမည် (+15)
+                {isLoadingOlderPosts
+                  ? '⏳ ပို့စ်အဟောင်းများ ဆွဲယူနေပါသည်...'
+                  : 'Load More Posts (+ ပို့စ်အဟောင်း ၂၀ ထပ်ပြမည်)'}
               </button>
-              <button
-                type="button"
-                onClick={() => setVisiblePostLimit(posts.length)}
-                className="px-3.5 py-2 rounded-xl neu-btn text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
-              >
-                အားလုံးပြမည် ({posts.length})
-              </button>
+              {posts.length > visiblePostLimit && (
+                <button
+                  type="button"
+                  onClick={() => setVisiblePostLimit(posts.length)}
+                  className="px-3.5 py-2 rounded-xl neu-btn text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                >
+                  အားလုံးပြမည် ({posts.length})
+                </button>
+              )}
             </div>
           </div>
         )}

@@ -158,6 +158,15 @@ async function startServer() {
       'Access-Control-Expose-Headers',
       'Content-Range, Range-Unit, X-Total-Count, Content-Location, Preference-Applied'
     );
+    if (
+      req.path === '/sw.js' ||
+      req.path === '/' ||
+      req.path === '/index.html'
+    ) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -885,7 +894,7 @@ async function startServer() {
   // Hardened /api/sb-proxy reverse proxy with strict SSRF & path validation
   app.use(
     '/api/sb-proxy',
-    express.raw({ type: '*/*', limit: '6mb' }),
+    express.raw({ type: '*/*', limit: '50mb' }),
     async (req, res) => {
       try {
         const clientIp =
