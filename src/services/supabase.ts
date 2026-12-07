@@ -790,11 +790,12 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon, authenticated, service_r
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
 GRANT USAGE, SELECT ON SEQUENCES TO anon, authenticated, service_role;
 
--- 11. High-Concurrency Indexes
+-- 11. High-Concurrency Indexes (10,000+ Accounts, Instant Login, Pagination & Open Attendance)
 CREATE INDEX IF NOT EXISTS idx_profiles_username ON public.profiles (username);
 CREATE INDEX IF NOT EXISTS idx_profiles_email ON public.profiles (email);
 CREATE INDEX IF NOT EXISTS idx_profiles_username_lower ON public.profiles (lower(username));
 CREATE INDEX IF NOT EXISTS idx_profiles_email_lower ON public.profiles (lower(email));
+CREATE INDEX IF NOT EXISTS idx_profiles_role ON public.profiles (role);
 CREATE INDEX IF NOT EXISTS idx_posts_course_id ON public.posts (course_id);
 CREATE INDEX IF NOT EXISTS idx_posts_course_created ON public.posts (course_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_assignments_course_id ON public.assignments (course_id);
@@ -805,6 +806,7 @@ CREATE INDEX IF NOT EXISTS idx_quiz_submissions_quiz_id ON public.quiz_submissio
 CREATE INDEX IF NOT EXISTS idx_quiz_submissions_student_id ON public.quiz_submissions (student_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_course_id ON public.attendance_sessions (course_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_course_created ON public.attendance_sessions (course_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attendance_course_open_date ON public.attendance_sessions (course_id, is_open DESC, date DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON public.notifications (user_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_expires_at ON public.notifications (expires_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_post_id ON public.notifications (post_id);
@@ -885,7 +887,7 @@ CREATE POLICY "Classroom files full access"
   USING (bucket_id = 'classroom-files')
   WITH CHECK (bucket_id = 'classroom-files');
 
--- 13. Silent 7-Day Auto-Delete for Replied Private Notes (Supabase Pro pg_cron Daily 3:00 AM Job)
+-- 13. Silent 7-Day Auto-Delete for Replied Private Notes (Supabase Pro pg_cron Daily 3:00 AM UTC Job)
 CREATE OR REPLACE FUNCTION public.cleanup_replied_private_notes_7d()
 RETURNS void
 LANGUAGE plpgsql
@@ -893,21 +895,26 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  -- 1. Delete replied/approved/rejected rows older than 7 days from public.private_notes
+  -- 1. Delete replied/approved/rejected rows older than 7 days from public.private_notes (NEVER delete 'pending')
   DELETE FROM public.private_notes
   WHERE status <> 'pending'
     AND COALESCE(updated_at, created_at) < NOW() - INTERVAL '7 days';
 
-  -- 2. Delete replied/approved/rejected SYSTEM_PRIVATE_NOTE rows older than 7 days from public.notifications
-  -- Never delete SYSTEM_BOOK_DELIVERY, SYSTEM_LIBRARY_ITEM, SYSTEM_LIBRARY_CONFIG, or COURSE_BROADCAST
+  -- 2. Delete replied/approved/rejected SYSTEM_PRIVATE_NOTE rows older than 7 days (from repliedAtMs / updatedAtMs)
+  -- NEVER delete 'pending' notes, and NEVER touch SYSTEM_BOOK_DELIVERY, SYSTEM_LIBRARY_ITEM, or SYSTEM_LIBRARY_CONFIG
   DELETE FROM public.notifications
   WHERE user_id = 'SYSTEM_PRIVATE_NOTE'
-    AND user_id NOT IN ('SYSTEM_BOOK_DELIVERY', 'SYSTEM_LIBRARY_ITEM', 'SYSTEM_LIBRARY_CONFIG', 'COURSE_BROADCAST')
+    AND message LIKE '{%'
+    AND COALESCE(message::jsonb->>'status', 'pending') <> 'pending'
     AND (
-      (message LIKE '{%' AND COALESCE((message::jsonb->>'status'), 'pending') <> 'pending')
-      OR is_read = true
-    )
-    AND created_at < NOW() - INTERVAL '7 days';
+      CASE
+        WHEN (message::jsonb->>'repliedAtMs') ~ '^[0-9]+$'
+          THEN to_timestamp(((message::jsonb->>'repliedAtMs')::bigint) / 1000.0)
+        WHEN (message::jsonb->>'updatedAtMs') ~ '^[0-9]+$'
+          THEN to_timestamp(((message::jsonb->>'updatedAtMs')::bigint) / 1000.0)
+        ELSE created_at
+      END
+    ) < NOW() - INTERVAL '7 days';
 END;
 $$;
 
@@ -943,12 +950,17 @@ BEGIN
 
   DELETE FROM public.notifications
   WHERE user_id = 'SYSTEM_PRIVATE_NOTE'
-    AND user_id NOT IN ('SYSTEM_BOOK_DELIVERY', 'SYSTEM_LIBRARY_ITEM', 'SYSTEM_LIBRARY_CONFIG', 'COURSE_BROADCAST')
+    AND message LIKE '{%'
+    AND COALESCE(message::jsonb->>'status', 'pending') <> 'pending'
     AND (
-      (message LIKE '{%' AND COALESCE((message::jsonb->>'status'), 'pending') <> 'pending')
-      OR is_read = true
-    )
-    AND created_at < NOW() - INTERVAL '7 days';
+      CASE
+        WHEN (message::jsonb->>'repliedAtMs') ~ '^[0-9]+$'
+          THEN to_timestamp(((message::jsonb->>'repliedAtMs')::bigint) / 1000.0)
+        WHEN (message::jsonb->>'updatedAtMs') ~ '^[0-9]+$'
+          THEN to_timestamp(((message::jsonb->>'updatedAtMs')::bigint) / 1000.0)
+        ELSE created_at
+      END
+    ) < NOW() - INTERVAL '7 days';
 END;
 $$;
 
@@ -3317,10 +3329,173 @@ export class SupabaseService {
   }
 
   /**
-   * Fetch profiles from Supabase:
-   * - For Admin/Co-Admin: fetches full roster (up to 3,000 users) for Student Directory & Roll Call.
-   * - For Students (`studentLightweight: true`): fetches ONLY Admin/Co-Admin profiles + the logged-in student's own row (~3 rows instead of 3,000!), cutting student profile Egress by 96%!
-   * - When `knownAvatars` is provided, skips downloading the `avatar` column on bulk polls and only fetches `avatar` for Admin/Co-Admin rows that don't have a cached avatar yet!
+  /**
+   * Server-side paginated and searchable profiles lookup for 10,000+ student accounts.
+   * Fetches 50 profiles per page using `.range(from, to)` and server-side `.ilike()` search
+   * on `name`, `username`, `email`, and `phone` without downloading all profiles into localStorage.
+   */
+  static async searchPaginatedProfiles(options: {
+    page?: number;
+    pageSize?: number;
+    searchQuery?: string;
+    searchField?: 'all' | 'name' | 'username' | 'email' | 'phone';
+    roleFilter?: 'all' | 'staff' | 'student';
+    enrolledStudentIds?: string[] | null;
+    knownAvatars?: Map<string, string>;
+  }): Promise<{
+    users: User[];
+    totalCount: number;
+    page: number;
+    pageSize: number;
+    hasMore: boolean;
+  } | null> {
+    this.ensureClientCacheLoaded();
+    const page = Math.max(0, options.page ?? 0);
+    const pageSize = Math.max(1, Math.min(200, options.pageSize ?? 50));
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const rawSearch = (options.searchQuery || '').trim();
+    const cleanSearch = rawSearch.replace(/^@+/, '').replace(/[,()"'\\%_]/g, '').trim();
+    const roleFilter = options.roleFilter || 'all';
+    const enrolledIds = Array.isArray(options.enrolledStudentIds)
+      ? options.enrolledStudentIds.filter(Boolean)
+      : null;
+
+    if (enrolledIds && enrolledIds.length === 0) {
+      return {
+        users: [],
+        totalCount: 0,
+        page,
+        pageSize,
+        hasMore: false,
+      };
+    }
+
+    const mergedKnownAvatars = new Map<string, string>(this.cachedAdminAvatars);
+    if (options.knownAvatars) {
+      options.knownAvatars.forEach((v, k) => {
+        if (k && v) mergedKnownAvatars.set(k, v);
+      });
+    }
+    const useAvatarLite = mergedKnownAvatars.size > 0;
+
+    try {
+      const liteCols =
+        this.profileSchemaMode === 'core'
+          ? 'id,name,username,email,role,phone,title'
+          : this.profileSchemaMode === 'no_password'
+          ? 'id,name,username,email,role,phone,title,gender,address'
+          : 'id,name,username,email,role,phone,title,gender,address,password';
+
+      const fullCols =
+        this.profileSchemaMode === 'core'
+          ? 'id,name,username,email,role,phone,avatar,title'
+          : this.profileSchemaMode === 'no_password'
+          ? 'id,name,username,email,role,phone,avatar,title,gender,address'
+          : 'id,name,username,email,role,phone,avatar,title,gender,address,password';
+
+      const runSearchQuery = async (cols: string, includePhoneAndUsername: boolean = true) => {
+        let q = supabase.from('profiles').select(cols, { count: 'exact' });
+        if (roleFilter === 'staff') {
+          q = q.in('role', ['admin', 'co_admin']);
+        } else if (roleFilter === 'student') {
+          q = q.eq('role', 'student');
+        }
+        if (enrolledIds && enrolledIds.length > 0) {
+          q = q.in('id', enrolledIds.slice(0, 500));
+        }
+        if (cleanSearch.length > 0) {
+          const pattern = `%${cleanSearch}%`;
+          if (options.searchField === 'name') {
+            q = q.ilike('name', pattern);
+          } else if (options.searchField === 'username' && includePhoneAndUsername) {
+            q = q.ilike('username', pattern);
+          } else if (options.searchField === 'email') {
+            q = q.ilike('email', pattern);
+          } else if (options.searchField === 'phone' && includePhoneAndUsername) {
+            q = q.ilike('phone', pattern);
+          } else if (rawSearch.startsWith('@') && includePhoneAndUsername) {
+            q = q.ilike('username', pattern);
+          } else if (includePhoneAndUsername) {
+            q = q.or(
+              `name.ilike.${pattern},username.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern}`
+            );
+          } else {
+            q = q.or(`name.ilike.${pattern},email.ilike.${pattern}`);
+          }
+        }
+        return q.range(from, to);
+      };
+
+      const selectedCols: string = useAvatarLite ? liteCols : fullCols;
+      const primaryRes = await runSearchQuery(selectedCols, true);
+
+      let rows: Record<string, unknown>[] | null =
+        !primaryRes.error && Array.isArray(primaryRes.data)
+          ? (primaryRes.data as unknown as Record<string, unknown>[])
+          : null;
+      let totalCount = typeof primaryRes.count === 'number' ? primaryRes.count : 0;
+      let error = primaryRes.error;
+
+      if (error) {
+        if (this.profileSchemaMode !== 'core') {
+          this.profileSchemaMode = 'core';
+        }
+        const coreCols = useAvatarLite
+          ? 'id,name,username,email,role,phone,title'
+          : 'id,name,username,email,role,phone,avatar,title';
+        const fbRes = await runSearchQuery(coreCols, true);
+        rows =
+          !fbRes.error && Array.isArray(fbRes.data)
+            ? (fbRes.data as unknown as Record<string, unknown>[])
+            : null;
+        totalCount = typeof fbRes.count === 'number' ? fbRes.count : 0;
+        error = fbRes.error;
+      }
+
+      if (error) {
+        const minCols = useAvatarLite
+          ? 'id,name,email,role,title'
+          : 'id,name,email,role,avatar,title';
+        const minRes = await runSearchQuery(minCols, false);
+        rows =
+          !minRes.error && Array.isArray(minRes.data)
+            ? (minRes.data as unknown as Record<string, unknown>[])
+            : null;
+        totalCount = typeof minRes.count === 'number' ? minRes.count : 0;
+        error = minRes.error;
+      }
+
+      if (error || !rows) {
+        return null;
+      }
+
+      const mapped = rows.map((row) => {
+        const uId = String(row.id || '');
+        const resolvedRow =
+          !row.avatar && mergedKnownAvatars.has(uId)
+            ? { ...row, avatar: mergedKnownAvatars.get(uId) || '' }
+            : row;
+        return this.mapProfileRowToUser(resolvedRow);
+      });
+
+      const resolvedTotal = Math.max(totalCount, from + mapped.length);
+      return {
+        users: mapped,
+        totalCount: resolvedTotal,
+        page,
+        pageSize,
+        hasMore: from + mapped.length < resolvedTotal || mapped.length === pageSize,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fetch profiles from Supabase using `.range(from, to)` pagination without any hardcoded `limit(3000)` cap.
+   * - For Students (`studentLightweight: true`): fetches ONLY Admin/Co-Admin profiles + the logged-in student's own row (~3 rows).
+   * - For Admin/Co-Admin background sync: fetches paginated slices via `.range(from, to)`.
    */
   static async getRemoteProfiles(
     skipDedupe: boolean = false,
@@ -3328,6 +3503,10 @@ export class SupabaseService {
       studentLightweight?: boolean;
       currentUserId?: string;
       knownAvatars?: Map<string, string>;
+      page?: number;
+      pageSize?: number;
+      searchQuery?: string;
+      roleFilter?: 'all' | 'staff' | 'student';
     }
   ): Promise<User[] | null> {
     this.ensureClientCacheLoaded();
@@ -3340,8 +3519,19 @@ export class SupabaseService {
 
     const isStudentLite = Boolean(options?.studentLightweight && options?.currentUserId);
     const useAvatarLite = mergedKnownAvatars.size > 0;
+    const page = Math.max(0, options?.page ?? 0);
+    const pageSize = Math.max(1, options?.pageSize ?? 50);
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const cleanSearch = (options?.searchQuery || '')
+      .trim()
+      .replace(/^@+/, '')
+      .replace(/[,()"'\\%_]/g, '')
+      .trim();
     const cacheKey = `${
-      isStudentLite ? `profiles:student:${options?.currentUserId}` : 'profiles:all'
+      isStudentLite
+        ? `profiles:student:${options?.currentUserId}`
+        : `profiles:page:${page}:${pageSize}:${options?.roleFilter || 'all'}:${cleanSearch}`
     }:${useAvatarLite ? 'lite' : 'full'}`;
 
     // Cloud-First: bypass clientQueryCache so profile reads are always fresh from Supabase
@@ -3364,18 +3554,34 @@ export class SupabaseService {
             : 'id,name,username,email,role,phone,avatar,title,gender,address,password';
 
         const selectedCols: string = useAvatarLite ? liteCols : fullCols;
-        let query = supabase
-          .from('profiles')
-          .select(selectedCols);
+        const runProfileSliceQuery = async (
+          cols: string,
+          includePhoneAndUsername: boolean = true
+        ) => {
+          let q = supabase.from('profiles').select(cols);
+          if (isStudentLite && options?.currentUserId) {
+            const safeUid = options.currentUserId.replace(/[,()"'\\]/g, '').trim();
+            return q.or(`id.eq.${safeUid},role.in.(admin,co_admin)`).range(0, 24);
+          }
+          if (options?.roleFilter === 'staff') {
+            q = q.in('role', ['admin', 'co_admin']);
+          } else if (options?.roleFilter === 'student') {
+            q = q.eq('role', 'student');
+          }
+          if (cleanSearch.length > 0) {
+            const pattern = `%${cleanSearch}%`;
+            if (includePhoneAndUsername) {
+              q = q.or(
+                `name.ilike.${pattern},username.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern}`
+              );
+            } else {
+              q = q.or(`name.ilike.${pattern},email.ilike.${pattern}`);
+            }
+          }
+          return q.range(from, to);
+        };
 
-        if (isStudentLite && options?.currentUserId) {
-          const safeUid = options.currentUserId.replace(/[,()"'\\]/g, '').trim();
-          query = query.or(`id.eq.${safeUid},role.in.(admin,co_admin)`).limit(25);
-        } else {
-          query = query.limit(3000);
-        }
-
-        const primaryRes = await query;
+        const primaryRes = await runProfileSliceQuery(selectedCols, true);
         let rows: Record<string, unknown>[] | null =
           !primaryRes.error && Array.isArray(primaryRes.data)
             ? (primaryRes.data as unknown as Record<string, unknown>[])
@@ -3390,14 +3596,7 @@ export class SupabaseService {
           const coreFallbackCols = useAvatarLite
             ? 'id,name,username,email,role,phone,title'
             : 'id,name,username,email,role,phone,avatar,title';
-          let fbQuery = supabase.from('profiles').select(coreFallbackCols);
-          if (isStudentLite && options?.currentUserId) {
-            const safeUid = options.currentUserId.replace(/[,()"'\\]/g, '').trim();
-            fbQuery = fbQuery.or(`id.eq.${safeUid},role.in.(admin,co_admin)`).limit(25);
-          } else {
-            fbQuery = fbQuery.limit(3000);
-          }
-          const fbRes = await fbQuery;
+          const fbRes = await runProfileSliceQuery(coreFallbackCols, true);
           rows =
             !fbRes.error && Array.isArray(fbRes.data)
               ? (fbRes.data as unknown as Record<string, unknown>[])
@@ -3410,14 +3609,7 @@ export class SupabaseService {
           const minimalCols = useAvatarLite
             ? 'id,name,email,role,title'
             : 'id,name,email,role,avatar,title';
-          let minQuery = supabase.from('profiles').select(minimalCols);
-          if (isStudentLite && options?.currentUserId) {
-            const safeUid = options.currentUserId.replace(/[,()"'\\]/g, '').trim();
-            minQuery = minQuery.or(`id.eq.${safeUid},role.in.(admin,co_admin)`).limit(25);
-          } else {
-            minQuery = minQuery.limit(3000);
-          }
-          const minRes = await minQuery;
+          const minRes = await runProfileSliceQuery(minimalCols, false);
           rows =
             !minRes.error && Array.isArray(minRes.data)
               ? (minRes.data as unknown as Record<string, unknown>[])

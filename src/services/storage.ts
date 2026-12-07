@@ -2402,6 +2402,45 @@ export class ClassroomDB {
     });
   }
 
+  /**
+   * Merges a paginated slice of users fetched from Supabase into the in-memory volatile store
+   * (without writing profiles into localStorage) so user actions (edit, password reset, enrollment)
+   * work seamlessly on any paginated page.
+   */
+  static mergePaginatedUsersInMemory(remoteUsers: User[]): void {
+    if (!Array.isArray(remoteUsers) || remoteUsers.length === 0) return;
+    const deletedSet = new Set(this.getDeletedIds());
+    const deletedMeta = this.getDeletedUsersMeta();
+    const currentUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
+    const byId = new Map<string, User>();
+    currentUsers.forEach((u) => {
+      if (u && u.id && !this.isUserDeleted(u, deletedSet, deletedMeta)) {
+        byId.set(u.id, u);
+      }
+    });
+    let changed = false;
+    remoteUsers.forEach((ru) => {
+      if (!ru || !ru.id || this.isUserDeleted(ru, deletedSet, deletedMeta)) return;
+      const existing = byId.get(ru.id);
+      if (!existing) {
+        byId.set(ru.id, ru);
+        changed = true;
+      } else {
+        const merged: User = {
+          ...existing,
+          ...ru,
+          password: ru.password || existing.password,
+          rulesAccepted: Boolean(existing.rulesAccepted || ru.rulesAccepted),
+        };
+        byId.set(ru.id, merged);
+        changed = true;
+      }
+    });
+    if (changed) {
+      this.setItem(STORAGE_KEYS.USERS, Array.from(byId.values()));
+    }
+  }
+
   static registerNewUser(data: {
     name: string;
     username: string;
@@ -7178,9 +7217,28 @@ export class ClassroomDB {
       });
     });
 
-    const merged = Array.from(noteMap.values()).sort(
-      (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
-    );
+    const nowMs = Date.now();
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+    const expiredIds: string[] = [];
+    const merged = Array.from(noteMap.values())
+      .filter((n) => {
+        if (!n || !n.id) return false;
+        if (n.status !== 'pending') {
+          const refMs = n.repliedAtMs || n.updatedAtMs || n.createdAtMs || 0;
+          if (refMs > 0 && nowMs - refMs >= SEVEN_DAYS_MS) {
+            expiredIds.push(n.id);
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+
+    if (expiredIds.length > 0) {
+      this.recordDeletedIds(expiredIds);
+      void SupabaseService.purgeExpiredRepliedPrivateNotes(expiredIds);
+    }
+
     if (JSON.stringify(merged) !== prevJson) {
       this.setItem(STORAGE_KEYS.PRIVATE_NOTES, merged);
       this.syncApprovedLeavesIntoLocalAttendance();

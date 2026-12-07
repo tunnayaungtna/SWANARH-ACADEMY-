@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Course, User, UserRole } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
 import { SupabaseService } from '../services/supabase';
@@ -54,11 +54,19 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
   courses,
   onRefresh,
 }) => {
+  const DIRECTORY_PAGE_SIZE = 50;
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'staff' | 'student'>('all');
   const [ruleStatusFilter, setRuleStatusFilter] = useState<'all' | 'accepted' | 'pending'>('all');
   const [courseFilterId, setCourseFilterId] = useState<string>('all');
-  const [visibleLimit, setVisibleLimit] = useState<number>(60);
+  const [visibleLimit, setVisibleLimit] = useState<number>(50);
+  const [currentPage, setCurrentPage] = useState<number>(0);
+  const [serverPaginatedUsers, setServerPaginatedUsers] = useState<User[] | null>(null);
+  const [serverTotalCount, setServerTotalCount] = useState<number>(0);
+  const [serverHasMore, setServerHasMore] = useState<boolean>(false);
+  const [isLoadingServerPage, setIsLoadingServerPage] = useState<boolean>(false);
+  const [directoryRefreshTick, setDirectoryRefreshTick] = useState<number>(0);
   const [showNewForm, setShowNewForm] = useState(false);
   const [showReportsDrawer, setShowReportsDrawer] = useState(false);
   const [selectedRole, setSelectedRole] = useState<UserRole>('student');
@@ -181,6 +189,65 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
     return 'https://www.swanarhclassroom.online';
   };
 
+  // Debounce search input for fast server-side .ilike() queries across 10,000+ profiles
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery.trim());
+      setCurrentPage(0);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Fetch 50 profiles per page directly from Supabase using .range(from, to) & server-side .ilike()
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    const activeCourse =
+      courseFilterId !== 'all' ? courses.find((c) => c.id === courseFilterId) || null : null;
+
+    setIsLoadingServerPage(true);
+    SupabaseService.searchPaginatedProfiles({
+      page: currentPage,
+      pageSize: DIRECTORY_PAGE_SIZE,
+      searchQuery: debouncedSearchQuery,
+      roleFilter,
+      enrolledStudentIds: activeCourse ? activeCourse.enrolledStudentIds : null,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res) {
+          ClassroomDB.mergePaginatedUsersInMemory(res.users);
+          setServerPaginatedUsers(res.users);
+          setServerTotalCount(res.totalCount);
+          setServerHasMore(res.hasMore);
+        } else {
+          setServerPaginatedUsers(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setServerPaginatedUsers(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingServerPage(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpen,
+    currentPage,
+    debouncedSearchQuery,
+    roleFilter,
+    courseFilterId,
+    courses,
+    directoryRefreshTick,
+  ]);
+
   if (!isOpen) return null;
 
   const currentLoggedUser = ClassroomDB.getCurrentUser();
@@ -195,7 +262,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
   const selectedFilterCourse =
     courseFilterId !== 'all' ? courses.find((c) => c.id === courseFilterId) : null;
 
-  const filteredUsers = allUsers
+  const localFilteredUsers = allUsers
     .filter((u) => {
       if (roleFilter === 'staff') return u.role === 'admin' || u.role === 'co_admin';
       if (roleFilter === 'student') return u.role === 'student';
@@ -224,6 +291,36 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
         (s.title && s.title.toLowerCase().includes(searchQuery.toLowerCase())) ||
         (s.address && s.address.toLowerCase().includes(searchQuery.toLowerCase()))
     );
+
+  // Merge server-paginated slice with latest in-memory user state (for instant UI updates on edit/enroll)
+  const memoryUserById = new Map<string, User>(allUsers.map((u) => [u.id, u]));
+  const activePageUsers: User[] =
+    serverPaginatedUsers !== null
+      ? serverPaginatedUsers
+          .map((su) => memoryUserById.get(su.id) || su)
+          .filter((u) => {
+            if (ruleStatusFilter === 'accepted') {
+              return u.role === 'student' && Boolean(u.rulesAccepted);
+            }
+            if (ruleStatusFilter === 'pending') {
+              return u.role === 'student' && !u.rulesAccepted;
+            }
+            return true;
+          })
+      : localFilteredUsers.slice(
+          currentPage * DIRECTORY_PAGE_SIZE,
+          (currentPage + 1) * DIRECTORY_PAGE_SIZE
+        );
+
+  const filteredUsers = serverPaginatedUsers !== null ? activePageUsers : localFilteredUsers;
+  const totalDirectoryMatchingCount =
+    serverPaginatedUsers !== null
+      ? Math.max(serverTotalCount, activePageUsers.length)
+      : localFilteredUsers.length;
+  const totalDirectoryPages = Math.max(
+    1,
+    Math.ceil(totalDirectoryMatchingCount / DIRECTORY_PAGE_SIZE)
+  );
 
   const handleRoleChange = (role: UserRole) => {
     setSelectedRole(role);
@@ -3518,15 +3615,19 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                     value={searchQuery}
                     onChange={(e) => {
                       setSearchQuery(e.target.value);
-                      setVisibleLimit(60);
+                      setCurrentPage(0);
+                      setVisibleLimit(50);
                     }}
-                    placeholder="အမည်၊ @username၊ ဖုန်းနံပါတ် သို့မဟုတ် လိပ်စာဖြင့် အမြန်ရှာရန်..."
+                    placeholder="အမည်၊ @username၊ Email သို့မဟုတ် ဖုန်းနံပါတ်ဖြင့် Server-Side အမြန်ရှာရန်..."
                     className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-indigo-500 text-slate-900 dark:text-white"
                   />
                   {searchQuery && (
                     <button
                       type="button"
-                      onClick={() => setSearchQuery('')}
+                      onClick={() => {
+                        setSearchQuery('');
+                        setCurrentPage(0);
+                      }}
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
                     >
                       ✕
@@ -3545,7 +3646,8 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                         if (e.target.value !== 'all') {
                           setRoleFilter('student');
                         }
-                        setVisibleLimit(60);
+                        setCurrentPage(0);
+                        setVisibleLimit(50);
                       }}
                       className="block w-full min-w-0 max-w-full truncate pl-8 pr-7 py-2 text-xs font-bold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-indigo-500"
                     >
@@ -3573,6 +3675,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                       setRoleFilter('all');
                       setRuleStatusFilter('all');
                       setCourseFilterId('all');
+                      setCurrentPage(0);
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                       roleFilter === 'all' && ruleStatusFilter === 'all' && courseFilterId === 'all'
@@ -3580,7 +3683,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                         : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    အားလုံး ({allUsers.length})
+                    အားလုံး ({Math.max(allUsers.length, serverTotalCount)})
                   </button>
 
                   <button
@@ -3589,6 +3692,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                       setRoleFilter('staff');
                       setRuleStatusFilter('all');
                       setCourseFilterId('all');
+                      setCurrentPage(0);
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                       roleFilter === 'staff'
@@ -3604,6 +3708,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                     onClick={() => {
                       setRoleFilter('student');
                       setRuleStatusFilter('all');
+                      setCurrentPage(0);
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                       roleFilter === 'student' && ruleStatusFilter === 'all'
@@ -3611,7 +3716,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                         : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    🎓 ကျောင်းသားများ ({studentUsers.length})
+                    🎓 ကျောင်းသားများ ({roleFilter === 'student' && serverPaginatedUsers ? serverTotalCount : studentUsers.length})
                   </button>
 
                   <button
@@ -3619,6 +3724,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                     onClick={() => {
                       setRoleFilter('student');
                       setRuleStatusFilter(ruleStatusFilter === 'accepted' ? 'all' : 'accepted');
+                      setCurrentPage(0);
                     }}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
                       ruleStatusFilter === 'accepted'
@@ -3635,6 +3741,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                     onClick={() => {
                       setRoleFilter('student');
                       setRuleStatusFilter(ruleStatusFilter === 'pending' ? 'all' : 'pending');
+                      setCurrentPage(0);
                     }}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
                       ruleStatusFilter === 'pending'
@@ -3646,20 +3753,32 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                   </button>
                 </div>
 
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                  ပြသထားသည်: <strong>{Math.min(visibleLimit, filteredUsers.length)}</strong> / {filteredUsers.length} ဦး
-                </span>
+                <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  {isLoadingServerPage && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold">
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                      <span>Supabase Querying...</span>
+                    </span>
+                  )}
+                  <span>
+                    Page <strong>{currentPage + 1}</strong> / {totalDirectoryPages} · ပြသထားသည်:{' '}
+                    <strong>{activePageUsers.length}</strong> / စုစုပေါင်း{' '}
+                    <strong>{totalDirectoryMatchingCount}</strong> ဦး (50/page)
+                  </span>
+                </div>
               </div>
             </div>
 
             {/* Clean, Easy-to-Scan User Directory List */}
             <div className="space-y-2.5">
-              {filteredUsers.length === 0 ? (
+              {activePageUsers.length === 0 ? (
                 <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-800">
-                  ရှာဖွေမှုနှင့် ကိုက်ညီသော အကောင့် မတွေ့ရှိပါ။
+                  {isLoadingServerPage
+                    ? '⏳ Supabase Server မှ အကောင့်စာရင်း ဆွဲယူနေပါသည်...'
+                    : 'ရှာဖွေမှုနှင့် ကိုက်ညီသော အကောင့် မတွေ့ရှိပါ။'}
                 </div>
               ) : (
-                filteredUsers.slice(0, visibleLimit).map((user, index) => {
+                activePageUsers.slice(0, visibleLimit).map((user, index) => {
                   const isProtectedPrimaryAdmin = isCoAdminSession && user.role === 'admin';
                   const isRevealed = !isProtectedPrimaryAdmin && revealedPasswords[user.id];
                   const userPassword = ClassroomDB.getDecryptedPassword(user);
@@ -3709,7 +3828,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                           ) : (
                             /* Clean Numbered Index Badge for Students (Zero Student Profile Photo) */
                             <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-700/80 text-slate-700 dark:text-slate-200 font-mono text-xs font-extrabold flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-600">
-                              #{index + 1}
+                              #{currentPage * DIRECTORY_PAGE_SIZE + index + 1}
                             </div>
                           )}
 
@@ -3976,26 +4095,59 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                 })
               )}
 
-              {/* Progressive Load More Bar */}
-              {filteredUsers.length > visibleLimit && (
+              {/* Server-Side 50-per-Page Pagination Control Bar (Scales to 10,000+ Accounts) */}
+              {(totalDirectoryMatchingCount > DIRECTORY_PAGE_SIZE ||
+                currentPage > 0 ||
+                serverHasMore) && (
                 <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs">
                   <span className="text-slate-600 dark:text-slate-300 font-medium">
-                    ပြသထားသည်: <strong>{visibleLimit}</strong> / စုစုပေါင်း <strong>{filteredUsers.length}</strong> ဦး
+                    စာမျက်နှာ <strong>{currentPage + 1}</strong> / <strong>{totalDirectoryPages}</strong> · အကောင့်{' '}
+                    <strong>
+                      {totalDirectoryMatchingCount === 0
+                        ? 0
+                        : currentPage * DIRECTORY_PAGE_SIZE + 1}
+                      –
+                      {Math.min(
+                        totalDirectoryMatchingCount,
+                        currentPage * DIRECTORY_PAGE_SIZE + activePageUsers.length
+                      )}
+                    </strong>{' '}
+                    / စုစုပေါင်း <strong>{totalDirectoryMatchingCount}</strong> ဦး (50 students/page)
                   </span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setVisibleLimit((prev) => prev + 100)}
-                      className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+                      disabled={currentPage === 0 || isLoadingServerPage}
+                      onClick={() => {
+                        setCurrentPage((p) => Math.max(0, p - 1));
+                        scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold cursor-pointer disabled:opacity-40"
                     >
-                      + နောက်ထပ် ၁၀၀ ဦး ပြမည်
+                      ← ရှေ့ ၅၀ ဦး (Prev 50)
                     </button>
                     <button
                       type="button"
-                      onClick={() => setVisibleLimit(filteredUsers.length)}
-                      className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+                      disabled={
+                        isLoadingServerPage ||
+                        (!serverHasMore && currentPage + 1 >= totalDirectoryPages)
+                      }
+                      onClick={() => {
+                        setCurrentPage((p) => p + 1);
+                        scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-40"
                     >
-                      အားလုံးပြမည် ({filteredUsers.length})
+                      နောက် ၅၀ ဦး (Next 50) →
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isLoadingServerPage}
+                      onClick={() => setDirectoryRefreshTick((t) => t + 1)}
+                      className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 font-bold cursor-pointer"
+                      title="Refresh Current Page from Supabase"
+                    >
+                      ↻ Refresh
                     </button>
                   </div>
                 </div>

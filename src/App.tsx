@@ -8,21 +8,45 @@ import { LoginView } from './components/LoginView';
 import { Navbar } from './components/Navbar';
 import { CourseCard } from './components/CourseCard';
 import { CourseDetail } from './components/CourseDetail';
-import { CertificateModal } from './components/CertificateModal';
-import { SecurityArchitectureModal } from './components/SecurityArchitectureModal';
-import { CreateCourseModal } from './components/CreateCourseModal';
-import { SupabaseModal } from './components/SupabaseModal';
 import { AcademyRulesModal } from './components/AcademyRulesModal';
 import { FirstLoginPasswordChangeModal } from './components/FirstLoginPasswordChangeModal';
-import { AdminAuditLogModal } from './components/AdminAuditLogModal';
-import { OfficialWebsiteModal } from './components/OfficialWebsiteModal';
-import { ClassroomGuideModal } from './components/ClassroomGuideModal';
 import { SelectionDictionaryTrigger } from './components/SelectionDictionaryTrigger';
-import { DigitalIdCardModal } from './components/DigitalIdCardModal';
-import { StudyNotebookModal } from './components/StudyNotebookModal';
-import { LiveOnlineRadarModal } from './components/LiveOnlineRadarModal';
-import { TelegramHotlineModal } from './components/TelegramHotlineModal';
 
+const CertificateModal = React.lazy(() =>
+  import('./components/CertificateModal').then((m) => ({ default: m.CertificateModal }))
+);
+const SecurityArchitectureModal = React.lazy(() =>
+  import('./components/SecurityArchitectureModal').then((m) => ({
+    default: m.SecurityArchitectureModal,
+  }))
+);
+const CreateCourseModal = React.lazy(() =>
+  import('./components/CreateCourseModal').then((m) => ({ default: m.CreateCourseModal }))
+);
+const SupabaseModal = React.lazy(() =>
+  import('./components/SupabaseModal').then((m) => ({ default: m.SupabaseModal }))
+);
+const AdminAuditLogModal = React.lazy(() =>
+  import('./components/AdminAuditLogModal').then((m) => ({ default: m.AdminAuditLogModal }))
+);
+const OfficialWebsiteModal = React.lazy(() =>
+  import('./components/OfficialWebsiteModal').then((m) => ({ default: m.OfficialWebsiteModal }))
+);
+const ClassroomGuideModal = React.lazy(() =>
+  import('./components/ClassroomGuideModal').then((m) => ({ default: m.ClassroomGuideModal }))
+);
+const DigitalIdCardModal = React.lazy(() =>
+  import('./components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal }))
+);
+const StudyNotebookModal = React.lazy(() =>
+  import('./components/StudyNotebookModal').then((m) => ({ default: m.StudyNotebookModal }))
+);
+const LiveOnlineRadarModal = React.lazy(() =>
+  import('./components/LiveOnlineRadarModal').then((m) => ({ default: m.LiveOnlineRadarModal }))
+);
+const TelegramHotlineModal = React.lazy(() =>
+  import('./components/TelegramHotlineModal').then((m) => ({ default: m.TelegramHotlineModal }))
+);
 const AdminStudentDirectoryModal = React.lazy(() =>
   import('./components/AdminStudentDirectoryModal').then((m) => ({
     default: m.AdminStudentDirectoryModal,
@@ -1849,12 +1873,20 @@ export default function App() {
 
         {/* Admin Student Directory & Enrolment Manager Modal */}
         {showStudentDirectoryModal && (
-          <AdminStudentDirectoryModal
-            isOpen={showStudentDirectoryModal}
-            onClose={() => setShowStudentDirectoryModal(false)}
-            courses={courses}
-            onRefresh={refreshData}
-          />
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs text-white text-xs font-bold">
+                ⏳ Loading Student Directory...
+              </div>
+            }
+          >
+            <AdminStudentDirectoryModal
+              isOpen={showStudentDirectoryModal}
+              onClose={() => setShowStudentDirectoryModal(false)}
+              courses={courses}
+              onRefresh={refreshData}
+            />
+          </Suspense>
         )}
 
         {/* Supabase Integration & SQL Setup Modal */}
@@ -1937,11 +1969,19 @@ export default function App() {
                 </button>
               </div>
               <div className="flex-1 overflow-y-auto overflow-x-hidden p-2.5 sm:p-5">
-                <LibraryView
-                  course={selectedCourse || courses[0]}
-                  currentUser={currentUser}
-                  onRefresh={refreshData}
-                />
+                <Suspense
+                  fallback={
+                    <div className="p-8 text-center text-xs font-bold text-slate-500 dark:text-slate-400">
+                      ⏳ Loading Digital Library...
+                    </div>
+                  }
+                >
+                  <LibraryView
+                    course={selectedCourse || courses[0]}
+                    currentUser={currentUser}
+                    onRefresh={refreshData}
+                  />
+                </Suspense>
               </div>
             </div>
           </div>
@@ -2043,11 +2083,19 @@ export default function App() {
 
         {/* English ⇄ Myanmar Dictionary Modal (0 MB Supabase Usage) */}
         {showDictionaryModal && (
-          <DictionaryModal
-            isOpen={showDictionaryModal}
-            onClose={() => setShowDictionaryModal(false)}
-            initialQuery={dictionaryInitialQuery}
-          />
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs text-white text-xs font-bold">
+                ⏳ Loading Dictionary...
+              </div>
+            }
+          >
+            <DictionaryModal
+              isOpen={showDictionaryModal}
+              onClose={() => setShowDictionaryModal(false)}
+              initialQuery={dictionaryInitialQuery}
+            />
+          </Suspense>
         )}
 
         {/* Classroom User Guide Modal (for Both Students & Teachers) */}
