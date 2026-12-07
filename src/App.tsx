@@ -72,7 +72,10 @@ import {
 } from 'lucide-react';
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<User | null>(() => ClassroomDB.getCurrentUser());
+  const [currentUser, setCurrentUser] = useState<User | null>(() => {
+    ClassroomDB.init();
+    return ClassroomDB.getCurrentUser();
+  });
   const [allUsers, setAllUsers] = useState<User[]>(() =>
     currentUser ? ClassroomDB.getAllUsers() : []
   );
@@ -216,6 +219,7 @@ export default function App() {
     // Allow first paint of LoginView or Dashboard to complete immediately before running network sync
     const initTimer = setTimeout(() => {
       ClassroomDB.init();
+      refreshData();
 
       SupabaseService.checkConnection().then((conn) => {
         if (conn.permissionDenied) {
@@ -255,14 +259,20 @@ export default function App() {
             ClassroomDB.pullFromSupabase({ force: true }),
             ClassroomDB.syncAttendanceFromCloud(true),
             ClassroomDB.syncQuizzesFromCloud(true),
-          ]).then(([updated, attChanged, qzChanged]) => {
-            if (updated || attChanged || qzChanged || !ClassroomDB.getCurrentUser()) {
-              refreshData();
-            }
+            ClassroomDB.syncPrivateNotesFromCloud(true),
+          ]).then(() => {
+            refreshData();
           });
         }
+      } else {
+        ClassroomDB.pullFromSupabase({
+          force: true,
+          tables: ['courses', 'profiles'],
+        }).then(() => {
+          refreshData();
+        });
       }
-    }, 30);
+    }, 10);
 
     // Defer non-critical expiration sweeps until after initial UI interaction window (2.5s)
     const deferredCleanupTimer = setTimeout(() => {
@@ -623,26 +633,28 @@ export default function App() {
         hasRequestedNotifPermission = true;
         requestDeviceNotificationPermission().catch(() => {});
       }
-      SupabaseService.resumeRealtimeConnection();
+      const activeUser = ClassroomDB.getCurrentUser();
+      if (activeUser && activeUser.role !== 'student') {
+        SupabaseService.resumeRealtimeConnection();
+      }
       if (
         wasIdle &&
+        activeUser &&
+        activeUser.role !== 'student' &&
         now - lastWakeUpPullAt >= 10_000 &&
         document.visibilityState === 'visible' &&
         navigator.onLine !== false &&
         !isLowBandwidthRef.current
       ) {
-        const loggedUser = ClassroomDB.getCurrentUser();
-        if (loggedUser) {
-          lastWakeUpPullAt = now;
-          ClassroomDB.syncAttendanceFromCloud(true).then((attUpdated) => {
-            if (attUpdated) refreshData();
-          });
-          ClassroomDB.pullFromSupabase({ force: true, background: true }).then((updated) => {
-            if (updated || !ClassroomDB.getCurrentUser()) {
-              refreshData();
-            }
-          });
-        }
+        lastWakeUpPullAt = now;
+        ClassroomDB.syncAttendanceFromCloud(true).then((attUpdated) => {
+          if (attUpdated) refreshData();
+        });
+        ClassroomDB.pullFromSupabase({ force: true, background: true }).then((updated) => {
+          if (updated || !ClassroomDB.getCurrentUser()) {
+            refreshData();
+          }
+        });
       }
     };
     window.addEventListener('pointerdown', markUserActive, { passive: true });
@@ -650,7 +662,7 @@ export default function App() {
     window.addEventListener('touchstart', markUserActive, { passive: true });
 
     // When refreshing, focusing, or reopening the installed PWA from the background (especially on iOS Safari / Standalone PWA),
-    // immediately recycle any suspended WebSocket and pull fresh authoritative data across all tables
+    // immediately recycle any suspended WebSocket (for admin/co_admin) and pull fresh authoritative data
     let lastWakeUpHandledAt = 0;
     const handleWakeUp = (ev?: Event) => {
       if (document.visibilityState === 'hidden') {
@@ -665,7 +677,10 @@ export default function App() {
           return;
         }
         lastWakeUpHandledAt = now;
-        SupabaseService.resumeRealtimeConnection(true);
+        const loggedUser = ClassroomDB.getCurrentUser();
+        if (loggedUser && loggedUser.role !== 'student') {
+          SupabaseService.resumeRealtimeConnection(true);
+        }
 
         if ('serviceWorker' in navigator) {
           navigator.serviceWorker
@@ -683,7 +698,6 @@ export default function App() {
           refreshData();
         }
 
-        const loggedUser = ClassroomDB.getCurrentUser();
         if (loggedUser && navigator.onLine !== false && !isLowBandwidthRef.current) {
           lastWakeUpPullAt = now;
           Promise.all([
@@ -711,8 +725,8 @@ export default function App() {
     window.addEventListener('pageshow', handleWakeUp);
     window.addEventListener('focus', handleWakeUp);
 
-    // Lightweight 8-second live Attendance check while visible so even if a mobile carrier
-    // drops a WebSocket packet, newly opened or closed Attendance appears within seconds
+    // Backup live Attendance check for Admin / Co-Admin accounts only
+    // (Students do NOT run global background intervals; they auto-refresh every 45-60s with jitter only inside Exam or Attendance tabs)
     const liveAttendanceCheckInterval = setInterval(() => {
       if (
         document.visibilityState === 'visible' &&
@@ -720,7 +734,7 @@ export default function App() {
         !isLowBandwidthRef.current
       ) {
         const loggedUser = ClassroomDB.getCurrentUser();
-        if (loggedUser) {
+        if (loggedUser && loggedUser.role !== 'student') {
           SupabaseService.resumeRealtimeConnection();
           ClassroomDB.syncAttendanceFromCloud(false).then((attChanged) => {
             if (attChanged) {
@@ -729,21 +743,21 @@ export default function App() {
           });
         }
       }
-    }, 8_000);
+    }, 30_000);
 
-    // 20-second delta background sync across all OSes (iOS, iPadOS, Android, Windows, macOS) when visible;
-    // guarantees that even if an iOS carrier or background suspension drops a WebSocket frame,
-    // posts, courses, exams, notifications, and private notes stay 100% up-to-date automatically
+    // Backup delta sync for Admin / Co-Admin accounts only
     const syncInterval = setInterval(() => {
       const idleMs = Date.now() - lastUserInteractionAt;
       const isUserActive = idleMs <= 45 * 60_000;
       const loggedUser = ClassroomDB.getCurrentUser();
-      if (!loggedUser || (!isUserActive && loggedUser.role === 'student')) {
+      if (!loggedUser || loggedUser.role === 'student') {
+        return;
+      }
+      if (!isUserActive) {
         SupabaseService.pauseRealtimeConnection();
         return;
       }
       if (
-        isUserActive &&
         document.visibilityState === 'visible' &&
         navigator.onLine !== false &&
         !isLowBandwidthRef.current
@@ -755,7 +769,7 @@ export default function App() {
           }
         });
       }
-    }, 20_000);
+    }, 45_000);
 
     // 20-second local timer to immediately auto-publish any due scheduled posts
     const scheduledPostsInterval = setInterval(() => {
@@ -779,8 +793,10 @@ export default function App() {
     // Automatically sync immediately whenever internet connection is restored
     const handleOnline = () => {
       lastUserInteractionAt = Date.now();
-      SupabaseService.resumeRealtimeConnection(true);
       const loggedUser = ClassroomDB.getCurrentUser();
+      if (loggedUser && loggedUser.role !== 'student') {
+        SupabaseService.resumeRealtimeConnection(true);
+      }
       if (loggedUser) {
         Promise.all([
           ClassroomDB.syncAttendanceFromCloud(true),
@@ -881,6 +897,9 @@ export default function App() {
     };
 
     broadcastNow();
+    if (currentUser.role === 'student') {
+      return;
+    }
     const heartbeatTimer = window.setInterval(broadcastNow, 35_000);
     return () => {
       window.clearInterval(heartbeatTimer);
@@ -888,6 +907,7 @@ export default function App() {
   }, [
     currentUser?.id,
     currentUser?.name,
+    currentUser?.role,
     selectedCourse?.id,
     showLibraryModal,
     showStudyNotebookModal,
@@ -916,6 +936,15 @@ export default function App() {
         setProgress(ClassroomDB.getStudentProgress(user.id, selectedCourse.id));
       }
     }
+
+    Promise.all([
+      ClassroomDB.pullFromSupabase({ force: true }),
+      ClassroomDB.syncAttendanceFromCloud(true),
+      ClassroomDB.syncQuizzesFromCloud(true),
+      ClassroomDB.syncPrivateNotesFromCloud(true),
+    ]).then(() => {
+      refreshData();
+    });
   };
 
   const handleLogout = () => {
@@ -952,12 +981,17 @@ export default function App() {
     setQuizzes(ClassroomDB.getQuizzes(check.course.id));
     setProgress(ClassroomDB.getStudentProgress(currentUser.id, check.course.id));
 
-    // Pull latest classroom delta updates when entering a classroom
+    // Pull latest classroom data across all tabs when entering a classroom
     if (navigator.onLine !== false && !isLowBandwidthRef.current) {
-      ClassroomDB.pullFromSupabase({ force: true, background: true }).then((updated) => {
-        if (updated) {
-          refreshData();
-        }
+      Promise.all([
+        ClassroomDB.pullFromSupabase({ force: true }),
+        ClassroomDB.syncAttendanceFromCloud(true),
+        ClassroomDB.syncQuizzesFromCloud(true),
+        ClassroomDB.syncPrivateNotesFromCloud(true),
+        ClassroomDB.syncBookDeliveriesFromCloud(true),
+        ClassroomDB.syncLibraryFromCloud(check.course.id, true),
+      ]).then(() => {
+        refreshData();
       });
     }
   };
@@ -1000,20 +1034,13 @@ export default function App() {
             setCurrentUser(user);
             refreshData();
             SupabaseService.resumeRealtimeConnection();
-            ClassroomDB.syncAttendanceFromCloud(true).then((attChanged) => {
-              if (attChanged) {
-                refreshData();
-              }
-            });
-            ClassroomDB.syncPrivateNotesFromCloud(true).then((notesChanged) => {
-              if (notesChanged) {
-                refreshData();
-              }
-            });
-            ClassroomDB.pullFromSupabase({ force: true }).then((updated) => {
-              if (updated || !ClassroomDB.getCurrentUser()) {
-                refreshData();
-              }
+            Promise.all([
+              ClassroomDB.pullFromSupabase({ force: true }),
+              ClassroomDB.syncAttendanceFromCloud(true),
+              ClassroomDB.syncQuizzesFromCloud(true),
+              ClassroomDB.syncPrivateNotesFromCloud(true),
+            ]).then(() => {
+              refreshData();
             });
           }}
           onOpenArchitecture={() => setShowArchitectureModal(true)}

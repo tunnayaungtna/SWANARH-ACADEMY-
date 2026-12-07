@@ -201,8 +201,21 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       }
     };
     syncNow(true);
-    const pollIntervalMs = 10_000;
-    const timer = setInterval(() => syncNow(false), pollIntervalMs);
+    // Gentle staggered auto-refresh every 45–60 seconds (with random 1–5s jitter) ONLY while inside the Attendance tab
+    let staggeredTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNextAttendanceRefresh = () => {
+      const baseMs = 45_000 + Math.floor(Math.random() * 15_001); // 45-60s
+      const jitterMs = 1_000 + Math.floor(Math.random() * 4_001); // 1-5s random jitter
+      staggeredTimer = setTimeout(() => {
+        if (!mounted) return;
+        if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+          syncNow(true);
+        }
+        scheduleNextAttendanceRefresh();
+      }, baseMs + jitterMs);
+    };
+    scheduleNextAttendanceRefresh();
+
     window.addEventListener('attendance-closed-remotely', handleRemoteClosed);
     window.addEventListener('attendance-opened-remotely', handleRemoteOpened);
     window.addEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdate);
@@ -213,7 +226,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       mounted = false;
-      clearInterval(timer);
+      if (staggeredTimer) clearTimeout(staggeredTimer);
       window.removeEventListener('attendance-closed-remotely', handleRemoteClosed);
       window.removeEventListener('attendance-opened-remotely', handleRemoteOpened);
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdate);

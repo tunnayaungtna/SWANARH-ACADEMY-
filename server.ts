@@ -1,15 +1,48 @@
+import dns from 'dns';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+dns.setDefaultResultOrder('ipv4first');
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const SUPABASE_TARGET_ORIGIN =
-  process.env.VITE_SUPABASE_URL || 'https://apuyokqzskpmbnmekpyd.supabase.co';
-const SUPABASE_DEFAULT_KEY =
-  process.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_6eYg1IuvvXOtj7e8Kf-kVg_UDPgI7Gs';
+const ACTIVE_PRODUCTION_SUPABASE_URL = 'https://apuyokqzskpmbnmekpyd.supabase.co';
+const ACTIVE_PRODUCTION_SUPABASE_KEY = 'sb_publishable_6eYg1IuvvXOtj7e8Kf-kVg_UDPgI7Gs';
+
+function resolveServerSupabaseOrigin(envUrl?: string): string {
+  const trimmed = (envUrl || '').trim();
+  if (
+    /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(trimmed) &&
+    !trimmed.toLowerCase().includes('wxfassadxuxfvywvnlxs') &&
+    !trimmed.toLowerCase().includes('your_supabase') &&
+    !trimmed.toLowerCase().includes('placeholder')
+  ) {
+    return trimmed;
+  }
+  return ACTIVE_PRODUCTION_SUPABASE_URL;
+}
+
+function resolveServerSupabaseKey(envKey?: string): string {
+  const trimmed = (envKey || '').trim();
+  if (
+    trimmed.length > 20 &&
+    !trimmed.includes('mhYrcHRIdU') &&
+    !trimmed.includes('PoZ2FWjuW1D2qEk39zlWow') &&
+    !trimmed.startsWith('sb_secret_') &&
+    !trimmed.toUpperCase().includes('YOUR_SUPABASE') &&
+    !trimmed.toUpperCase().includes('PLACEHOLDER') &&
+    (trimmed.startsWith('sb_publishable_') || trimmed.startsWith('eyJ'))
+  ) {
+    return trimmed;
+  }
+  return ACTIVE_PRODUCTION_SUPABASE_KEY;
+}
+
+const SUPABASE_TARGET_ORIGIN = resolveServerSupabaseOrigin(process.env.VITE_SUPABASE_URL);
+const SUPABASE_DEFAULT_KEY = resolveServerSupabaseKey(process.env.VITE_SUPABASE_ANON_KEY);
 
 const parsedTargetOrigin = new URL(SUPABASE_TARGET_ORIGIN).origin;
 
@@ -881,7 +914,8 @@ async function startServer() {
         let activeTargetOrigin = parsedTargetOrigin;
         if (
           typeof customOriginHeader === 'string' &&
-          /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(customOriginHeader.trim())
+          /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(customOriginHeader.trim()) &&
+          !customOriginHeader.toLowerCase().includes('wxfassadxuxfvywvnlxs')
         ) {
           activeTargetOrigin = new URL(customOriginHeader.trim()).origin;
         }
@@ -914,6 +948,14 @@ async function startServer() {
         for (const h of allowedIncomingHeaders) {
           const val = req.headers[h];
           if (typeof val === 'string' && val.length > 0) {
+            if (
+              (h === 'apikey' || h === 'authorization') &&
+              (val.includes('mhYrcHRIdU') ||
+                val.includes('PoZ2FWjuW1D2qEk39zlWow') ||
+                val.includes('sb_secret_'))
+            ) {
+              continue;
+            }
             forwardHeaders.set(h, val);
           }
         }
@@ -988,7 +1030,7 @@ async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1000,7 +1042,7 @@ async function startServer() {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

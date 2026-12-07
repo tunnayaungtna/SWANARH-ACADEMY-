@@ -144,7 +144,6 @@ export default defineConfig(() => {
       // HMR and internal WS are disabled in AI Studio Cloud Run environment to prevent WebSocket connection errors.
       hmr: false as const,
       ws: false as const,
-      watch: null,
     },
   };
 });

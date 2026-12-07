@@ -163,21 +163,57 @@ export class ClassroomDB {
     this.storageListenerAttached = true;
     window.addEventListener('storage', (e) => {
       if (e.key) {
-        this.memoryCache.delete(e.key);
+        if (!this.LIVE_CLOUD_ONLY_KEYS.has(e.key)) {
+          this.memoryCache.delete(e.key);
+        }
         if (e.key === STORAGE_KEYS.ATTENDANCE) {
           this.attendanceStatsCache.clear();
         }
       } else {
-        this.memoryCache.clear();
+        for (const k of Array.from(this.memoryCache.keys())) {
+          if (!this.LIVE_CLOUD_ONLY_KEYS.has(k)) {
+            this.memoryCache.delete(k);
+          }
+        }
         this.attendanceStatsCache.clear();
       }
     });
   }
 
+  // Live classroom data keys are kept strictly in RAM (memoryCache) and fetched fresh from Supabase
+  // so localStorage is reserved ONLY for current login session, theme, device ID, and static banner/avatar cache.
+  private static readonly LIVE_CLOUD_ONLY_KEYS = new Set<string>([
+    STORAGE_KEYS.COURSES,
+    STORAGE_KEYS.POSTS,
+    STORAGE_KEYS.ASSIGNMENTS,
+    STORAGE_KEYS.SUBMISSIONS,
+    STORAGE_KEYS.QUIZZES,
+    STORAGE_KEYS.QUIZ_SUBMISSIONS,
+    STORAGE_KEYS.PROGRESS,
+    STORAGE_KEYS.NOTIFICATIONS,
+    STORAGE_KEYS.ATTENDANCE,
+    STORAGE_KEYS.AUDIT_LOGS,
+    STORAGE_KEYS.PRIVATE_NOTES,
+    STORAGE_KEYS.BOOK_DELIVERIES,
+    STORAGE_KEYS.LIBRARY_ITEMS,
+    STORAGE_KEYS.LIBRARY_CHANNEL_CONFIGS,
+    STORAGE_KEYS.CLOUD_CONFIRMED_POSTS,
+    STORAGE_KEYS.CLOUD_CONFIRMED_ATTENDANCE,
+  ]);
+
   private static getItem<T>(key: string, defaultValue: T): T {
     this.ensureStorageListener();
     if (this.memoryCache.has(key)) {
       return this.memoryCache.get(key) as T;
+    }
+    if (this.LIVE_CLOUD_ONLY_KEYS.has(key)) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+      this.memoryCache.set(key, defaultValue);
+      return defaultValue;
     }
     try {
       const item = localStorage.getItem(key);
@@ -207,44 +243,18 @@ export class ClassroomDB {
         // ignore
       }
     }
+    if (this.LIVE_CLOUD_ONLY_KEYS.has(key)) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+      return;
+    }
     try {
       localStorage.setItem(key, JSON.stringify(value));
     } catch (e) {
-      // Self-healing QuotaExceededError recovery so Attendance check-ins and Posts NEVER fail to save in localStorage
-      try {
-        const logs = this.getItem<AuditLogEntry[]>(STORAGE_KEYS.AUDIT_LOGS, []);
-        if (logs.length > 60) {
-          const trimmedLogs = logs.slice(0, 60);
-          this.memoryCache.set(STORAGE_KEYS.AUDIT_LOGS, trimmedLogs);
-          localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(trimmedLogs));
-        }
-        const rawPostsForCompact =
-          key === STORAGE_KEYS.POSTS && Array.isArray(value)
-            ? (value as unknown as CoursePost[])
-            : this.getItem<CoursePost[]>(STORAGE_KEYS.POSTS, []);
-        if (Array.isArray(rawPostsForCompact) && rawPostsForCompact.length > 0) {
-          const compactedPosts = rawPostsForCompact.map((p, idx) => {
-            if (!p || !Array.isArray(p.attachments) || p.attachments.length === 0) return p;
-            return {
-              ...p,
-              attachments: p.attachments.map((att) => {
-                if (att && att.url && att.url.startsWith('data:') && (idx >= 2 || att.url.length > 180_000)) {
-                  return { ...att, url: '#attachment' };
-                }
-                return att;
-              }),
-            };
-          });
-          this.memoryCache.set(STORAGE_KEYS.POSTS, compactedPosts);
-          localStorage.setItem(STORAGE_KEYS.POSTS, JSON.stringify(compactedPosts));
-          if (key === STORAGE_KEYS.POSTS) {
-            return;
-          }
-        }
-        localStorage.setItem(key, JSON.stringify(value));
-      } catch {
-        console.warn('Storage quota exceeded or error writing:', e);
-      }
+      console.warn('Storage quota exceeded or error writing:', e);
     }
   }
 
@@ -1052,10 +1062,13 @@ export class ClassroomDB {
     if (this.isInitialized) return;
     this.isInitialized = true;
 
-    // One-time full recovery sweep: clear any stale local deleted_ids / cloud confirmed sets that may have hidden Attendance or Exam data after a snapshot restore
+    // Restore full classroom data and clear any stale deletion blacklists
     try {
-      if (localStorage.getItem('classroom_os_full_cloud_restore_v5') !== 'true') {
-        localStorage.setItem('classroom_os_full_cloud_restore_v5', 'true');
+      this.LIVE_CLOUD_ONLY_KEYS.forEach((liveKey) => {
+        localStorage.removeItem(liveKey);
+      });
+      if (localStorage.getItem('classroom_os_full_cloud_restore_v6') !== 'true') {
+        localStorage.setItem('classroom_os_full_cloud_restore_v6', 'true');
         localStorage.removeItem(STORAGE_KEYS.DELETED_IDS);
         localStorage.removeItem(STORAGE_KEYS.DELETED_USERS_META);
         localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_ATTENDANCE);
@@ -1067,10 +1080,14 @@ export class ClassroomDB {
       // ignore
     }
 
+    this.unmarkDeletedId('course-1793601039644');
+    this.unmarkDeletedId('course-1793953578571');
     this.selfHealFalselyDeletedNewAccounts();
     const isCloudSynced = localStorage.getItem(STORAGE_KEYS.CLOUD_SYNCED) === 'true';
     const isSanitizedV3 = localStorage.getItem('classroom_init_sanitized_v3') === 'true';
     const deletedSet = new Set(this.getDeletedIds());
+    deletedSet.delete('course-1793601039644');
+    deletedSet.delete('course-1793953578571');
     const deletedMeta = this.getDeletedUsersMeta();
 
     if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
@@ -1112,35 +1129,27 @@ export class ClassroomDB {
         this.setItem(STORAGE_KEYS.USERS, sanitizedUsers);
       }
     }
-    if (!localStorage.getItem(STORAGE_KEYS.COURSES)) {
+    const existingCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, []);
+    const legacyDemoCourseIds = new Set(['course-web-arch', 'course-data-sci', 'course-cyber-sec']);
+    const validExistingCourses = Array.isArray(existingCourses)
+      ? existingCourses.filter((c) => c && c.id && !legacyDemoCourseIds.has(c.id) && !deletedSet.has(c.id))
+      : [];
+    const hasJtB10 = validExistingCourses.some((c) => c.id === 'course-1793601039644');
+    const hasAgri2026 = validExistingCourses.some((c) => c.id === 'course-1793953578571');
+    if (validExistingCourses.length === 0 || !hasJtB10 || !hasAgri2026) {
+      const mergedInitialMap = new Map<string, Course>();
+      INITIAL_COURSES.forEach((ic) => {
+        if (!deletedSet.has(ic.id)) {
+          mergedInitialMap.set(ic.id, ic);
+        }
+      });
+      validExistingCourses.forEach((ec) => {
+        mergedInitialMap.set(ec.id, ec);
+      });
       this.setItem(
         STORAGE_KEYS.COURSES,
-        isCloudSynced ? [] : INITIAL_COURSES.filter((c) => !deletedSet.has(c.id))
+        this.sortCoursesByCustomOrder(Array.from(mergedInitialMap.values()))
       );
-    } else if (!isSanitizedV3) {
-      // Upgrade any legacy local /src/assets/images/ banner paths to the new classroom header photos
-      const existingCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, []);
-      let coursesChanged = false;
-      const upgradedCourses = existingCourses.map((c) => {
-        if (
-          !c.bannerImage ||
-          c.bannerImage.startsWith('/src/assets/images/') ||
-          c.bannerImage.includes('images.unsplash.com')
-        ) {
-          coursesChanged = true;
-          const nextBanner =
-            c.id === 'course-data-sci'
-              ? DEFAULT_BANNER_EMERALD
-              : c.id === 'course-cyber-sec'
-              ? DEFAULT_BANNER_CYAN
-              : DEFAULT_BANNER_INDIGO;
-          return { ...c, bannerImage: nextBanner };
-        }
-        return c;
-      });
-      if (coursesChanged) {
-        this.setItem(STORAGE_KEYS.COURSES, upgradedCourses);
-      }
     }
     if (!localStorage.getItem(STORAGE_KEYS.POSTS)) {
       this.setItem(
@@ -3681,9 +3690,15 @@ export class ClassroomDB {
   // Strict Course & Class Access Control (RLS simulation)
   static getCourses(currentUser: User): Course[] {
     const deletedSet = new Set(this.getDeletedIds());
-    const rawCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES).filter(
+    deletedSet.delete('course-1793601039644');
+    deletedSet.delete('course-1793953578571');
+    let rawCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES).filter(
       (c) => !deletedSet.has(c.id)
     );
+    if (rawCourses.length === 0) {
+      rawCourses = INITIAL_COURSES.filter((c) => !deletedSet.has(c.id));
+      this.setItem(STORAGE_KEYS.COURSES, rawCourses);
+    }
     const allCourses = this.sortCoursesByCustomOrder(rawCourses);
     if (currentUser.role === 'admin' || currentUser.role === 'co_admin') {
       return allCourses;
@@ -3694,10 +3709,16 @@ export class ClassroomDB {
 
   static getCourseById(courseId: string, currentUser: User): { course: Course | null; error?: string } {
     const deletedSet = new Set(this.getDeletedIds());
+    deletedSet.delete('course-1793601039644');
+    deletedSet.delete('course-1793953578571');
     if (deletedSet.has(courseId)) {
       return { course: null, error: 'Course not found.' };
     }
-    const allCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
+    let allCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
+    if (allCourses.length === 0) {
+      allCourses = INITIAL_COURSES;
+      this.setItem(STORAGE_KEYS.COURSES, allCourses);
+    }
     const course = allCourses.find((c) => c.id === courseId && !deletedSet.has(c.id));
     if (!course) {
       return { course: null, error: 'Course not found.' };
@@ -4846,9 +4867,7 @@ export class ClassroomDB {
         localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_USERS);
         localStorage.removeItem(STORAGE_KEYS.KICK_REASON);
         sessionStorage.setItem('swanarh_wake_update_sync', String(Date.now()));
-        if (!loggedUser || loggedUser.role === 'student') {
-          this.setItem(STORAGE_KEYS.DELETED_IDS, []);
-        }
+        this.setItem(STORAGE_KEYS.DELETED_IDS, []);
       } catch {
         // ignore
       }
@@ -4952,16 +4971,12 @@ export class ClassroomDB {
     const now = Date.now();
     const COOLDOWN_MS = 3_000; // 3s delta cooldown on Supabase Pro Plan (Realtime WebSocket handles live <45ms updates)
     const CATALOG_TTL_MS = 30_000; // 30-second catalog TTL for profiles, assignments & quizzes in background polls
-    const MIN_FORCE_GAP_MS = 250; // Allow rapid sequential { force: true } pulls within 250ms
 
     if (!targetTables && !cleanReplace) {
       if (onlyProfiles && !force && now - this.lastProfilePullAt < COOLDOWN_MS) {
         return purgedLocalNotifs;
       }
       if (!onlyProfiles && !force && now - this.lastFullPullAt < COOLDOWN_MS) {
-        return purgedLocalNotifs;
-      }
-      if (!onlyProfiles && force && now - this.lastFullPullAt < MIN_FORCE_GAP_MS && !this.activePullPromise) {
         return purgedLocalNotifs;
       }
     }
@@ -5195,38 +5210,6 @@ export class ClassroomDB {
           }
         });
 
-        const currentPosts = this.getItem<CoursePost[]>(STORAGE_KEYS.POSTS, INITIAL_POSTS).filter(
-          (p) => !deletedSet.has(p.id)
-        );
-        const knownPostsMap = new Map<
-          string,
-          {
-            title: string;
-            content: string;
-            comments: CoursePost['comments'];
-            sig?: string;
-            isPinned?: boolean;
-            pinOrder?: number;
-          }
-        >();
-        currentPosts.forEach((p) => {
-          if (p.id) {
-            knownPostsMap.set(p.id, {
-              title: p.title || '',
-              content: p.content || '',
-              comments: p.comments || [],
-              sig: SupabaseService.computePostSignature(
-                p.content || '',
-                p.comments || [],
-                p.isPinned,
-                p.pinOrder
-              ),
-              isPinned: p.isPinned,
-              pinOrder: p.pinOrder,
-            });
-          }
-        });
-
         // One-time automatic Cloud Database Slimming when Admin/Co-Admin connects so existing oversized Base64 rows are stripped
         if (
           loggedUser &&
@@ -5240,24 +5223,6 @@ export class ClassroomDB {
             // ignore
           }
         }
-
-        const currentAttendance = this.getItem<AttendanceSession[]>(
-          STORAGE_KEYS.ATTENDANCE,
-          INITIAL_ATTENDANCE_SESSIONS
-        ).filter((att) => !deletedSet.has(att.id));
-        const knownAttendanceMap = new Map<
-          string,
-          { isOpen: boolean; statusUpdatedAtMs?: number; records: Record<string, AttendanceRecord> }
-        >();
-        currentAttendance.forEach((att) => {
-          if (att.id) {
-            knownAttendanceMap.set(att.id, {
-              isOpen: Boolean(att.isOpen),
-              statusUpdatedAtMs: att.statusUpdatedAtMs,
-              records: att.records || {},
-            });
-          }
-        });
 
         const isAlreadyCloudSynced =
           typeof window !== 'undefined' &&
@@ -5310,7 +5275,7 @@ export class ClassroomDB {
           wantPosts
             ? SupabaseService.getRemotePosts(
                 studentScopedCourseIds,
-                isAlreadyCloudSynced || isBackground || cleanReplace ? knownPostsMap : undefined,
+                undefined,
                 force
               )
             : Promise.resolve(null),
@@ -5325,7 +5290,7 @@ export class ClassroomDB {
           wantAttendance
             ? SupabaseService.getRemoteAttendanceSessions(
                 studentScopedCourseIds,
-                knownAttendanceMap,
+                undefined,
                 force,
                 loggedUser?.role === 'student' ? loggedUser.id : undefined
               )
@@ -5349,30 +5314,30 @@ export class ClassroomDB {
         let remoteAttendance = initialRemoteAttendance;
 
         // If cleanReplace is active (user clicked 'Update App & Sync'), wipe out old cached arrays before reconciling
-        // whenever Supabase returned valid arrays so stale/old items disappear immediately!
+        // ONLY whenever Supabase returned non-empty arrays so valid data is never replaced by empty [] on transient network issues!
         if (cleanReplace) {
-          if (remoteCourses !== null) {
+          if (remoteCourses !== null && remoteCourses.length > 0) {
             this.setItem(STORAGE_KEYS.COURSES, []);
           }
-          if (remotePosts !== null) {
+          if (remotePosts !== null && remotePosts.length > 0) {
             this.setItem(STORAGE_KEYS.POSTS, []);
           }
-          if (remoteAttendance !== null) {
+          if (remoteAttendance !== null && remoteAttendance.length > 0) {
             this.setItem(STORAGE_KEYS.ATTENDANCE, []);
           }
-          if (remoteAssignments !== null) {
+          if (remoteAssignments !== null && remoteAssignments.length > 0) {
             this.setItem(STORAGE_KEYS.ASSIGNMENTS, []);
           }
-          if (remoteQuizzes !== null) {
+          if (remoteQuizzes !== null && remoteQuizzes.length > 0) {
             this.setItem(STORAGE_KEYS.QUIZZES, []);
           }
-          if (remoteQuizSubmissions !== null) {
+          if (remoteQuizSubmissions !== null && remoteQuizSubmissions.length > 0) {
             this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, []);
           }
-          if (remotePrivateNotes !== null) {
+          if (remotePrivateNotes !== null && remotePrivateNotes.length > 0) {
             this.setItem(STORAGE_KEYS.PRIVATE_NOTES, []);
           }
-          if (remoteNotifications !== null) {
+          if (remoteNotifications !== null && remoteNotifications.length > 0) {
             this.setItem(STORAGE_KEYS.NOTIFICATIONS, []);
           }
         }
@@ -5389,12 +5354,12 @@ export class ClassroomDB {
             const [refetchedPosts, refetchedAtt] = await Promise.all([
               SupabaseService.getRemotePosts(
                 studentScopedCourseIds,
-                cleanReplace ? undefined : knownPostsMap,
+                undefined,
                 true
               ),
               SupabaseService.getRemoteAttendanceSessions(
                 studentScopedCourseIds,
-                cleanReplace ? undefined : knownAttendanceMap,
+                undefined,
                 true,
                 loggedUser.id
               ),
@@ -5733,7 +5698,7 @@ export class ClassroomDB {
         }
 
         // 2. Authoritative Courses Reconciliation (Deletions & Header Banner Edits on any device reflect immediately)
-        if (remoteCourses !== null) {
+        if (remoteCourses !== null && remoteCourses.length > 0) {
           const remoteCourseIds = new Set(remoteCourses.map((rc) => rc.id));
           const localCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES).filter(
             (c) => !deletedSet.has(c.id)
@@ -5770,9 +5735,11 @@ export class ClassroomDB {
             });
           });
           const merged = this.sortCoursesByCustomOrder(Array.from(courseMap.values()));
-          if (JSON.stringify(merged) !== prevJson) {
+          if (merged.length > 0) {
             this.setItem(STORAGE_KEYS.COURSES, merged);
-            updated = true;
+            if (JSON.stringify(merged) !== prevJson || localCourses.length === 0) {
+              updated = true;
+            }
           }
         }
 
@@ -6213,6 +6180,12 @@ export class ClassroomDB {
             this.recordDeletedUserMeta(newlyDeletedUsernames, newlyDeletedEmails);
           }
           updated = true;
+        }
+
+        // Also sync Book Deliveries and Digital Library items in background on full pulls
+        if (!onlyProfiles && !targetTables && loggedUser) {
+          this.syncBookDeliveriesFromCloud(force).catch(() => false);
+          this.syncLibraryFromCloud(undefined, force).catch(() => false);
         }
 
         return updated;
@@ -6955,11 +6928,16 @@ export class ClassroomDB {
     if (!force && now - this.lastAttendanceSyncAt < 1_500) {
       return false;
     }
-    if (force && now - this.lastAttendanceSyncAt < 250 && !this.activeAttendanceSyncPromise) {
-      return false;
-    }
     if (this.activeAttendanceSyncPromise) {
-      return this.activeAttendanceSyncPromise;
+      if (force) {
+        try {
+          await this.activeAttendanceSyncPromise;
+        } catch {
+          // ignore
+        }
+      } else {
+        return this.activeAttendanceSyncPromise;
+      }
     }
     this.lastAttendanceSyncAt = now;
     this.activeAttendanceSyncPromise = (async () => {
@@ -6980,27 +6958,9 @@ export class ClassroomDB {
             ? enrolledIdsForStudent
             : undefined;
 
-        const currentAttendance = this.getItem<AttendanceSession[]>(
-          STORAGE_KEYS.ATTENDANCE,
-          INITIAL_ATTENDANCE_SESSIONS
-        ).filter((att) => !deletedSet.has(att.id));
-        const knownAttendanceMap = new Map<
-          string,
-          { isOpen: boolean; statusUpdatedAtMs?: number; records: Record<string, AttendanceRecord> }
-        >();
-        currentAttendance.forEach((att) => {
-          if (att.id) {
-            knownAttendanceMap.set(att.id, {
-              isOpen: Boolean(att.isOpen),
-              statusUpdatedAtMs: att.statusUpdatedAtMs,
-              records: att.records || {},
-            });
-          }
-        });
-
         const remoteAttendance = await SupabaseService.getRemoteAttendanceSessions(
           studentScopedCourseIds,
-          knownAttendanceMap,
+          undefined,
           force,
           loggedUser?.role === 'student' ? loggedUser.id : undefined
         );
@@ -7150,11 +7110,16 @@ export class ClassroomDB {
     if (!force && now - this.lastPrivateNoteSyncAt < 15_000) {
       return false;
     }
-    if (force && now - this.lastPrivateNoteSyncAt < 1_500 && !this.activePrivateNoteSyncPromise) {
-      return false;
-    }
     if (this.activePrivateNoteSyncPromise) {
-      return this.activePrivateNoteSyncPromise;
+      if (force) {
+        try {
+          await this.activePrivateNoteSyncPromise;
+        } catch {
+          // ignore
+        }
+      } else {
+        return this.activePrivateNoteSyncPromise;
+      }
     }
     this.lastPrivateNoteSyncAt = now;
     this.activePrivateNoteSyncPromise = (async () => {

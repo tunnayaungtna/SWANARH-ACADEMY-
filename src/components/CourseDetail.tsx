@@ -65,6 +65,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
   const [tabHistory, setTabHistory] = useState<ClassroomTab[]>([initialTab]);
   const activeTab = tabHistory[tabHistory.length - 1] || 'stream';
   const [, setLiveTick] = useState(0);
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const [liveStatusToast, setLiveStatusToast] = useState<{
     type: 'opened' | 'closed' | 'checked_in';
     message: string;
@@ -76,7 +77,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
     }
   }, [initialTab, course.id]);
 
-  // Instant Realtime WebSocket + fast 5s delta attendance sync while inside classroom
+  // Fetch fresh data from Supabase when opening a course; keep background backup timers only for admin/co_admin
   useEffect(() => {
     let mounted = true;
     let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -135,63 +136,61 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
       }
     };
 
+    // Always fetch fresh data directly from Supabase across all tabs when opening a course
     syncCourseLiveState(true);
-    ClassroomDB.syncQuizzesFromCloud(true).then((changed) => {
-      if (mounted && changed) {
+    ClassroomDB.syncQuizzesFromCloud(true).then(() => {
+      if (mounted) {
         setLiveTick((t) => t + 1);
         onRefresh();
       }
     });
-    ClassroomDB.syncPrivateNotesFromCloud(true).then((changed) => {
-      if (mounted && changed) {
+    ClassroomDB.syncPrivateNotesFromCloud(true).then(() => {
+      if (mounted) {
+        setLiveTick((t) => t + 1);
+        onRefresh();
+      }
+    });
+    ClassroomDB.syncBookDeliveriesFromCloud(true).then(() => {
+      if (mounted) {
+        setLiveTick((t) => t + 1);
+        onRefresh();
+      }
+    });
+    ClassroomDB.syncLibraryFromCloud(course.id, true).then(() => {
+      if (mounted) {
         setLiveTick((t) => t + 1);
         onRefresh();
       }
     });
     ClassroomDB.pullFromSupabase({
       force: true,
-      tables: ['posts', 'courses', 'notifications'],
-    }).then((changed) => {
-      if (mounted && changed) {
+      tables: ['posts', 'courses', 'profiles', 'assignments', 'quizzes', 'attendance', 'notifications'],
+    }).then(() => {
+      if (mounted) {
         setLiveTick((t) => t + 1);
         onRefresh();
       }
     });
 
-    const attTimer = setInterval(() => syncCourseLiveState(false), 12_000);
-    const streamTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        ClassroomDB.pullFromSupabase({
-          force: true,
-          tables: ['posts', 'courses', 'notifications'],
-        }).then((changed) => {
-          if (mounted && changed) {
-            setLiveTick((t) => t + 1);
-            onRefresh();
-          }
-        });
-      }
-    }, 15_000);
-    const quizTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        ClassroomDB.syncQuizzesFromCloud(true).then((changed) => {
-          if (mounted && changed) {
-            setLiveTick((t) => t + 1);
-            onRefresh();
-          }
-        });
-      }
-    }, 20_000);
-    const notesTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        ClassroomDB.syncPrivateNotesFromCloud(true).then((changed) => {
-          if (mounted && changed) {
-            setLiveTick((t) => t + 1);
-            onRefresh();
-          }
-        });
-      }
-    }, 25_000);
+    // For students, do NOT run background timers across all tabs (Exam & Attendance tabs run their own 45-60s jittered auto-refresh).
+    // Keep backup timers here only for Admin / Co-Admin accounts.
+    let adminBackupTimer: ReturnType<typeof setInterval> | null = null;
+    if (currentUser.role !== 'student') {
+      adminBackupTimer = setInterval(() => {
+        if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+          syncCourseLiveState(false);
+          ClassroomDB.pullFromSupabase({
+            force: true,
+            tables: ['posts', 'courses', 'notifications'],
+          }).then((changed) => {
+            if (mounted && changed) {
+              setLiveTick((t) => t + 1);
+              onRefresh();
+            }
+          });
+        }
+      }, 45_000);
+    }
 
     const handleCheckInSyncState = () => {
       if (!mounted) return;
@@ -208,10 +207,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
     return () => {
       mounted = false;
       if (toastTimer) clearTimeout(toastTimer);
-      clearInterval(attTimer);
-      clearInterval(streamTimer);
-      clearInterval(quizTimer);
-      clearInterval(notesTimer);
+      if (adminBackupTimer) clearInterval(adminBackupTimer);
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
       window.removeEventListener('attendance-checkin-sync-state', handleCheckInSyncState);
       window.removeEventListener('quiz-realtime-updated', handleRealtimeAttendanceUpdated);
@@ -221,40 +217,52 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
     };
   }, [course.id, currentUser.role]);
 
-  const handleSwitchTab = (nextTab: ClassroomTab) => {
-    if (nextTab === activeTab) return;
-    setTabHistory((prev) => [...prev, nextTab]);
-    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-      if (nextTab === 'attendance') {
+  const fetchFreshDataForTab = async (targetTab: ClassroomTab, isManualBtn: boolean = false) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (isManualBtn) {
+      setIsManualRefreshing(true);
+    }
+    try {
+      if (targetTab === 'attendance') {
         ClassroomDB.syncApprovedLeavesIntoLocalAttendance();
-        ClassroomDB.syncAttendanceFromCloud(true).then((updated) => {
-          if (updated) onRefresh();
-        });
-      } else if (nextTab === 'private_notes') {
-        ClassroomDB.syncPrivateNotesFromCloud(true).then((updated) => {
-          if (updated) onRefresh();
-        });
-      } else if (nextTab === 'quizzes') {
-        ClassroomDB.syncQuizzesFromCloud(true).then((updated) => {
-          if (updated) onRefresh();
-        });
-      } else if (nextTab === 'book_delivery') {
-        ClassroomDB.syncBookDeliveriesFromCloud(true).then((updated) => {
-          if (updated) onRefresh();
-        });
-      } else if (nextTab === 'library') {
-        ClassroomDB.syncLibraryFromCloud(course.id, true).then((updated) => {
-          if (updated) onRefresh();
+        await ClassroomDB.syncAttendanceFromCloud(true);
+      } else if (targetTab === 'private_notes') {
+        await ClassroomDB.syncPrivateNotesFromCloud(true);
+      } else if (targetTab === 'quizzes') {
+        await ClassroomDB.syncQuizzesFromCloud(true);
+      } else if (targetTab === 'book_delivery') {
+        await ClassroomDB.syncBookDeliveriesFromCloud(true);
+      } else if (targetTab === 'library') {
+        await ClassroomDB.syncLibraryFromCloud(course.id, true);
+      } else if (targetTab === 'people') {
+        await ClassroomDB.pullFromSupabase({
+          force: true,
+          tables: ['profiles', 'courses'],
         });
       } else {
-        ClassroomDB.syncAttendanceFromCloud(true).then((attUpdated) => {
-          if (attUpdated) onRefresh();
-        });
-        ClassroomDB.pullFromSupabase({ force: true, background: true }).then((updated) => {
-          if (updated) onRefresh();
-        });
+        await Promise.all([
+          ClassroomDB.syncAttendanceFromCloud(true),
+          ClassroomDB.pullFromSupabase({
+            force: true,
+            tables: ['posts', 'courses', 'notifications'],
+          }),
+        ]);
+      }
+      setLiveTick((t) => t + 1);
+      onRefresh();
+      window.dispatchEvent(new CustomEvent('classroom-realtime-sync'));
+    } finally {
+      if (isManualBtn) {
+        setTimeout(() => setIsManualRefreshing(false), 350);
       }
     }
+  };
+
+  const handleSwitchTab = (nextTab: ClassroomTab) => {
+    if (nextTab !== activeTab) {
+      setTabHistory((prev) => [...prev, nextTab]);
+    }
+    void fetchFreshDataForTab(nextTab, false);
   };
 
   // Step back through visited tabs when mobile Back button is pressed
@@ -457,7 +465,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
             </div>
           </div>
 
-          {/* Right Quick Telemetry Strip (Instructor & Live Attendance Status) */}
+          {/* Right Quick Telemetry Strip (Instructor, Manual Refresh & Live Attendance Status) */}
           <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap self-start md:self-center shrink-0">
             <div className="neu-inset-sm px-3 py-1.5 rounded-xl flex items-center gap-2 text-xs">
               <GraduationCap className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -466,6 +474,17 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
                 {course.instructorName}
               </span>
             </div>
+
+            <button
+              type="button"
+              onClick={() => void fetchFreshDataForTab(activeTab, true)}
+              disabled={isManualRefreshing}
+              className="neu-btn px-3 py-1.5 rounded-xl text-indigo-700 dark:text-indigo-300 hover:text-indigo-600 dark:hover:text-indigo-200 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              title="Supabase Cloud မှ နောက်ဆုံးရ အချက်အလက်အသစ်များ ဆွဲယူရန် (Refresh Latest Data)"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isManualRefreshing ? 'animate-spin' : ''}`} />
+              <span>{isManualRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+            </button>
 
             {hasOpenAttendance && (
               <button

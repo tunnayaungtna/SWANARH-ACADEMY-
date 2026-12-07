@@ -97,15 +97,47 @@ export function normalizeSupabaseProjectUrl(rawUrl: string): string {
   return trimmed.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
 }
 
+const FALLBACK_SUPABASE_URL = 'https://apuyokqzskpmbnmekpyd.supabase.co';
+const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_6eYg1IuvvXOtj7e8Kf-kVg_UDPgI7Gs';
+
+function resolveValidSupabaseUrl(candidate?: string): string {
+  const normalized = normalizeSupabaseProjectUrl(candidate || '');
+  if (
+    /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(normalized) &&
+    !normalized.toLowerCase().includes('wxfassadxuxfvywvnlxs') &&
+    !normalized.toLowerCase().includes('your_supabase') &&
+    !normalized.toLowerCase().includes('placeholder')
+  ) {
+    return normalized;
+  }
+  return FALLBACK_SUPABASE_URL;
+}
+
+function resolveValidSupabaseAnonKey(candidate?: string): string {
+  const trimmed = (candidate || '').trim();
+  if (
+    trimmed.length > 20 &&
+    !trimmed.includes('mhYrcHRIdU') &&
+    !trimmed.includes('PoZ2FWjuW1D2qEk39zlWow') &&
+    !trimmed.startsWith('sb_secret_') &&
+    !trimmed.toUpperCase().includes('YOUR_SUPABASE') &&
+    !trimmed.toUpperCase().includes('PLACEHOLDER') &&
+    (trimmed.startsWith('sb_publishable_') || trimmed.startsWith('eyJ'))
+  ) {
+    return trimmed;
+  }
+  return FALLBACK_SUPABASE_ANON_KEY;
+}
+
+const resolvedDefaultUrl = resolveValidSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
+const resolvedDefaultKey = resolveValidSupabaseAnonKey(
+  import.meta.env.VITE_SUPABASE_ANON_KEY || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+);
+
 export const DEFAULT_SUPABASE_CONFIG = {
-  url: normalizeSupabaseProjectUrl(
-    import.meta.env.VITE_SUPABASE_URL || 'https://apuyokqzskpmbnmekpyd.supabase.co'
-  ),
-  publishableKey:
-    import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_6eYg1IuvvXOtj7e8Kf-kVg_UDPgI7Gs',
-  jwksUrl:
-    import.meta.env.VITE_SUPABASE_JWKS_URL ||
-    'https://apuyokqzskpmbnmekpyd.supabase.co/auth/v1/.well-known/jwks.json',
+  url: resolvedDefaultUrl,
+  publishableKey: resolvedDefaultKey,
+  jwksUrl: `${resolvedDefaultUrl}/auth/v1/.well-known/jwks.json`,
 };
 
 function loadInitialSupabaseConfig(): {
@@ -122,13 +154,22 @@ function loadInitialSupabaseConfig(): {
         const parsed = JSON.parse(raw) as { url?: string; publishableKey?: string };
         const cleanUrl = normalizeSupabaseProjectUrl(parsed.url || '');
         const cleanKey = (parsed.publishableKey || '').trim();
-        if (/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(cleanUrl) && cleanKey.length > 15) {
+        if (
+          /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(cleanUrl) &&
+          !cleanUrl.toLowerCase().includes('wxfassadxuxfvywvnlxs') &&
+          !cleanUrl.toLowerCase().includes('your_supabase') &&
+          cleanKey.length > 20 &&
+          !cleanKey.includes('mhYrcHRIdU') &&
+          !cleanKey.startsWith('sb_secret_') &&
+          (cleanKey.startsWith('sb_publishable_') || cleanKey.startsWith('eyJ'))
+        ) {
           return {
             url: cleanUrl,
             publishableKey: cleanKey,
             jwksUrl: `${cleanUrl}/auth/v1/.well-known/jwks.json`,
           };
         }
+        localStorage.removeItem(CUSTOM_SUPABASE_CONFIG_STORAGE_KEY);
       }
     } catch {
       // ignore
@@ -150,10 +191,12 @@ type AutoRouteType = 'direct' | 'same_origin_proxy' | 'sg_cloud_relay';
 let activeWinningRoute: AutoRouteType | null = null;
 let activeWinningRouteTimestamp = 0;
 const ROUTE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
-const WINNING_ROUTE_STORAGE_KEY = 'classroom_winning_route_v1';
+const WINNING_ROUTE_STORAGE_KEY = 'classroom_winning_route_v3';
 
 if (typeof window !== 'undefined') {
   try {
+    sessionStorage.removeItem('classroom_winning_route_v1');
+    sessionStorage.removeItem('classroom_winning_route_v2');
     const savedRoute = sessionStorage.getItem(WINNING_ROUTE_STORAGE_KEY) as AutoRouteType | null;
     if (
       savedRoute === 'direct' ||
@@ -174,6 +217,18 @@ function saveWinningRoute(route: AutoRouteType): void {
   if (typeof window !== 'undefined') {
     try {
       sessionStorage.setItem(WINNING_ROUTE_STORAGE_KEY, route);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function clearWinningRoute(): void {
+  activeWinningRoute = null;
+  activeWinningRouteTimestamp = 0;
+  if (typeof window !== 'undefined') {
+    try {
+      sessionStorage.removeItem(WINNING_ROUTE_STORAGE_KEY);
     } catch {
       // ignore
     }
@@ -270,13 +325,29 @@ async function fetchSingleRouteWithTimeout(
       cache: 'no-store',
       signal: controller.signal,
     });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (
       res.status === 429 ||
       res.status === 502 ||
       res.status === 503 ||
-      res.status === 504
+      res.status === 504 ||
+      contentType.includes('text/html')
     ) {
-      throw new Error(`Upstream status ${res.status}`);
+      throw new Error(
+        contentType.includes('text/html')
+          ? 'Upstream returned HTML interstitial instead of JSON'
+          : `Upstream status ${res.status}`
+      );
+    }
+    if (!contentType.includes('application/json') && res.status !== 204) {
+      const preview = (await res.clone().text()).trim().slice(0, 120).toLowerCase();
+      if (
+        preview.startsWith('<!doctype') ||
+        preview.startsWith('<html') ||
+        preview.includes('starting server')
+      ) {
+        throw new Error('Upstream returned HTML body instead of JSON');
+      }
     }
     return res;
   } finally {
@@ -290,9 +361,8 @@ async function fetchSingleRouteWithTimeout(
 /**
  * 100% Automatic Zero-Touch Multi-Route Fetch Engine:
  * - Requires zero user actions, buttons, or VPNs.
- * - When a user in Myanmar or abroad connects, it automatically races Direct Cloud and the
- *   Singapore VPN-Free Relay in the background if no winning route is cached yet (or if the primary route stalls >1.4s),
- *   locking onto whichever path responds fastest on the user's ISP.
+ * - Remembers the fastest working route (direct, same_origin_proxy, or sg_cloud_relay) after verifying JSON response.
+ * - If a cached route ever returns an HTML interstitial or fails, immediately clears the route cache and fails over.
  */
 const geoResilientSupabaseFetch: typeof fetch = async (input, init) => {
   const rawUrl =
@@ -318,32 +388,42 @@ const geoResilientSupabaseFetch: typeof fetch = async (input, init) => {
     now - activeWinningRouteTimestamp < ROUTE_CACHE_TTL_MS &&
     baseCandidates.includes(activeWinningRoute);
 
-  // Sequential primary -> backup failover (never fires duplicate parallel requests to Supabase!)
-  const primaryRoute =
-    hasValidCachedWinner && activeWinningRoute ? activeWinningRoute : baseCandidates[0];
-  const backupRoute = baseCandidates.find((r) => r !== primaryRoute) || 'direct';
+  const primaryRoute: AutoRouteType =
+    hasValidCachedWinner && activeWinningRoute ? activeWinningRoute : 'direct';
+  const backupRoute: AutoRouteType =
+    baseCandidates.find((r) => r !== primaryRoute) || 'direct';
+  const primaryTimeoutMs = hasValidCachedWinner ? 4500 : 1800;
 
   try {
     const primaryUrl = buildRouteUrl(rawUrl, primaryRoute);
     const res = await fetchSingleRouteWithTimeout(
       primaryUrl,
       applyActiveProjectHeaders(init, primaryRoute),
-      hasValidCachedWinner ? 4500 : 3200
+      primaryTimeoutMs
     );
-    if (primaryRoute === 'same_origin_proxy' && (res.status === 404 || res.status === 405)) {
-      throw new Error('Same-origin proxy not mounted');
-    }
     saveWinningRoute(primaryRoute);
     return res;
   } catch {
-    const backupUrl = buildRouteUrl(rawUrl, backupRoute);
-    const backupRes = await fetchSingleRouteWithTimeout(
-      backupUrl,
-      applyActiveProjectHeaders(init, backupRoute),
-      8000
-    );
-    saveWinningRoute(backupRoute);
-    return backupRes;
+    clearWinningRoute();
+    try {
+      const backupUrl = buildRouteUrl(rawUrl, backupRoute);
+      const backupRes = await fetchSingleRouteWithTimeout(
+        backupUrl,
+        applyActiveProjectHeaders(init, backupRoute),
+        5500
+      );
+      saveWinningRoute(backupRoute);
+      return backupRes;
+    } catch {
+      const directUrl = buildRouteUrl(rawUrl, 'direct');
+      const directRes = await fetchSingleRouteWithTimeout(
+        directUrl,
+        applyActiveProjectHeaders(init, 'direct'),
+        8000
+      );
+      saveWinningRoute('direct');
+      return directRes;
+    }
   }
 };
 
@@ -1501,14 +1581,20 @@ export class SupabaseService {
         });
       }
     }
-    // Never open a Supabase Realtime WebSocket connection on the logged-out Login screen!
+    // Never open a Supabase Realtime WebSocket connection on the logged-out Login screen
+    // OR for student accounts (keep Realtime WebSocket strictly for admin and co_admin to respect 500-connection limit)!
     const activeRole = this.getLoggedUserRole();
-    if (!activeRole) return;
+    if (!activeRole || activeRole === 'student') {
+      if (this.activeRealtimeChannel) {
+        this.pauseRealtimeConnection();
+      }
+      return;
+    }
     if (this.activeRealtimeChannel && this.activeRealtimeChannelRole !== activeRole) {
       this.pauseRealtimeConnection();
     }
     if (this.activeRealtimeChannel) return;
-    const isStudentRole = activeRole === 'student';
+    const isStudentRole = false;
     try {
       this.isRealtimeChannelSubscribed = false;
       this.activeRealtimeChannelRole = activeRole;
@@ -1954,7 +2040,9 @@ export class SupabaseService {
     onChange: (users: OnlinePresenceUser[]) => void
   ): () => void {
     this.presenceListeners.add(onChange);
-    this.ensureRealtimeChannel();
+    if (this.getLoggedUserRole() !== 'student') {
+      this.ensureRealtimeChannel();
+    }
     onChange(this.getOnlinePresenceUsers());
     return () => {
       this.presenceListeners.delete(onChange);
@@ -2016,7 +2104,9 @@ export class SupabaseService {
 
     this.localPresencePayload = payload;
     this.onlinePresenceMap.set(user.id, payload);
-    this.ensureRealtimeChannel();
+    if (user.role !== 'student') {
+      this.ensureRealtimeChannel();
+    }
 
     try {
       this.localBroadcastChannel?.postMessage({ presenceUser: payload });
@@ -2024,7 +2114,7 @@ export class SupabaseService {
       // ignore
     }
 
-    if (this.activeRealtimeChannel && this.isRealtimeChannelSubscribed) {
+    if (user.role !== 'student' && this.activeRealtimeChannel && this.isRealtimeChannelSubscribed) {
       try {
         this.activeRealtimeChannel.track(payload).catch(() => {});
       } catch {
@@ -2260,7 +2350,6 @@ export class SupabaseService {
     }
   ): void {
     if (typeof window === 'undefined') return;
-    this.ensureRealtimeChannel();
     const immediateLocalPayload = {
       kind,
       ts: Date.now(),
@@ -2285,19 +2374,12 @@ export class SupabaseService {
     }
 
     const currentRole = this.getLoggedUserRole();
-    if (!currentRole) {
-      return;
-    }
-
     // STOP REALTIME STORM FOR 500+ STUDENTS:
-    // When a student checks in to attendance or submits a quiz/assignment, do NOT broadcast over WebSocket to all 500 peers!
-    // (Teachers receive updates via their postgres_changes subscription; same-browser student tabs already updated via localBroadcastChannel above.)
-    if (
-      currentRole === 'student' &&
-      (kind === 'attendance_checkin' || kind === 'quiz_submission' || kind === 'submission')
-    ) {
+    // Students never open or broadcast over Supabase Realtime WebSockets (teachers receive live DB updates via postgres_changes).
+    if (!currentRole || currentRole === 'student') {
       return;
     }
+    this.ensureRealtimeChannel();
 
     // Coalesce rapid micro-bursts within 15-30ms while sending every user action immediately
     this.pendingOutboundKinds.add(kind);
@@ -3220,10 +3302,8 @@ export class SupabaseService {
       isStudentLite ? `profiles:student:${options?.currentUserId}` : 'profiles:all'
     }:${useAvatarLite ? 'lite' : 'full'}`;
 
-    if (!skipDedupe) {
-      const cached = this.getCachedQuery<User[]>(cacheKey);
-      if (cached) return cached;
-    }
+    // Cloud-First: bypass clientQueryCache so profile reads are always fresh from Supabase
+    this.invalidateClientCache('profiles');
 
     const fetcher = async () => {
       try {
@@ -3374,7 +3454,6 @@ export class SupabaseService {
         if (avatarCacheChanged) {
           this.persistAssetCache();
         }
-        this.setCachedQuery(cacheKey, mapped, isStudentLite ? 120_000 : 90_000);
         return mapped;
       } catch {
         return null;
@@ -3403,79 +3482,86 @@ export class SupabaseService {
         if (k && v) mergedBanners.set(k, v);
       });
     }
-    const useLiteColumns = mergedBanners.size > 0;
-    const cacheKey = useLiteColumns ? 'courses:lite' : 'courses:all';
-    if (!forceRefresh) {
-      const cached = this.getCachedQuery<Course[]>(cacheKey);
-      if (cached) return cached;
+    const cacheKey = 'courses:all';
+    this.invalidateClientCache('courses');
+    if (forceRefresh) {
+      this.inflightGetRequests.delete(cacheKey);
     }
 
     return this.dedupeGet(cacheKey, async () => {
       try {
-        const selectCols = useLiteColumns
-          ? 'id,code,title,section,batch,description,instructor_name,instructor_email,theme_color,enrolled_student_ids,total_lessons,total_assignments,total_quizzes,created_at'
-          : 'id,code,title,section,batch,description,instructor_name,instructor_email,banner_image,theme_color,enrolled_student_ids,total_lessons,total_assignments,total_quizzes,created_at';
+        const selectCols =
+          'id,code,title,section,batch,description,instructor_name,instructor_email,banner_image,theme_color,enrolled_student_ids,total_lessons,total_assignments,total_quizzes,created_at';
 
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from('courses')
           .select(selectCols)
           .limit(200);
 
+        if (error) {
+          const fallback = await supabase.from('courses').select('*').limit(200);
+          data = fallback.data as typeof data;
+          error = fallback.error;
+        }
+
         if (error || !data) {
+          try {
+            const directRes = await fetch(
+              `${SUPABASE_CONFIG.url.replace(/\/+$/, '')}/rest/v1/courses?select=*&limit=200`,
+              {
+                headers: {
+                  apikey: SUPABASE_CONFIG.publishableKey,
+                  Authorization: `Bearer ${SUPABASE_CONFIG.publishableKey}`,
+                },
+                cache: 'no-store',
+              }
+            );
+            const ct = (directRes.headers.get('content-type') || '').toLowerCase();
+            if (directRes.ok && ct.includes('application/json')) {
+              const directJson = await directRes.json();
+              if (Array.isArray(directJson)) {
+                data = directJson as typeof data;
+                error = null;
+                saveWinningRoute('direct');
+              }
+            }
+          } catch {
+            // ignore direct retry error
+          }
+        }
+
+        if (error || !data) {
+          if (error) {
+            const rawMsg = String(error.message || error.code || 'Query Error');
+            const isHtmlInterstitial =
+              rawMsg.toLowerCase().includes('<!doctype html') ||
+              rawMsg.toLowerCase().includes('<html');
+            if (!isHtmlInterstitial) {
+              console.warn('[SupabaseService.getRemoteCourses] Failed to fetch courses:', rawMsg);
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(
+                  new CustomEvent('classroom-sync-error', {
+                    detail: {
+                      message: `⚠️ Cloud Sync သတိပေးချက်: သင်တန်းစာရင်း (Courses) ရယူရာတွင် အခက်အခဲရှိနေပါသည် (${rawMsg.slice(
+                        0,
+                        120
+                      )})။`,
+                    },
+                  })
+                );
+              }
+            }
+          }
           return null;
         }
 
         const rows = data as unknown as Record<string, unknown>[];
-        const fetchedBannerMap = new Map<string, string>();
         let bannerCacheChanged = false;
-
-        if (useLiteColumns) {
-          const idsNeedingBanner: string[] = [];
-          for (const row of rows) {
-            const cId = String(row.id || '');
-            const rawLocalBanner = mergedBanners.get(cId);
-            const localBanner = rawLocalBanner
-              ? resolveCourseBannerUrl(rawLocalBanner, DEFAULT_FALLBACK_BANNER)
-              : '';
-            const decodedTheme = decodeCourseThemeAndOrder(row.theme_color as string | null);
-            const remoteBannerLen = decodedTheme.bannerLen;
-            const remoteBannerHash = decodedTheme.bannerHash;
-            const localBannerHash = localBanner ? computeFastStringHash(localBanner) : '';
-            if (
-              !localBanner ||
-              (remoteBannerLen && remoteBannerLen !== localBanner.length) ||
-              (remoteBannerHash && remoteBannerHash !== '0' && remoteBannerHash !== localBannerHash)
-            ) {
-              idsNeedingBanner.push(cId);
-            } else {
-              this.recordCacheHit(localBanner.length);
-            }
-          }
-          if (idsNeedingBanner.length > 0) {
-            const { data: bannerRows } = await supabase
-              .from('courses')
-              .select('id,banner_image')
-              .in('id', idsNeedingBanner);
-            if (Array.isArray(bannerRows)) {
-              bannerRows.forEach((br) => {
-                if (br.id && br.banner_image) {
-                  const bStr = resolveCourseBannerUrl(
-                    String(br.banner_image),
-                    DEFAULT_FALLBACK_BANNER
-                  );
-                  fetchedBannerMap.set(String(br.id), bStr);
-                  this.cachedCourseBanners.set(String(br.id), bStr);
-                  bannerCacheChanged = true;
-                }
-              });
-            }
-          }
-        }
 
         const mappedCourses = rows.map((row) => {
           const cId = String(row.id || '');
           const rawBanner = String(
-            row.banner_image || fetchedBannerMap.get(cId) || mergedBanners.get(cId) || ''
+            row.banner_image || mergedBanners.get(cId) || ''
           );
           const resolvedBanner = resolveCourseBannerUrl(rawBanner, DEFAULT_FALLBACK_BANNER);
 
@@ -3513,9 +3599,9 @@ export class SupabaseService {
         if (bannerCacheChanged) {
           this.persistAssetCache();
         }
-        this.setCachedQuery(cacheKey, mappedCourses, 90_000);
         return mappedCourses;
-      } catch {
+      } catch (err) {
+        console.warn('[SupabaseService.getRemoteCourses] Unexpected error:', err);
         return null;
       }
     });
@@ -3546,26 +3632,24 @@ export class SupabaseService {
     if (courseIds && courseIds.length === 0) {
       return [];
     }
-    const useDeltaPosts = Boolean(knownPosts && knownPosts.size > 0);
+    // Cloud-First: bypass clientQueryCache and remove knownPosts delta-skip logic so attachments and content are never stale (#attachment)
     const scopeKey = `${
       courseIds && courseIds.length > 0 ? courseIds.slice().sort().join(',') : 'all'
-    }:${useDeltaPosts ? 'delta' : 'full'}`;
+    }:full`;
     const cacheKey = `posts:${scopeKey}`;
-    if (!forceRefresh) {
-      const cached = this.getCachedQuery<CoursePost[]>(cacheKey);
-      if (cached) return cached;
+    this.invalidateClientCache('posts');
+    if (forceRefresh) {
+      this.inflightGetRequests.delete(cacheKey);
     }
 
     return this.dedupeGet(cacheKey, async () => {
       try {
-        const liteCols =
-          'id,course_id,author_id,author_name,title,post_type,attachments,likes,created_at';
         const fullColsNoAvatar =
           'id,course_id,author_id,author_name,title,content,post_type,attachments,likes,comments,created_at';
 
         let query = supabase
           .from('posts')
-          .select(useDeltaPosts ? liteCols : fullColsNoAvatar)
+          .select(fullColsNoAvatar)
           .order('created_at', { ascending: false })
           .limit(80);
 
@@ -3577,77 +3661,6 @@ export class SupabaseService {
         if (error || !data) return null;
 
         const rows = data as unknown as Record<string, unknown>[];
-        const fetchedBodyMap = new Map<
-          string,
-          { content: string; comments: Record<string, unknown>[] }
-        >();
-
-        if (useDeltaPosts && knownPosts) {
-          const idsNeedingBody: string[] = [];
-          for (const row of rows) {
-            const pId = String(row.id || '');
-            const localPost = knownPosts.get(pId);
-            if (!localPost) {
-              idsNeedingBody.push(pId);
-              continue;
-            }
-            const rawAtt = Array.isArray(row.attachments) ? row.attachments : [];
-            let rowMeta: Record<string, unknown> = {};
-            for (const att of rawAtt) {
-              if (att && att.id === '__post_meta__' && typeof att.url === 'string') {
-                try {
-                  rowMeta = JSON.parse(att.url) as Record<string, unknown>;
-                } catch {
-                  // ignore
-                }
-              }
-            }
-            const remoteTitle = String(row.title || '');
-            const remoteCommentCount =
-              typeof rowMeta.commentCount === 'number' ? rowMeta.commentCount : undefined;
-            const remoteContentLen =
-              typeof rowMeta.contentLen === 'number' ? rowMeta.contentLen : undefined;
-            const remoteSig = typeof rowMeta.sig === 'string' ? rowMeta.sig : undefined;
-            const localSig =
-              localPost.sig ||
-              this.computePostSignature(
-                localPost.content || '',
-                localPost.comments || [],
-                localPost.isPinned,
-                localPost.pinOrder
-              );
-
-            if (
-              localPost.title !== remoteTitle ||
-              (remoteSig !== undefined && remoteSig !== localSig) ||
-              (remoteCommentCount !== undefined &&
-                remoteCommentCount !== (localPost.comments?.length || 0)) ||
-              (remoteContentLen !== undefined &&
-                remoteContentLen !== (localPost.content?.length || 0))
-            ) {
-              idsNeedingBody.push(pId);
-            }
-          }
-
-          if (idsNeedingBody.length > 0) {
-            const { data: bodyRows } = await supabase
-              .from('posts')
-              .select('id,content,comments')
-              .in('id', idsNeedingBody);
-            if (Array.isArray(bodyRows)) {
-              bodyRows.forEach((br) => {
-                if (br.id) {
-                  fetchedBodyMap.set(String(br.id), {
-                    content: String(br.content || ''),
-                    comments: Array.isArray(br.comments)
-                      ? (br.comments as Record<string, unknown>[])
-                      : [],
-                  });
-                }
-              });
-            }
-          }
-        }
 
         const mappedPosts = rows.map((row) => {
           const pId = String(row.id || '');
@@ -3701,20 +3714,10 @@ export class SupabaseService {
               ? metaObj.pinOrder
               : undefined;
 
-          const fetchedBody = fetchedBodyMap.get(pId);
-          const localCachedPost = knownPosts?.get(pId);
-          const resolvedContent =
-            row.content !== undefined
-              ? String(row.content || '')
-              : fetchedBody
-              ? fetchedBody.content
-              : localCachedPost?.content || '';
-
+          const resolvedContent = String(row.content || '');
           const rawCommentsSource = Array.isArray(row.comments)
             ? (row.comments as Record<string, unknown>[])
-            : fetchedBody
-            ? fetchedBody.comments
-            : (localCachedPost?.comments as unknown as Record<string, unknown>[]) || [];
+            : [];
 
           const comments = rawCommentsSource.map((cm: Record<string, unknown>) => ({
             ...cm,
@@ -3771,7 +3774,6 @@ export class SupabaseService {
             comments: comments as CoursePost['comments'],
           };
         });
-        this.setCachedQuery(cacheKey, mappedPosts, 45_000);
         return mappedPosts;
       } catch {
         return null;
@@ -3986,12 +3988,10 @@ export class SupabaseService {
    * Fetch all quizzes from Supabase (with fast 8-second Client-Side Cache TTL so exam open/close updates never lag)
    */
   static async getRemoteQuizzes(forceRefresh: boolean = false): Promise<Quiz[] | null> {
+    // Cloud-First: bypass clientQueryCache so quiz/exam isOpen state and questions are always 100% fresh from Supabase
+    this.invalidateClientCache('quizzes');
     if (forceRefresh) {
-      this.invalidateClientCache('quizzes');
       this.inflightGetRequests.delete('quizzes:all');
-    } else {
-      const cached = this.getCachedQuery<Quiz[]>('quizzes:all');
-      if (cached) return cached;
     }
     return this.dedupeGet('quizzes:all', async () => {
       try {
@@ -4005,7 +4005,6 @@ export class SupabaseService {
         const mapped: Quiz[] = data.map((row) =>
           this.decodeQuizRow(row as unknown as Record<string, unknown>)
         );
-        this.setCachedQuery('quizzes:all', mapped, 12_000);
         return mapped;
       } catch {
         return null;
@@ -4144,28 +4143,24 @@ export class SupabaseService {
     if (courseIds && courseIds.length === 0) {
       return [];
     }
-    const useDeltaRecords = Boolean(knownSessions && knownSessions.size > 0);
+    // Cloud-First: bypass clientQueryCache and remove knownSessions delta-skip logic so attendance isOpen and records are always fresh
     const scopeKey = `${
       courseIds && courseIds.length > 0 ? courseIds.slice().sort().join(',') : 'all'
-    }:${useDeltaRecords ? 'delta' : 'full'}:${forStudentId || 'inst'}`;
+    }:full:${forStudentId || 'inst'}`;
     const cacheKey = `attendance:${scopeKey}`;
+    this.invalidateClientCache('attendance');
     if (forceRefresh) {
-      this.invalidateClientCache('attendance');
       for (const k of Array.from(this.inflightGetRequests.keys())) {
         if (k.startsWith('attendance:')) {
           this.inflightGetRequests.delete(k);
         }
       }
-    } else {
-      const cached = this.getCachedQuery<AttendanceSession[]>(cacheKey);
-      if (cached) return cached;
     }
 
     return this.dedupeGet(cacheKey, async () => {
       try {
-        const selectCols = useDeltaRecords
-          ? 'id,course_id,date,display_date,title,is_open,opened_by,created_at'
-          : 'id,course_id,date,display_date,title,is_open,opened_by,records,created_at';
+        const selectCols =
+          'id,course_id,date,display_date,title,is_open,opened_by,records,created_at';
 
         // Order by is_open DESC first so any currently OPEN attendance session is guaranteed to be at the top,
         // followed by date DESC and created_at DESC!
@@ -4185,69 +4180,6 @@ export class SupabaseService {
         if (error || !data) return null;
 
         const rows = data as unknown as Record<string, unknown>[];
-        const fetchedRecordsById = new Map<string, Record<string, AttendanceRecord>>();
-
-        if (useDeltaRecords && knownSessions) {
-          const idsNeedingRecords: string[] = [];
-          for (const row of rows) {
-            const sId = String(row.id || '');
-            const decodedState = decodeAttendanceOpenedBy(
-              row.opened_by as string | null,
-              row.is_open
-            );
-            const rowIsOpen = Boolean(row.is_open) && decodedState.isOpen;
-            const localKnown = knownSessions.get(sId);
-            const localRecObj = localKnown?.records || {};
-            const localRecCount = Object.keys(localRecObj).length;
-            const localRecHash = computeFastStringHash(JSON.stringify(localRecObj));
-            const studentAlreadyCheckedInLocally = Boolean(
-              forStudentId && localRecObj[forStudentId]
-            );
-
-            // Fetch full `records` JSONB ONLY if:
-            // 1. Session is not in local storage yet (`!localKnown`)
-            // 2. Session's Open/Close state (`isOpen`) changed
-            // 3. Session's `statusUpdatedAtMs` timestamp changed (Instructor opened/closed or marked a student)
-            // 4. `recordHash` or `recordCount` changed
-            if (
-              !localKnown ||
-              localKnown.isOpen !== rowIsOpen ||
-              (decodedState.statusUpdatedAtMs &&
-                localKnown.statusUpdatedAtMs !== decodedState.statusUpdatedAtMs) ||
-              (!studentAlreadyCheckedInLocally &&
-                decodedState.recordCount !== undefined &&
-                localRecCount !== decodedState.recordCount) ||
-              (decodedState.recordHash !== undefined &&
-                localRecHash !== decodedState.recordHash) ||
-              (rowIsOpen && !decodedState.statusUpdatedAtMs)
-            ) {
-              idsNeedingRecords.push(sId);
-            }
-          }
-
-          if (idsNeedingRecords.length > 0) {
-            const { data: recRows } = await supabase
-              .from('attendance_sessions')
-              .select('id,records')
-              .in('id', idsNeedingRecords);
-
-            if (Array.isArray(recRows)) {
-              recRows.forEach((rr) => {
-                const rawRec =
-                  rr.records && typeof rr.records === 'object'
-                    ? (rr.records as Record<string, AttendanceRecord>)
-                    : {};
-                const cleanRec: Record<string, AttendanceRecord> = {};
-                for (const [k, v] of Object.entries(rawRec)) {
-                  if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
-                    cleanRec[k] = v;
-                  }
-                }
-                fetchedRecordsById.set(String(rr.id), cleanRec);
-              });
-            }
-          }
-        }
 
         const mappedSessions = rows.map((row) => {
           const sId = String(row.id || '');
@@ -4257,18 +4189,14 @@ export class SupabaseService {
           );
           const resolvedOpenState = Boolean(row.is_open) && decodedState.isOpen;
 
-          let cleanRecords: Record<string, AttendanceRecord> = {};
-          if (fetchedRecordsById.has(sId)) {
-            cleanRecords = fetchedRecordsById.get(sId)!;
-          } else if (row.records && typeof row.records === 'object') {
+          const cleanRecords: Record<string, AttendanceRecord> = {};
+          if (row.records && typeof row.records === 'object') {
             const rawRecords = row.records as Record<string, AttendanceRecord>;
             for (const [k, v] of Object.entries(rawRecords)) {
               if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
                 cleanRecords[k] = v;
               }
             }
-          } else if (knownSessions?.has(sId)) {
-            cleanRecords = knownSessions.get(sId)!.records;
           }
 
           return {
@@ -4284,7 +4212,6 @@ export class SupabaseService {
             records: cleanRecords,
           };
         });
-        this.setCachedQuery(cacheKey, mappedSessions, 8_000);
         return mappedSessions;
       } catch {
         return null;
@@ -4748,9 +4675,10 @@ export class SupabaseService {
     const limit = options?.limit || 300;
     const cacheKey = `private_notes:${studentKey}:${courseKey}:${limit}`;
 
-    if (!options?.forceRefresh) {
-      const cached = this.getCachedQuery<PrivateNote[]>(cacheKey);
-      if (cached) return cached;
+    // Cloud-First: bypass clientQueryCache so private notes and replies are always fresh from Supabase
+    this.invalidateClientCache('private_notes');
+    if (options?.forceRefresh) {
+      this.inflightGetRequests.delete(cacheKey);
     }
 
     return this.dedupeGet(cacheKey, async () => {
@@ -4813,7 +4741,6 @@ export class SupabaseService {
         if (expiredRepliedIds.length > 0) {
           void this.purgeExpiredRepliedPrivateNotes(expiredRepliedIds);
         }
-        this.setCachedQuery(cacheKey, notes, 4_000);
         return notes;
       } catch {
         return null;

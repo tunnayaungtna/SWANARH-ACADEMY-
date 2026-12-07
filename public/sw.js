@@ -1,4 +1,4 @@
-const CACHE_NAME = 'swanarh-classroom-v22';
+const CACHE_NAME = 'swanarh-classroom-v26';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -125,19 +125,32 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
 
-  // Network-First with cache: 'no-cache' and 3.5s fast timeout for HTML navigation requests:
-  // Guarantees all users always receive the newest application deployment immediately when online,
-  // while falling back to the cached shell if offline or on a stalled mobile network.
-  if (request.mode === 'navigate' || request.destination === 'document') {
+  // Strict Network-Only for external API calls (Supabase REST/Auth) and /api/* endpoints
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/') ||
+    url.hostname.includes('supabase.co')
+  ) {
+    if (url.pathname.startsWith('/api/')) {
+      event.respondWith(fetch(request, { cache: 'no-store' }));
+    }
+    return;
+  }
+
+  // Strict Network-First for HTML navigation/documents so GitHub Pages deployments apply immediately
+  if (
+    request.mode === 'navigate' ||
+    request.destination === 'document' ||
+    url.pathname.endsWith('.html') ||
+    url.pathname === '/'
+  ) {
     event.respondWith(
-      fetchWithTimeout(request, 3500, { cache: 'no-cache' })
+      fetchWithTimeout(request, 4000, { cache: 'no-store' })
         .then((response) => {
           if (response && response.status === 200 && response.type === 'basic') {
             const cloned = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/', cloned)).catch(() => {});
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, cloned)).catch(() => {});
           }
           return response;
         })
@@ -150,26 +163,45 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never intercept JS or CSS bundles so code updates are always live
-  if (request.destination === 'script' || request.destination === 'style') {
+  // Strict Network-First for JS and CSS bundles so code/style updates apply immediately on student phones
+  if (
+    request.destination === 'script' ||
+    request.destination === 'style' ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.css')
+  ) {
+    event.respondWith(
+      fetch(request, { cache: 'no-cache' })
+        .then((response) => {
+          const ct = (response && response.headers && response.headers.get('content-type')) || '';
+          if (
+            response &&
+            response.status === 200 &&
+            response.type === 'basic' &&
+            !ct.toLowerCase().includes('text/html')
+          ) {
+            const cloned = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, cloned)).catch(() => {});
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
     return;
   }
 
-  // Cache-First with background refresh for PWA icons and manifest
+  // Network-First for static PWA icons and manifest with offline fallback
   if (PRECACHE_ASSETS.includes(url.pathname)) {
     event.respondWith(
-      caches.match(request).then((cached) => {
-        const networkFetch = fetch(request)
-          .then((response) => {
-            if (response && response.status === 200) {
-              const cloned = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, cloned)).catch(() => {});
-            }
-            return response;
-          })
-          .catch(() => cached);
-        return cached || networkFetch;
-      })
+      fetch(request, { cache: 'no-cache' })
+        .then((response) => {
+          if (response && response.status === 200) {
+            const cloned = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, cloned)).catch(() => {});
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
     );
   }
 });

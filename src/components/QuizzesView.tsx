@@ -526,15 +526,24 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
     window.addEventListener('quiz-realtime-updated', handleRealtimeSync);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        pullLatestQuizzes(false);
-      }
-    }, 15_000);
+    // Gentle staggered auto-refresh every 45–60 seconds (with random 1–5s jitter) ONLY while inside the Exam tab
+    let staggeredTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNextQuizRefresh = () => {
+      const baseMs = 45_000 + Math.floor(Math.random() * 15_001); // 45-60s
+      const jitterMs = 1_000 + Math.floor(Math.random() * 4_001); // 1-5s random jitter
+      staggeredTimer = setTimeout(() => {
+        if (!mounted) return;
+        if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+          pullLatestQuizzes(true);
+        }
+        scheduleNextQuizRefresh();
+      }, baseMs + jitterMs);
+    };
+    scheduleNextQuizRefresh();
 
     return () => {
       mounted = false;
-      clearInterval(interval);
+      if (staggeredTimer) clearTimeout(staggeredTimer);
       window.removeEventListener('classroom-realtime-sync', handleRealtimeSync);
       window.removeEventListener('quiz-realtime-updated', handleRealtimeSync);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
