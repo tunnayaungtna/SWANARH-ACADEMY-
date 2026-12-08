@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Course, User, CertificateData } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
-import { SupabaseService } from '../services/supabase';
 import { AddStudentModal } from './AddStudentModal';
 import { EditUserAccountModal } from './EditUserAccountModal';
 import {
@@ -47,15 +46,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   const [inspectReportStudent, setInspectReportStudent] = useState<User | null>(null);
   const [enrollmentStatusMessage, setEnrollmentStatusMessage] = useState<string | null>(null);
   const [searchFilter, setSearchFilter] = useState('');
-  const [onlyOnlineFilter, setOnlyOnlineFilter] = useState(false);
   const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(60);
-  const [, setPresenceTick] = useState(0);
-
-  useEffect(() => {
-    const handlePresenceChanged = () => setPresenceTick((t) => t + 1);
-    window.addEventListener('classroom-presence-updated', handlePresenceChanged);
-    return () => window.removeEventListener('classroom-presence-updated', handlePresenceChanged);
-  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -98,16 +89,8 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
     .map((id) => userByIdMap.get(id))
     .filter((u): u is User => !!u);
 
-  const onlineEnrolledStudentCount = allEnrolledStudents.filter(
-    (u) => u.id === currentUser.id || SupabaseService.isUserOnline(u.id, u.username)
-  ).length;
-
   const enrolledStudents = allEnrolledStudents
     .filter((u) => {
-      if (onlyOnlineFilter) {
-        const isOnline = u.id === currentUser.id || SupabaseService.isUserOnline(u.id, u.username);
-        if (!isOnline) return false;
-      }
       return (
         !cleanSearch ||
         u.name.toLowerCase().includes(cleanSearch) ||
@@ -220,13 +203,6 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               const canEditInstructor =
                 (currentUser.role === 'admin' || currentUser.role === 'co_admin') &&
                 (currentUser.role === 'admin' || instructor.id === currentUser.id);
-              const isInstructorOnline =
-                instructor.id === currentUser.id ||
-                SupabaseService.isUserOnline(instructor.id, instructor.username);
-              const instructorPresence = SupabaseService.getUserPresence(
-                instructor.id,
-                instructor.username
-              );
               return (
                 <div
                   key={instructor.id}
@@ -250,12 +226,6 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                           👥
                         </div>
                       )}
-                      {isInstructorOnline && (
-                        <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                          <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-500 border-2 border-white dark:border-slate-900" />
-                        </span>
-                      )}
                     </div>
                     <div>
                       <div className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 flex-wrap">
@@ -263,21 +233,10 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                         <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-md">
                           {instructor.role === 'admin' ? 'Lead Mentor (Admin)' : 'Co-Admin'}
                         </span>
-                        {isInstructorOnline && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            <span>🟢 Online Now</span>
-                          </span>
-                        )}
                       </div>
                       <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
                         {isStaff ? `@${instructor.username} · ${instructor.email}` : instructor.email}
                       </span>
-                      {isStaff && isInstructorOnline && instructorPresence?.activityLabel && (
-                        <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                          📍 လက်ရှိ: {instructorPresence.activityLabel}
-                        </div>
-                      )}
                     </div>
                   </div>
 
@@ -321,22 +280,6 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               <span className="text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400 neu-inset-sm px-2.5 py-0.5 rounded-full">
                 {course.enrolledStudentIds.length} ဦး
               </span>
-              <button
-                type="button"
-                onClick={() => setOnlyOnlineFilter((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold border transition-all cursor-pointer ${
-                  onlyOnlineFilter
-                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                    : 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
-                }`}
-                title="လက်ရှိ Online ရောက်နေသော အတန်းဖော် ကျောင်းသားများကိုသာ စစ်ထုတ်ကြည့်ရန်"
-              >
-                <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                </span>
-                <span>🟢 Online ({onlineEnrolledStudentCount} ဦး)</span>
-              </button>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               {currentUser.role === 'admin' || currentUser.role === 'co_admin'
@@ -413,12 +356,6 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               const attPct = isStaff
                 ? ClassroomDB.calculateTotalAttendancePercentage(course.id, student.id)
                 : null;
-              const isStudentOnline =
-                isSelf || SupabaseService.isUserOnline(student.id, student.username);
-              const studentPresence = SupabaseService.getUserPresence(
-                student.id,
-                student.username
-              );
 
               return (
                 <div
@@ -434,22 +371,10 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                       <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700">
                         #{idx + 1}
                       </div>
-                      {isStudentOnline && (
-                        <span className="absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                          <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 border border-white dark:border-slate-900" />
-                        </span>
-                      )}
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
                         <span className="truncate">{student.name}</span>
-                        {isStudentOnline && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 shrink-0">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            <span>🟢 Online Now</span>
-                          </span>
-                        )}
                         {student.rulesAccepted ? (
                           <span
                             className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 shrink-0"
@@ -490,11 +415,6 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
                           @{student.username}
                           {isStaff && ` · ${student.phone || ''} · ${student.email}`}
-                        </div>
-                      )}
-                      {isStaff && isStudentOnline && studentPresence?.activityLabel && (
-                        <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 truncate">
-                          📍 လက်ရှိ: {studentPresence.activityLabel}
                         </div>
                       )}
                       {isStaff && student.address && (

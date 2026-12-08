@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
-import { User, Course, CoursePost, Assignment, Quiz, StudentProgress, CertificateData, NotificationItem, OnlinePresenceUser } from './types/classroom';
+import { User, Course, CoursePost, Assignment, Quiz, StudentProgress, CertificateData, NotificationItem } from './types/classroom';
 import { ClassroomDB } from './services/storage';
 import { SupabaseService, SUPABASE_RESTORE_ALL_DATA_SQL } from './services/supabase';
 import { resolveAvatarUrl, DEFAULT_AVATAR_SVG } from './data/presetAvatars';
@@ -40,9 +40,6 @@ const DigitalIdCardModal = React.lazy(() =>
 );
 const StudyNotebookModal = React.lazy(() =>
   import('./components/StudyNotebookModal').then((m) => ({ default: m.StudyNotebookModal }))
-);
-const LiveOnlineRadarModal = React.lazy(() =>
-  import('./components/LiveOnlineRadarModal').then((m) => ({ default: m.LiveOnlineRadarModal }))
 );
 const TelegramHotlineModal = React.lazy(() =>
   import('./components/TelegramHotlineModal').then((m) => ({ default: m.TelegramHotlineModal }))
@@ -141,11 +138,7 @@ export default function App() {
   const [showDictionaryModal, setShowDictionaryModal] = useState(false);
   const [showDigitalIdCardModal, setShowDigitalIdCardModal] = useState(false);
   const [showStudyNotebookModal, setShowStudyNotebookModal] = useState(false);
-  const [showOnlineRadarModal, setShowOnlineRadarModal] = useState(false);
   const [showTelegramHotlineModal, setShowTelegramHotlineModal] = useState(false);
-  const [onlineUsers, setOnlineUsers] = useState<OnlinePresenceUser[]>(() =>
-    SupabaseService.getOnlinePresenceUsers()
-  );
   const [dictionaryInitialQuery, setDictionaryInitialQuery] = useState('');
   const [showReorderPanel, setShowReorderPanel] = useState(false);
   const [draggedCourseId, setDraggedCourseId] = useState<string | null>(null);
@@ -176,7 +169,6 @@ export default function App() {
   useBackHandler(showDictionaryModal, () => setShowDictionaryModal(false));
   useBackHandler(showDigitalIdCardModal, () => setShowDigitalIdCardModal(false));
   useBackHandler(showStudyNotebookModal, () => setShowStudyNotebookModal(false));
-  useBackHandler(showOnlineRadarModal, () => setShowOnlineRadarModal(false));
   useBackHandler(showTelegramHotlineModal, () => setShowTelegramHotlineModal(false));
 
   const handleOpenDictionary = (initialWord?: string) => {
@@ -872,73 +864,6 @@ export default function App() {
     };
   }, []);
 
-  // Subscribe to Live Online Presence & broadcast current user's live classroom activity
-  useEffect(() => {
-    const unsubscribePresence = SupabaseService.subscribeToOnlinePresence((users) => {
-      setOnlineUsers(users);
-    });
-    return () => {
-      unsubscribePresence();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!currentUser) {
-      SupabaseService.trackUserPresence(null);
-      return;
-    }
-
-    const computeActivity = () => {
-      if (showLibraryModal) {
-        return { activityLabel: '📚 Library စာကြည့်တိုက် ဖတ်ရှုနေသည်' };
-      }
-      if (showStudyNotebookModal) {
-        return { activityLabel: '📓 ကိုယ်ပိုင် မှတ်စုစာအုပ် ရေးမှတ်နေသည်' };
-      }
-      if (showDigitalIdCardModal) {
-        return { activityLabel: '🪪 Digital ID ကတ် ကြည့်ရှုနေသည်' };
-      }
-      if (showDictionaryModal) {
-        return { activityLabel: '📖 EN⇄MM အဘိဓာန် ရှာဖွေနေသည်' };
-      }
-      if (selectedCourse) {
-        return {
-          activeCourseId: selectedCourse.id,
-          activeCourseCode: selectedCourse.code,
-          activeCourseTitle: selectedCourse.title,
-          activityLabel: `🏫 [${selectedCourse.code}] ${selectedCourse.title} အတန်းထဲတွင် ရောက်ရှိနေသည်`,
-        };
-      }
-      return {
-        activityLabel: '🏠 ပင်မစာမျက်နှာ (Dashboard) တွင် ရောက်ရှိနေသည်',
-      };
-    };
-
-    const broadcastNow = () => {
-      if (document.visibilityState === 'visible') {
-        SupabaseService.trackUserPresence(currentUser, computeActivity());
-      }
-    };
-
-    broadcastNow();
-    if (currentUser.role === 'student') {
-      return;
-    }
-    const heartbeatTimer = window.setInterval(broadcastNow, 35_000);
-    return () => {
-      window.clearInterval(heartbeatTimer);
-    };
-  }, [
-    currentUser?.id,
-    currentUser?.name,
-    currentUser?.role,
-    selectedCourse?.id,
-    showLibraryModal,
-    showStudyNotebookModal,
-    showDigitalIdCardModal,
-    showDictionaryModal,
-  ]);
-
   const handleSelectUser = (user: User) => {
     ClassroomDB.setCurrentUser(user);
     setCurrentUser(user);
@@ -972,7 +897,6 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    SupabaseService.trackUserPresence(null);
     ClassroomDB.logout();
     setCurrentUser(null);
     setSelectedCourse(null);
@@ -1112,9 +1036,7 @@ export default function App() {
           onOpenGuide={() => setShowGuideModal(true)}
           onOpenDigitalIdCard={() => setShowDigitalIdCardModal(true)}
           onOpenStudyNotebook={() => setShowStudyNotebookModal(true)}
-          onOpenOnlineRadar={() => setShowOnlineRadarModal(true)}
           onOpenTelegramHotline={() => setShowTelegramHotlineModal(true)}
-          onlineCount={Math.max(1, onlineUsers.length)}
           onResetData={handleResetData}
           onNavigateHome={() => setSelectedCourse(null)}
           notifications={notifications}
@@ -1332,10 +1254,6 @@ export default function App() {
                       }}
                       className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl object-cover ring-2 ring-indigo-500/30 shadow-sm bg-white dark:bg-slate-800"
                     />
-                    <span
-                      className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"
-                      title="Active Session"
-                    />
                   </div>
 
                   <div className="min-w-0 flex-1">
@@ -1347,19 +1265,6 @@ export default function App() {
                           ? 'Course Coordinator · Co-Admin'
                           : 'Authorized Student'}
                       </span>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowOnlineRadarModal(true)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-extrabold transition-colors cursor-pointer"
-                        title="🟢 လက်ရှိ Online ရောက်နေသော ဆရာနှင့် ကျောင်းသားများ စာရင်း တိုက်ရိုက်ကြည့်ရန်"
-                      >
-                        <span className="relative flex h-2 w-2 shrink-0">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                        </span>
-                        <span>Online {Math.max(1, onlineUsers.length)} ဦး</span>
-                      </button>
 
                       {currentUser.role === 'student' && currentUser.rulesAccepted && (
                         <button
@@ -2131,19 +2036,6 @@ export default function App() {
             currentUser={currentUser}
             courses={courses}
             activeCourseId={selectedCourse?.id}
-          />
-        )}
-
-        {/* Live Online Presence & Active Classroom Radar Modal */}
-        {showOnlineRadarModal && (
-          <LiveOnlineRadarModal
-            isOpen={showOnlineRadarModal}
-            onClose={() => setShowOnlineRadarModal(false)}
-            currentUser={currentUser}
-            allUsers={allUsers}
-            courses={courses}
-            onlineUsers={onlineUsers}
-            activeCourse={selectedCourse}
           />
         )}
 

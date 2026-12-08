@@ -1,8 +1,10 @@
+import crypto from 'crypto';
 import dns from 'dns';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { encryptPassword, verifyPassword } from './src/utils/passwordCrypto.ts';
 
 dns.setDefaultResultOrder('ipv4first');
 
@@ -92,7 +94,8 @@ function isAllowedSupabaseSubPath(subPath: string): boolean {
   return (
     decoded.startsWith('/rest/v1/') ||
     decoded.startsWith('/auth/v1/') ||
-    decoded.startsWith('/storage/v1/')
+    decoded.startsWith('/storage/v1/') ||
+    decoded.startsWith('/functions/v1/')
   );
 }
 
@@ -952,6 +955,7 @@ async function startServer() {
           'range',
           'x-client-info',
           'x-supabase-api-version',
+          'x-session-token',
         ];
 
         for (const h of allowedIncomingHeaders) {
@@ -996,6 +1000,210 @@ async function startServer() {
             body: hasBody ? new Uint8Array(req.body) : undefined,
             signal: controller.signal,
           });
+
+          // If Edge Function is not yet deployed via Supabase CLI (returns 404), execute server-side in Express
+          if (
+            upstreamRes.status === 404 &&
+            req.method === 'POST' &&
+            (targetUrl.pathname === '/functions/v1/classroom-login' ||
+              targetUrl.pathname === '/functions/v1/classroom-admin')
+          ) {
+            const serviceKey =
+              process.env.SUPABASE_SERVICE_ROLE_KEY ||
+              forwardHeaders.get('apikey') ||
+              SUPABASE_DEFAULT_KEY;
+            const sbRestHeaders = {
+              apikey: serviceKey,
+              Authorization: `Bearer ${serviceKey}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=representation',
+            };
+            const bodyJson = hasBody ? JSON.parse(req.body.toString('utf8')) : {};
+
+            if (targetUrl.pathname === '/functions/v1/classroom-login') {
+              const rawId = String(bodyJson.identifier || '').trim();
+              const rawPwd = String(bodyJson.password || '').trim();
+              const expectedRole = bodyJson.expectedRole
+                ? String(bodyJson.expectedRole).trim()
+                : undefined;
+              const deviceId = String(bodyJson.deviceId || 'dev_browser').trim();
+              const forceTakeover = Boolean(bodyJson.forceTakeover);
+              const compactId = rawId
+                .normalize('NFC')
+                .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+                .replace(/^@+/, '')
+                .replace(/[,()"'\\]/g, '')
+                .replace(/\s+/g, '')
+                .toLowerCase();
+
+              if (!compactId || !rawPwd) {
+                res.status(200).json({
+                  user: null,
+                  error: 'Username သို့မဟုတ် Email နှင့် Password ပြည့်စုံစွာ ရိုက်ထည့်ပေးပါ။',
+                });
+                return;
+              }
+              const isEmail = compactId.includes('@');
+              const localPart = isEmail ? compactId.split('@')[0].trim() : compactId;
+              const orFilter = isEmail
+                ? `email.ilike.*${compactId}*,username.ilike.*${localPart}*,title.ilike.*||USR:${localPart}*`
+                : `username.ilike.*${compactId}*,title.ilike.*||USR:${compactId}*,email.ilike.*${compactId}@*`;
+
+              const profRes = await fetch(
+                `${activeTargetOrigin}/rest/v1/profiles?select=*&or=(${encodeURIComponent(orFilter)})&limit=25`,
+                { headers: sbRestHeaders }
+              );
+              const rows = profRes.ok ? ((await profRes.json()) as Record<string, unknown>[]) : [];
+              const candidates = Array.isArray(rows)
+                ? rows.filter((r) => {
+                    const t = String(r.title || '');
+                    const usrMarker = t.includes('||USR:')
+                      ? t.split('||USR:')[1].split('||')[0].trim().toLowerCase()
+                      : '';
+                    const em = String(r.email || '').trim().toLowerCase();
+                    const emLocal = em.includes('@') ? em.split('@')[0].trim() : '';
+                    const un = String(r.username || '').trim().toLowerCase() || usrMarker || emLocal;
+                    return isEmail
+                      ? em === compactId || un === localPart || emLocal === localPart
+                      : un === compactId || emLocal === compactId || em === compactId;
+                  })
+                : [];
+
+              let matchedRow: Record<string, unknown> | null = null;
+              for (const cand of candidates) {
+                const cRole = (String(cand.role || 'student') as 'admin' | 'co_admin' | 'student');
+                const rawT = String(cand.title || '');
+                const pwdEnc = rawT.includes('||PWD_ENC:')
+                  ? rawT.split('||PWD_ENC:')[1].split('||')[0].trim()
+                  : '';
+                const storedPwd = String(cand.password || '').trim() || pwdEnc;
+                if (verifyPassword(rawPwd, storedPwd, cRole)) {
+                  matchedRow = cand;
+                  break;
+                }
+              }
+
+              if (!matchedRow) {
+                res.status(200).json({
+                  user: null,
+                  error:
+                    'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။',
+                });
+                return;
+              }
+
+              const actualRole = String(matchedRow.role || 'student');
+              if (expectedRole && actualRole !== expectedRole) {
+                res.status(200).json({
+                  user: null,
+                  error: `🚫 ဝင်ရောက်ခွင့် မပြုပါ: ဤအကောင့်သည် ${actualRole.toUpperCase()} အကောင့် ဖြစ်ပါသည်။`,
+                });
+                return;
+              }
+
+              const rawTitle = String(matchedRow.title || '');
+              const rulesAccepted =
+                Boolean(matchedRow.rules_accepted) || rawTitle.includes('||RULES_OK:');
+              const rulesAcceptedAt = rawTitle.includes('||RULES_OK:')
+                ? rawTitle.split('||RULES_OK:')[1].split('||')[0].trim()
+                : undefined;
+              const mustChangePwd = rawTitle.includes('||MUST_CHG_PWD:1');
+              const pwdChangedAt =
+                rawTitle.includes('||MUST_CHG_PWD:0~')
+                  ? rawTitle.split('||MUST_CHG_PWD:0~')[1].split('||')[0].trim()
+                  : undefined;
+              let existingDevId = '';
+              if (rawTitle.includes('||DEV_SES:')) {
+                existingDevId = rawTitle.split('||DEV_SES:')[1].split('||')[0].split('~')[0].trim();
+              }
+
+              if (
+                actualRole === 'student' &&
+                rulesAccepted &&
+                !mustChangePwd &&
+                existingDevId &&
+                existingDevId !== 'LOGGED_OUT' &&
+                existingDevId !== deviceId &&
+                !forceTakeover
+              ) {
+                res.status(200).json({
+                  user: null,
+                  deviceLocked: true,
+                  error:
+                    'ဤကျောင်းသားအကောင့်သည် အခြားစက် (Device) တစ်ခုတွင် လက်ရှိ Login ဝင်ရောက်သုံးစွဲနေပါသည်။ ကျောင်းသားအကောင့်တစ်ခုလျှင် စက်တစ်ခုတည်းသာ (1 Student Account = 1 Device Only) အသုံးပြုခွင့်ရှိပါသည်။',
+                });
+                return;
+              }
+
+              const sessionToken = `ses_${crypto.randomUUID().replace(/-/g, '')}_${crypto.randomBytes(16).toString('hex')}`;
+              const nowMs = Date.now();
+              const userId = String(matchedRow.id);
+
+              // Try saving in public.user_sessions table if created
+              try {
+                await fetch(`${activeTargetOrigin}/rest/v1/user_sessions`, {
+                  method: 'POST',
+                  headers: { ...sbRestHeaders, Prefer: 'resolution=merge-duplicates' },
+                  body: JSON.stringify([
+                    {
+                      token: sessionToken,
+                      user_id: userId,
+                      role: actualRole,
+                      device_id: deviceId,
+                      created_at: new Date(nowMs).toISOString(),
+                      expires_at: new Date(nowMs + 30 * 24 * 60 * 60 * 1000).toISOString(),
+                    },
+                  ]),
+                });
+              } catch {
+                // ignore if table not yet created
+              }
+
+              const cleanBaseTitle =
+                rawTitle
+                  .split('||RULES_OK:')[0]
+                  .split('||DEV_SES:')[0]
+                  .split('||USR:')[0]
+                  .split('||MUST_CHG_PWD:')[0]
+                  .split('||PWD_ENC:')[0]
+                  .trim() || undefined;
+
+              const rawEm = String(matchedRow.email || '').trim().toLowerCase();
+              const emLocal = rawEm.includes('@') ? rawEm.split('@')[0].trim() : '';
+              const usrMarker = rawTitle.includes('||USR:')
+                ? rawTitle.split('||USR:')[1].split('||')[0].trim().toLowerCase()
+                : '';
+              const resolvedUsername =
+                String(matchedRow.username || '').trim().toLowerCase() ||
+                usrMarker ||
+                emLocal ||
+                'user';
+
+              res.status(200).json({
+                user: {
+                  id: userId,
+                  name: String(matchedRow.name || 'User'),
+                  username: resolvedUsername,
+                  email: rawEm || `${resolvedUsername}@swanarh.edu`,
+                  role: actualRole,
+                  phone: String(matchedRow.phone || ''),
+                  avatar: actualRole === 'admin' ? String(matchedRow.avatar || '') : '',
+                  title: cleanBaseTitle,
+                  gender: matchedRow.gender ? String(matchedRow.gender) : undefined,
+                  address: matchedRow.address ? String(matchedRow.address) : undefined,
+                  rulesAccepted,
+                  rulesAcceptedAt,
+                  mustChangePassword: mustChangePwd,
+                  passwordChangedAt: pwdChangedAt,
+                  activeDeviceId: actualRole === 'student' ? deviceId : existingDevId || undefined,
+                  activeSessionToken: sessionToken,
+                  sessionUpdatedAtMs: nowMs,
+                },
+                sessionToken,
+              });
+              return;
+            }
+          }
 
           res.status(upstreamRes.status);
 

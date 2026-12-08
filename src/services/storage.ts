@@ -47,7 +47,6 @@ import {
 import { resolveAvatarUrl, toCloudAvatarKeyOrUrl, DEFAULT_AVATAR_SVG } from '../data/presetAvatars';
 import {
   encryptPassword,
-  decryptPassword,
   verifyPassword,
   isEncryptedPassword,
   getDefaultPasswordForRole,
@@ -497,53 +496,39 @@ export class ClassroomDB {
 
     const cleanRemoteEnc = (remoteUser.password || '').trim();
     const cleanExistingEnc = (existingUser?.password || '').trim();
-    const remotePlain = cleanRemoteEnc ? decryptPassword(cleanRemoteEnc, remoteUser.role) : '';
-    const existingPlain = cleanExistingEnc
-      ? decryptPassword(cleanExistingEnc, existingUser?.role || remoteUser.role)
-      : '';
-    const ledgerPlain = ledgerEntry?.encryptedPassword
-      ? decryptPassword(ledgerEntry.encryptedPassword, remoteUser.role)
-      : '';
+    const ledgerEnc = (ledgerEntry?.encryptedPassword || '').trim();
 
     const remoteChangedMs = this.parsePasswordChangedTimestampMs(remoteUser.passwordChangedAt);
     const existingChangedMs = this.parsePasswordChangedTimestampMs(existingUser?.passwordChangedAt);
     const ledgerChangedMs = ledgerEntry?.updatedAtMs || 0;
 
-    if (ledgerEntry && ledgerPlain) {
-      if (remotePlain && remotePlain === ledgerPlain && !remoteUser.mustChangePassword) {
+    if (ledgerEntry && ledgerEnc) {
+      if (cleanRemoteEnc && cleanRemoteEnc === ledgerEnc && !remoteUser.mustChangePassword) {
         return {
-          password: encryptPassword(ledgerPlain, remoteUser.role, remoteUser.id),
+          password: ledgerEnc,
           mustChangePassword: false,
           passwordChangedAt: remoteUser.passwordChangedAt || ledgerEntry.passwordChangedAt,
           shouldRepushToCloud: false,
         };
       }
 
-      // Only accept remote password over local ledger if remote has a strictly newer passwordChangedAt timestamp
       if (
-        remotePlain &&
-        remotePlain !== ledgerPlain &&
+        cleanRemoteEnc &&
+        cleanRemoteEnc !== ledgerEnc &&
         !remoteUser.mustChangePassword &&
         remoteChangedMs > ledgerChangedMs + 2000 &&
         remoteUser.passwordChangedAt
       ) {
-        this.recordPasswordInLedger(
-          remoteUser,
-          remotePlain,
-          remoteUser.passwordChangedAt,
-          remoteChangedMs
-        );
         return {
-          password: encryptPassword(remotePlain, remoteUser.role, remoteUser.id),
+          password: cleanRemoteEnc,
           mustChangePassword: false,
           passwordChangedAt: remoteUser.passwordChangedAt,
           shouldRepushToCloud: false,
         };
       }
 
-      // Local password change in ledger is newer than stale remote row — preserve local password and schedule cloud re-push!
       return {
-        password: encryptPassword(ledgerPlain, remoteUser.role, remoteUser.id),
+        password: ledgerEnc,
         mustChangePassword: false,
         passwordChangedAt: ledgerEntry.passwordChangedAt || existingUser?.passwordChangedAt,
         shouldRepushToCloud: true,
@@ -560,36 +545,36 @@ export class ClassroomDB {
       ? Boolean(remoteUser.mustChangePassword)
       : Boolean(existingUser?.mustChangePassword);
 
-    if (this.isRecentLocalWrite(remoteUser.id, 120_000) && existingPlain) {
+    if (this.isRecentLocalWrite(remoteUser.id, 120_000) && cleanExistingEnc) {
       return {
-        password: encryptPassword(existingPlain, remoteUser.role, remoteUser.id),
+        password: cleanExistingEnc,
         mustChangePassword: mergedMustChangePwd,
         passwordChangedAt: mergedPwdChangedAt,
-        shouldRepushToCloud: Boolean(remotePlain !== existingPlain),
+        shouldRepushToCloud: Boolean(cleanRemoteEnc !== cleanExistingEnc),
       };
     }
 
-    if (existingChangedMs > remoteChangedMs + 2000 && existingPlain) {
+    if (existingChangedMs > remoteChangedMs + 2000 && cleanExistingEnc) {
       return {
-        password: encryptPassword(existingPlain, remoteUser.role, remoteUser.id),
+        password: cleanExistingEnc,
         mustChangePassword: false,
         passwordChangedAt: existingUser?.passwordChangedAt,
         shouldRepushToCloud: true,
       };
     }
 
-    if (remotePlain) {
+    if (cleanRemoteEnc) {
       return {
-        password: encryptPassword(remotePlain, remoteUser.role, remoteUser.id),
+        password: cleanRemoteEnc,
         mustChangePassword: mergedMustChangePwd,
         passwordChangedAt: mergedPwdChangedAt,
         shouldRepushToCloud: false,
       };
     }
 
-    if (existingPlain) {
+    if (cleanExistingEnc) {
       return {
-        password: encryptPassword(existingPlain, remoteUser.role, remoteUser.id),
+        password: cleanExistingEnc,
         mustChangePassword: mergedMustChangePwd,
         passwordChangedAt: mergedPwdChangedAt,
         shouldRepushToCloud: false,
@@ -1866,22 +1851,19 @@ export class ClassroomDB {
   private static checkPasswordForUser(user: User, cleanPwd: string): boolean {
     if (!cleanPwd) return false;
     const effectiveEncryptedPwd = this.resolveStoredEncryptedPasswordForUser(user);
-    // If ||PWD_ENC: was missing in Supabase (from an older row without ||PWD_ENC:), accept the user's password and re-bind ||PWD_ENC: on login
     if (!effectiveEncryptedPwd || !effectiveEncryptedPwd.trim()) {
       return cleanPwd.length >= 3;
     }
     if (verifyPassword(cleanPwd, effectiveEncryptedPwd, user.role)) {
       return true;
     }
-    // Check NFC-normalized decrypted password in case of Myanmar Unicode composition or invisible whitespace differences
-    const decryptedStored = decryptPassword(effectiveEncryptedPwd, user.role)
+    const normalizedPwd = cleanPwd
       .normalize('NFC')
       .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
       .trim();
-    if (decryptedStored) {
-      return decryptedStored === cleanPwd;
+    if (normalizedPwd && verifyPassword(normalizedPwd, effectiveEncryptedPwd, user.role)) {
+      return true;
     }
-    // Only if stored ciphertext could not be decrypted at all and the account has never changed its password, allow the role's default initial password
     if (
       (user.mustChangePassword || !user.passwordChangedAt) &&
       cleanPwd === getDefaultPasswordForRole(user.role)
@@ -2013,24 +1995,10 @@ export class ClassroomDB {
   }
 
   /**
-   * Decrypts a user's stored ENC_V1 ciphertext password in memory for authorized Admin / Co-Admin inspection or credential copy.
+   * Phase 4 Security: Client-side password decryption is disabled so passwords can never be inspected in DevTools.
    */
-  static getDecryptedPassword(user: User): string {
-    const currentLogged = this.getCurrentUser();
-    if (
-      !currentLogged ||
-      (currentLogged.role !== 'admin' &&
-        currentLogged.role !== 'co_admin' &&
-        currentLogged.id !== user.id)
-    ) {
-      return '••••••••';
-    }
-    // Co-Admin cannot reveal Primary Admin's password
-    if (currentLogged.role === 'co_admin' && user.role === 'admin') {
-      return '••••••••';
-    }
-    const storedEnc = this.resolveStoredEncryptedPasswordForUser(user);
-    return decryptPassword(storedEnc, user.role);
+  static getDecryptedPassword(_user: User): string {
+    return '••••••••';
   }
 
   /**
@@ -2294,6 +2262,86 @@ export class ClassroomDB {
     }
 
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      // Phase 4 Primary Auth Path: Server-Side `classroom-login` Edge Function
+      const edgeLoginRes = await Promise.race([
+        SupabaseService.loginViaEdgeFunction({
+          identifier,
+          password: cleanPwd,
+          expectedRole,
+          deviceId: this.getDeviceId(),
+          forceTakeover,
+        }),
+        new Promise<Awaited<ReturnType<typeof SupabaseService.loginViaEdgeFunction>>>((resolve) =>
+          setTimeout(() => resolve({ success: false, edgeFunctionUnavailable: true }), 8000)
+        ),
+      ]);
+
+      if (!edgeLoginRes.edgeFunctionUnavailable) {
+        if (edgeLoginRes.success && edgeLoginRes.user) {
+          const serverUser: User = {
+            ...edgeLoginRes.user,
+            password: '',
+            title: (edgeLoginRes.user.title || '').split('||PWD_ENC:')[0].trim() || undefined,
+          };
+          if (this.isUserDeleted(serverUser, deletedSet, deletedMeta)) {
+            return {
+              user: null,
+              error: 'ဤအကောင့်သည် စနစ်မှ ဖျက်သိမ်းထားပြီးဖြစ်ပါသည်။',
+            };
+          }
+
+          this.markUserCloudConfirmed(serverUser.id);
+          this.mergeRemoteUserIntoLocal(serverUser, deletedSet);
+
+          const sessionToken =
+            edgeLoginRes.sessionToken ||
+            serverUser.activeSessionToken ||
+            this.generateAndSaveSessionToken();
+
+          try {
+            localStorage.setItem(STORAGE_KEYS.SESSION_TOKEN, sessionToken);
+          } catch {
+            // ignore
+          }
+
+          const deviceId = this.getDeviceId();
+          const loggedUser: User = {
+            ...serverUser,
+            password: '',
+            activeDeviceId: deviceId,
+            activeSessionToken: sessionToken,
+            sessionUpdatedAtMs: serverUser.sessionUpdatedAtMs || Date.now(),
+          };
+
+          this.setCurrentUser(loggedUser);
+          SupabaseService.resumeRealtimeConnection();
+
+          return { user: loggedUser };
+        }
+
+        if (edgeLoginRes.sessionLockedByOtherDevice) {
+          return {
+            user: null,
+            deviceLocked: true,
+            error: edgeLoginRes.error,
+          };
+        }
+
+        if (edgeLoginRes.roleMismatchRole && expectedRole) {
+          return {
+            user: null,
+            error: this.getRoleMismatchError(edgeLoginRes.roleMismatchRole, expectedRole),
+          };
+        }
+
+        if (edgeLoginRes.error) {
+          return {
+            user: null,
+            error: edgeLoginRes.error,
+          };
+        }
+      }
+
       const remoteCheck = await Promise.race([
         SupabaseService.checkRemoteLoginCandidates(identifier),
         new Promise<{ networkOk: boolean; dbSeeded: boolean; users: User[] }>((resolve) =>
@@ -2338,8 +2386,6 @@ export class ClassroomDB {
         });
 
         if (matchingLocalUser) {
-          // If this account was previously confirmed in Supabase and now has 0 rows in Supabase (and wasn't just created in the last 2 minutes),
-          // it was deleted by an Admin/Co-Admin on another device! Purge it locally and block login.
           const wasConfirmedAndRemotelyDeleted =
             cloudConfirmedUsers.has(matchingLocalUser.id) &&
             !this.isRecentLocalWrite(matchingLocalUser.id, 120_000);
@@ -2353,7 +2399,6 @@ export class ClassroomDB {
             return this.login(identifier, cleanPwd, expectedRole, forceTakeover);
           }
 
-          // Remotely deleted by Admin/Co-Admin: record deletion locally and remove from local storage
           this.recordDeletedIds([matchingLocalUser.id]);
           this.recordDeletedUserMeta(
             matchingLocalUser.username ? [matchingLocalUser.username] : [],
@@ -2369,7 +2414,6 @@ export class ClassroomDB {
           };
         }
 
-        // No local user and no remote user matched: check if this identifier was explicitly deleted by Admin
         const wasExplicitlyDeleted =
           deletedMeta.usernames.includes(compactId) ||
           deletedMeta.usernames.includes(idLocalPart) ||
@@ -9235,6 +9279,110 @@ export class ClassroomDB {
     return true;
   }
 
+  private static quizSubmissionSyncStateMap = new Map<
+    string,
+    { status: 'idle' | 'saving' | 'saved' | 'error'; error?: string; updatedAtMs: number }
+  >();
+
+  static getQuizSubmissionSyncState(quizId: string): {
+    status: 'idle' | 'saving' | 'saved' | 'error';
+    error?: string;
+    updatedAtMs: number;
+  } {
+    return (
+      this.quizSubmissionSyncStateMap.get(quizId) || {
+        status: 'idle',
+        updatedAtMs: 0,
+      }
+    );
+  }
+
+  private static setQuizSubmissionSyncState(
+    quizId: string,
+    status: 'idle' | 'saving' | 'saved' | 'error',
+    error?: string,
+    serverSubmission?: QuizSubmission
+  ): void {
+    const entry = { status, error, updatedAtMs: Date.now() };
+    this.quizSubmissionSyncStateMap.set(quizId, entry);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('quiz-submission-sync-state', {
+          detail: { quizId, ...entry, submission: serverSubmission },
+        })
+      );
+    }
+  }
+
+  static async retryQuizSubmissionSync(quizId: string, studentId: string): Promise<boolean> {
+    const deterministicId = `qsub_${quizId}_${studentId}`;
+    const submissions = this.getItem<QuizSubmission[]>(
+      STORAGE_KEYS.QUIZ_SUBMISSIONS,
+      INITIAL_QUIZ_SUBMISSIONS
+    );
+    const sub = submissions.find(
+      (s) => s.id === deterministicId || (s.quizId === quizId && s.studentId === studentId)
+    );
+    if (!sub) return false;
+
+    this.setQuizSubmissionSyncState(quizId, 'saving');
+    const rpcRes = await SupabaseService.submitQuizAttemptWithRpc({
+      quizId: sub.quizId,
+      courseId: sub.courseId,
+      studentId: sub.studentId,
+      studentName: sub.studentName,
+      studentUsername: sub.studentUsername,
+      answers: sub.answers || {},
+      formResponses: sub.formResponses,
+      timeSpentSeconds: sub.timeSpentSeconds,
+      startedAtMs: sub.startedAtMs,
+      startedAtMmt: sub.startedAtMmt,
+      autoSubmittedOnTimeout: sub.autoSubmittedOnTimeout,
+      submittedAt: sub.submittedAt,
+      submittedAtMs: sub.submittedAtMs || Date.now(),
+    });
+
+    if (rpcRes.success) {
+      const updatedSub: QuizSubmission = {
+        ...sub,
+        score: typeof rpcRes.score === 'number' ? rpcRes.score : sub.score,
+        passed: typeof rpcRes.passed === 'boolean' ? rpcRes.passed : sub.passed,
+        correctCount:
+          typeof rpcRes.correctCount === 'number' ? rpcRes.correctCount : sub.correctCount,
+        totalQuestions:
+          typeof rpcRes.totalQuestions === 'number' ? rpcRes.totalQuestions : sub.totalQuestions,
+      };
+      const allSubs = this.getItem<QuizSubmission[]>(
+        STORAGE_KEYS.QUIZ_SUBMISSIONS,
+        INITIAL_QUIZ_SUBMISSIONS
+      );
+      this.setItem(
+        STORAGE_KEYS.QUIZ_SUBMISSIONS,
+        allSubs.map((item) => (item.id === sub.id ? updatedSub : item))
+      );
+      if (updatedSub.passed) {
+        this.recordPassedQuiz(sub.studentId, sub.courseId, sub.quizId);
+      }
+      this.setQuizSubmissionSyncState(quizId, 'saved', undefined, updatedSub);
+      return true;
+    }
+
+    if (rpcRes.rpcMissing) {
+      const fallbackOk = await SupabaseService.upsertQuizSubmission(sub);
+      if (fallbackOk) {
+        this.setQuizSubmissionSyncState(quizId, 'saved', undefined, sub);
+        return true;
+      }
+    }
+
+    this.setQuizSubmissionSyncState(
+      quizId,
+      'error',
+      rpcRes.error || 'အင်တာနက်လိုင်း နှေးကွေးနေပါသည်။ Retry နှိပ်၍ ပြန်လည်ပေးပို့ပေးပါ။'
+    );
+    return false;
+  }
+
   static submitQuiz(
     quiz: Quiz,
     answers: Record<string, number>,
@@ -9292,7 +9440,7 @@ export class ClassroomDB {
     let correctCount = 0;
     if (totalQuestions > 0) {
       cleanQuestions.forEach((q) => {
-        if (answers[q.id] === q.correctIndex) {
+        if (typeof q.correctIndex === 'number' && answers[q.id] === q.correctIndex) {
           correctCount++;
         }
       });
@@ -9349,18 +9497,13 @@ export class ClassroomDB {
     this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, [newSub, ...filteredSubs]);
     this.markLocalWrite(deterministicId);
 
-    // Immediate Pro Plan cloud sync so teachers & students see exam submissions in real time
-    try {
-      SupabaseService.upsertQuizSubmission(newSub)
-        .then((ok) => {
-          if (!ok) this.notifyCloudSyncError('စာမေးပွဲအဖြေလွှာ ပေးပို့ခြင်း');
-        })
-        .catch((err) => {
-          this.notifyCloudSyncError('စာမေးပွဲအဖြေလွှာ ပေးပို့ခြင်း', err);
-        });
-    } catch (err) {
-      this.notifyCloudSyncError('စာမေးပွဲအဖြေလွှာ ပေးပို့ခြင်း', err);
-    }
+    // Phase 4 Server-Side Exam Grading RPC (`public.submit_quiz_attempt`) with 4x automatic retry & status banner events
+    this.setQuizSubmissionSyncState(quiz.id, 'saving');
+    void this.retryQuizSubmissionSync(quiz.id, currentUser.id).then((ok) => {
+      if (!ok) {
+        this.notifyCloudSyncError('စာမေးပွဲအဖြေလွှာ ပေးပို့ခြင်း');
+      }
+    });
 
     if (passed) {
       this.recordPassedQuiz(currentUser.id, quiz.courseId, quiz.id);
@@ -10576,7 +10719,7 @@ export class ClassroomDB {
       };
     }
 
-    const rateCheck = this.checkRateLimit('attendance_checkin', student.id, 30, 60);
+    const rateCheck = this.checkRateLimit('attendance_checkin', student.id, 60, 60);
     if (!rateCheck.allowed) {
       return {
         success: false,
@@ -10655,20 +10798,27 @@ export class ClassroomDB {
         }
 
         const prevRec = s.records[student.id];
-        studentRecordToSync = {
-          studentId: student.id,
-          studentName: student.name,
+        const resolvedNote =
+          note !== undefined ? note.trim() || undefined : prevRec?.note;
+        const cleanRecord: AttendanceRecord = {
+          studentId: String(student.id),
+          studentName: String(student.name || student.username || 'Student'),
           status: status as AttendanceStatus,
-          checkedInAt: status === 'absent' ? undefined : nowTime,
-          checkedInAtMs: status === 'absent' ? undefined : nowMs,
+          ...(status === 'absent'
+            ? {}
+            : {
+                checkedInAt: nowTime,
+                checkedInAtMs: nowMs,
+              }),
           checkedInBy: 'student' as const,
-          note: note !== undefined ? note.trim() || undefined : prevRec?.note,
+          ...(resolvedNote ? { note: resolvedNote } : {}),
         };
+        studentRecordToSync = cleanRecord;
         updatedSession = {
           ...s,
           records: {
             ...s.records,
-            [student.id]: studentRecordToSync,
+            [student.id]: cleanRecord,
           },
         };
         return updatedSession;
@@ -10821,6 +10971,12 @@ export class ClassroomDB {
                 window.dispatchEvent(new Event('storage'));
               }
             } else {
+              console.error('[ClassroomDB.studentCheckIn] Cloud check-in sync failed:', {
+                sessionId,
+                studentId: student.id,
+                p_record: expectedRecord,
+                syncResult: res,
+              });
               this.studentCheckInSyncStateMap.set(sessionId, {
                 status: 'error',
                 sessionId,
@@ -10838,7 +10994,14 @@ export class ClassroomDB {
               }
             }
           })
-          .catch(() => {
+          .catch((err) => {
+            console.error('[ClassroomDB.studentCheckIn] Exception in syncStudentCheckInToCloud:', {
+              sessionId,
+              studentId: student.id,
+              p_record: expectedRecord,
+              errorMessage: err instanceof Error ? err.message : String(err),
+              error: err,
+            });
             this.studentCheckInSyncStateMap.set(sessionId, {
               status: 'error',
               sessionId,

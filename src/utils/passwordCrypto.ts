@@ -112,24 +112,8 @@ function bytesToHex(bytes: Uint8Array): string {
   return hex;
 }
 
-function hexToBytes(hex: string): Uint8Array {
-  const clean = hex.trim();
-  if (clean.length % 2 !== 0) return new Uint8Array(0);
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    const byte = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-    if (Number.isNaN(byte)) return new Uint8Array(0);
-    out[i] = byte;
-  }
-  return out;
-}
-
 function utf8ToBytes(str: string): Uint8Array {
   return new TextEncoder().encode(str);
-}
-
-function bytesToUtf8(bytes: Uint8Array): string {
-  return new TextDecoder().decode(bytes);
 }
 
 /**
@@ -240,57 +224,8 @@ export function encryptPassword(
 }
 
 /**
- * Decrypts a stored `ENC_V1:<saltHex>:<cipherHex>:<macHex>` password back into plaintext in memory.
- * Backward-compatible: if `storedPassword` is legacy plaintext, returns it directly.
- */
-export function decryptPassword(
-  storedPassword?: string | null,
-  roleFallback?: UserRole
-): string {
-  const raw = (storedPassword || '').trim();
-  if (!raw) {
-    return getDefaultPasswordForRole(roleFallback);
-  }
-  if (!isEncryptedPassword(raw)) {
-    return raw;
-  }
-
-  const payload = raw.slice(ENCRYPTION_PREFIX.length);
-  const parts = payload.split(':');
-  if (parts.length !== 3) {
-    return '';
-  }
-
-  const [saltHex, cipherHex, macHex] = parts;
-  if (!saltHex || !cipherHex || !macHex) {
-    return '';
-  }
-  const cipherBytes = hexToBytes(cipherHex);
-  if (cipherBytes.length === 0) {
-    return '';
-  }
-
-  const expectedMac = computeAuthTag(saltHex, cipherBytes);
-  if (!constantTimeEqual(macHex, expectedMac)) {
-    return '';
-  }
-
-  const keyStream = deriveKeyStream(saltHex, cipherBytes.length);
-  const plainBytes = new Uint8Array(cipherBytes.length);
-  for (let i = 0; i < cipherBytes.length; i++) {
-    plainBytes[i] = cipherBytes[i] ^ keyStream[i];
-  }
-
-  try {
-    return bytesToUtf8(plainBytes);
-  } catch {
-    return '';
-  }
-}
-
-/**
  * Verifies a user-supplied plaintext password against a stored (encrypted or legacy plaintext) password
- * in constant time. Never accepts empty or tampered ciphertexts.
+ * in constant time WITHOUT ever decrypting stored ciphertexts in the browser.
  */
 export function verifyPassword(
   inputPlain: string,
@@ -299,9 +234,27 @@ export function verifyPassword(
 ): boolean {
   const cleanInput = (inputPlain || '').trim();
   if (!cleanInput) return false;
-  const actualPlain = decryptPassword(storedPassword, roleFallback);
-  if (!actualPlain) return false;
-  return constantTimeEqual(cleanInput, actualPlain);
+  const raw = (storedPassword || '').trim() || getDefaultPasswordForRole(roleFallback);
+  if (!isEncryptedPassword(raw)) {
+    return constantTimeEqual(cleanInput, raw);
+  }
+
+  const payload = raw.slice(ENCRYPTION_PREFIX.length);
+  const parts = payload.split(':');
+  if (parts.length !== 3) return false;
+  const [saltHex, cipherHex, macHex] = parts;
+  if (!saltHex || !cipherHex || !macHex) return false;
+
+  const plainBytes = utf8ToBytes(cleanInput);
+  const keyStream = deriveKeyStream(saltHex, plainBytes.length);
+  const candidateCipherBytes = new Uint8Array(plainBytes.length);
+  for (let i = 0; i < plainBytes.length; i++) {
+    candidateCipherBytes[i] = plainBytes[i] ^ keyStream[i];
+  }
+  const candidateCipherHex = bytesToHex(candidateCipherBytes);
+  const candidateMacHex = computeAuthTag(saltHex, candidateCipherBytes);
+  const candidateFull = `${ENCRYPTION_PREFIX}${saltHex}:${candidateCipherHex}:${candidateMacHex}`;
+  return constantTimeEqual(candidateFull, raw);
 }
 
 /**

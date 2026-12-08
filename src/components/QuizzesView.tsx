@@ -522,8 +522,14 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
       }
     };
 
+    const handleSubmissionSyncState = () => {
+      if (!mounted) return;
+      setRefreshTick((t) => t + 1);
+    };
+
     window.addEventListener('classroom-realtime-sync', handleRealtimeSync);
     window.addEventListener('quiz-realtime-updated', handleRealtimeSync);
+    window.addEventListener('quiz-submission-sync-state', handleSubmissionSyncState);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     // Gentle staggered auto-refresh every 45–60 seconds (with random 1–5s jitter) ONLY while inside the Exam tab
@@ -546,6 +552,7 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
       if (staggeredTimer) clearTimeout(staggeredTimer);
       window.removeEventListener('classroom-realtime-sync', handleRealtimeSync);
       window.removeEventListener('quiz-realtime-updated', handleRealtimeSync);
+      window.removeEventListener('quiz-submission-sync-state', handleSubmissionSyncState);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [course.id]);
@@ -704,8 +711,59 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
     };
   }, [quizzes, enrolledStudents.length, isInstructor, refreshTick]);
 
+  const activeSubmissionSyncNotices = useMemo(() => {
+    return quizzes
+      .map((q) => ({
+        quiz: q,
+        sync: ClassroomDB.getQuizSubmissionSyncState(q.id),
+      }))
+      .filter(({ sync }) => sync.status === 'saving' || sync.status === 'error');
+  }, [quizzes, refreshTick]);
+
   return (
     <div className="space-y-5">
+      {/* Phase 4 Exam Submission Network Sync Status Banner (Saving submission... / Retry) */}
+      {activeSubmissionSyncNotices.map(({ quiz: qItem, sync }) => (
+        <div
+          key={`sync-banner-${qItem.id}`}
+          className={`rounded-2xl p-3.5 sm:p-4 border-2 flex flex-wrap items-center justify-between gap-3 shadow-sm ${
+            sync.status === 'saving'
+              ? 'bg-amber-50 dark:bg-amber-950/70 border-amber-400 text-amber-950 dark:text-amber-100'
+              : 'bg-rose-50 dark:bg-rose-950/80 border-rose-500 text-rose-950 dark:text-rose-100'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-extrabold">
+            {sync.status === 'saving' ? (
+              <>
+                <RefreshCw className="w-4 h-4 animate-spin text-amber-600 shrink-0" />
+                <span>
+                  ⏳ Saving submission... ({qItem.title} အဖြေလွှာကို Server သို့ ပေးပို့သိမ်းဆည်းနေပါသည်...)
+                </span>
+              </>
+            ) : (
+              <>
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>
+                  ⚠️ {sync.error || 'အဖြေလွှာ ပေးပို့ရာတွင် အင်တာနက်လိုင်း နှေးကွေးနေပါသည်။ Retry နှိပ်၍ ပြန်ပို့ပေးပါ။'}
+                </span>
+              </>
+            )}
+          </div>
+          {sync.status === 'error' && (
+            <button
+              type="button"
+              onClick={() => {
+                void ClassroomDB.retryQuizSubmissionSync(qItem.id, currentUser.id);
+              }}
+              className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry (ပြန်ပို့မည်)</span>
+            </button>
+          )}
+        </div>
+      ))}
+
       {/* Top Header & Summary Banner */}
       <div className="neu-card rounded-3xl p-4 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2327,13 +2385,55 @@ const QuizAnswerReviewModal: React.FC<{
   onRetake?: () => void;
 }> = ({ quiz, submission, isAnswerKeyOnly, currentUser, onClose, onRetake }) => {
   const [filterMode, setFilterMode] = useState<'all' | 'correct' | 'wrong'>('all');
+  const [liveSubmission, setLiveSubmission] = useState<QuizSubmission | undefined>(submission);
+  const [syncState, setSyncState] = useState(() => ClassroomDB.getQuizSubmissionSyncState(quiz.id));
+
+  useEffect(() => {
+    setLiveSubmission(submission);
+  }, [submission]);
+
+  useEffect(() => {
+    const handleSyncEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail as {
+        quizId?: string;
+        status?: 'idle' | 'saving' | 'saved' | 'error';
+        error?: string;
+        updatedAtMs?: number;
+        submission?: QuizSubmission;
+      };
+      if (detail && detail.quizId === quiz.id) {
+        setSyncState({
+          status: detail.status || 'idle',
+          error: detail.error,
+          updatedAtMs: detail.updatedAtMs || Date.now(),
+        });
+        if (detail.submission) {
+          setLiveSubmission(detail.submission);
+        } else {
+          const latest = ClassroomDB.getQuizSubmissions(
+            quiz.id,
+            submission?.studentId || currentUser.id
+          )[0];
+          if (latest) setLiveSubmission(latest);
+        }
+      }
+    };
+    window.addEventListener('quiz-submission-sync-state', handleSyncEvent);
+    return () => window.removeEventListener('quiz-submission-sync-state', handleSyncEvent);
+  }, [quiz.id, submission?.studentId, currentUser.id]);
+
   const questions = useMemo(
     () => (quiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__'),
     [quiz.questions]
   );
 
+  const hasAnswerKeyOnClient = useMemo(
+    () => questions.some((q) => typeof q.correctIndex === 'number'),
+    [questions]
+  );
+
   const stats = useMemo(() => {
-    if (!submission || isAnswerKeyOnly) {
+    if (!liveSubmission || isAnswerKeyOnly) {
       return {
         correct: questions.length,
         wrong: 0,
@@ -2342,31 +2442,40 @@ const QuizAnswerReviewModal: React.FC<{
       };
     }
     let correct = 0;
-    questions.forEach((q) => {
-      if (submission.answers?.[q.id] === q.correctIndex) {
-        correct++;
-      }
-    });
-    const wrong = questions.length - correct;
+    if (hasAnswerKeyOnClient) {
+      questions.forEach((q) => {
+        if (
+          typeof q.correctIndex === 'number' &&
+          liveSubmission.answers?.[q.id] === q.correctIndex
+        ) {
+          correct++;
+        }
+      });
+    } else if (typeof liveSubmission.correctCount === 'number') {
+      correct = liveSubmission.correctCount;
+    }
+    const wrong = Math.max(0, questions.length - correct);
     return {
       correct,
       wrong,
-      score: submission.score,
-      passed: submission.passed,
+      score: liveSubmission.score,
+      passed: liveSubmission.passed,
     };
-  }, [questions, submission, isAnswerKeyOnly]);
+  }, [questions, liveSubmission, isAnswerKeyOnly, hasAnswerKeyOnClient]);
 
   const filteredQuestions = useMemo(() => {
     return questions
       .map((q, index) => ({ q, index }))
       .filter(({ q }) => {
-        if (!submission || isAnswerKeyOnly || filterMode === 'all') return true;
-        const isCorrect = submission.answers?.[q.id] === q.correctIndex;
+        if (!liveSubmission || isAnswerKeyOnly || filterMode === 'all' || !hasAnswerKeyOnClient) {
+          return true;
+        }
+        const isCorrect = liveSubmission.answers?.[q.id] === q.correctIndex;
         return filterMode === 'correct' ? isCorrect : !isCorrect;
       });
-  }, [questions, submission, isAnswerKeyOnly, filterMode]);
+  }, [questions, liveSubmission, isAnswerKeyOnly, filterMode, hasAnswerKeyOnClient]);
 
-  const isViewingOwn = submission?.studentId === currentUser.id;
+  const isViewingOwn = liveSubmission?.studentId === currentUser.id;
 
   return (
     <div
@@ -2386,7 +2495,7 @@ const QuizAnswerReviewModal: React.FC<{
                   ? '🔑 ဆရာသုံး အဖြေမှန်စာရင်း (Answer Key)'
                   : isViewingOwn
                   ? '📊 မိမိရမှတ်နှင့် အဖြေမှန် တိုက်ဆိုင်စစ်ဆေးချက်'
-                  : `👤 ${submission?.studentName} ၏ အဖြေလွှာနှင့် ရမှတ်`}
+                  : `👤 ${liveSubmission?.studentName} ၏ အဖြေလွှာနှင့် ရမှတ်`}
               </span>
             </div>
             <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate mt-1">
@@ -2403,8 +2512,49 @@ const QuizAnswerReviewModal: React.FC<{
           </button>
         </div>
 
+        {/* Saving submission... / Retry Status Banner inside Review Modal */}
+        {(syncState.status === 'saving' || syncState.status === 'error') && !isAnswerKeyOnly && (
+          <div
+            className={`px-4 sm:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold shrink-0 ${
+              syncState.status === 'saving'
+                ? 'bg-amber-100 dark:bg-amber-950/90 text-amber-950 dark:text-amber-100 border-amber-300 dark:border-amber-800'
+                : 'bg-rose-100 dark:bg-rose-950/90 text-rose-950 dark:text-rose-100 border-rose-300 dark:border-rose-800'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {syncState.status === 'saving' ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700" />
+                  <span>⏳ Saving submission... (Server တွင် အမှတ်စစ်ဆေး သိမ်းဆည်းနေပါသည်...)</span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                  <span>
+                    ⚠️ {syncState.error || 'အင်တာနက်လိုင်း ပြတ်တောက်နေပါသည်။ Retry နှိပ်၍ ပြန်ပို့ပေးပါ။'}
+                  </span>
+                </>
+              )}
+            </div>
+            {syncState.status === 'error' && (
+              <button
+                type="button"
+                onClick={() => {
+                  void ClassroomDB.retryQuizSubmissionSync(
+                    quiz.id,
+                    liveSubmission?.studentId || currentUser.id
+                  );
+                }}
+                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+              >
+                Retry (ပြန်ပို့မည်)
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Score Summary Banner (When viewing a submission) */}
-        {submission && !isAnswerKeyOnly && (
+        {liveSubmission && !isAnswerKeyOnly && (
           <div
             className={`px-4 sm:px-6 py-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0 ${
               stats.passed
@@ -2425,7 +2575,7 @@ const QuizAnswerReviewModal: React.FC<{
               </div>
               <div className="space-y-1 text-xs">
                 <div className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
-                  <span>{submission.studentName}</span>
+                  <span>{liveSubmission.studentName}</span>
                   <span className="text-emerald-700 dark:text-emerald-300 font-mono">
                     ({stats.correct} / {questions.length} မှတ်)
                   </span>
@@ -2437,14 +2587,14 @@ const QuizAnswerReviewModal: React.FC<{
                   <span className="text-rose-600 dark:text-rose-400 font-bold">
                     ✗ အဖြေမှား: {stats.wrong} ပုဒ်
                   </span>
-                  {submission.timeSpentSeconds ? (
-                    <span>⏱ ကြာချိန်: {formatDurationSeconds(submission.timeSpentSeconds)}</span>
+                  {liveSubmission.timeSpentSeconds ? (
+                    <span>⏱ ကြာချိန်: {formatDurationSeconds(liveSubmission.timeSpentSeconds)}</span>
                   ) : null}
-                  {submission.startedAtMmt ? (
-                    <span>🟢 စနှိပ်ချိန်: {submission.startedAtMmt}</span>
+                  {liveSubmission.startedAtMmt ? (
+                    <span>🟢 စနှိပ်ချိန်: {liveSubmission.startedAtMmt}</span>
                   ) : null}
-                  <span>📅 အပ်နှံချိန်: {submission.submittedAt}</span>
-                  {submission.autoSubmittedOnTimeout ? (
+                  <span>📅 အပ်နှံချိန်: {liveSubmission.submittedAt}</span>
+                  {liveSubmission.autoSubmittedOnTimeout ? (
                     <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold">
                       ⏰ သတ်မှတ်ချိန်ပြည့်၍ အလိုအလျောက်ပိတ်သိမ်းခဲ့သည်
                     </span>

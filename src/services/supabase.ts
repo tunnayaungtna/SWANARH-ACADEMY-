@@ -812,6 +812,8 @@ CREATE INDEX IF NOT EXISTS idx_notifications_expires_at ON public.notifications 
 CREATE INDEX IF NOT EXISTS idx_notifications_post_id ON public.notifications (post_id);
 
 -- 12. Atomic Attendance Check-In RPC (100% Zero Dropped Records for 500+ Concurrent Students)
+ALTER TABLE public.attendance_sessions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
 CREATE OR REPLACE FUNCTION public.atomic_student_checkin(
   p_session_id TEXT,
   p_student_id TEXT,
@@ -931,6 +933,195 @@ EXCEPTION
   WHEN OTHERS THEN
     NULL;
 END $cron$;
+
+-- 14. Server-Side Login Sessions Table (public.user_sessions) & Revoke Direct Anon Deletes
+CREATE TABLE IF NOT EXISTS public.user_sessions (
+  session_token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'student',
+  device_id TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  expires_at TIMESTAMPTZ DEFAULT (NOW() + INTERVAL '30 days')
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON public.user_sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON public.user_sessions (expires_at);
+
+ALTER TABLE public.user_sessions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Service role full access on user_sessions" ON public.user_sessions;
+CREATE POLICY "Service role full access on user_sessions"
+  ON public.user_sessions FOR ALL
+  TO service_role
+  USING (true)
+  WITH CHECK (true);
+
+-- Revoke direct DELETE from anon role on profiles and courses (protected via classroom-admin Edge Function)
+REVOKE DELETE ON public.profiles FROM anon;
+REVOKE DELETE ON public.courses FROM anon;
+
+-- 15. Server-Side Exam Security RPCs (Hide correctIndex from Students & Grade on Server)
+CREATE OR REPLACE FUNCTION public.get_student_quizzes(p_course_id TEXT DEFAULT NULL)
+RETURNS TABLE (
+  id TEXT,
+  course_id TEXT,
+  title TEXT,
+  time_limit_minutes INTEGER,
+  passing_score INTEGER,
+  questions JSONB,
+  created_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  RETURN QUERY
+  SELECT
+    q.id,
+    q.course_id,
+    q.title,
+    q.time_limit_minutes,
+    q.passing_score,
+    COALESCE(
+      (
+        SELECT jsonb_agg(
+          CASE
+            WHEN elem->>'id' = '__quiz_meta__' THEN elem
+            ELSE (elem - 'correctIndex' - 'explanation')
+          END
+        )
+        FROM jsonb_array_elements(COALESCE(q.questions, '[]'::jsonb)) AS elem
+      ),
+      '[]'::jsonb
+    ) AS questions,
+    q.created_at
+  FROM public.quizzes q
+  WHERE (p_course_id IS NULL OR p_course_id = '' OR q.course_id = p_course_id)
+  ORDER BY q.created_at DESC
+  LIMIT 200;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_student_quizzes(TEXT) TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.submit_quiz_attempt(
+  p_quiz_id TEXT,
+  p_student_id TEXT,
+  p_answers JSONB,
+  p_meta JSONB DEFAULT '{}'::jsonb
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_quiz RECORD;
+  v_elem JSONB;
+  v_qid TEXT;
+  v_correct_idx INTEGER;
+  v_student_idx INTEGER;
+  v_total_questions INTEGER := 0;
+  v_correct_count INTEGER := 0;
+  v_score INTEGER := 0;
+  v_passing_score INTEGER := 60;
+  v_passed BOOLEAN := false;
+  v_item_type TEXT := 'exam';
+  v_sub_id TEXT;
+  v_existing RECORD;
+  v_attempt_count INTEGER := 1;
+  v_now_ms BIGINT;
+  v_full_answers JSONB;
+  v_sub_meta JSONB;
+BEGIN
+  SELECT * INTO v_quiz
+  FROM public.quizzes
+  WHERE id = p_quiz_id
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Quiz not found');
+  END IF;
+
+  v_passing_score := COALESCE(v_quiz.passing_score, 60);
+
+  FOR v_elem IN SELECT * FROM jsonb_array_elements(COALESCE(v_quiz.questions, '[]'::jsonb))
+  LOOP
+    v_qid := v_elem->>'id';
+    IF v_qid = '__quiz_meta__' THEN
+      BEGIN
+        v_item_type := COALESCE((v_elem->>'question')::jsonb->>'itemType', 'exam');
+      EXCEPTION WHEN OTHERS THEN
+        v_item_type := 'exam';
+      END;
+    ELSIF v_qid IS NOT NULL AND v_qid <> '' THEN
+      v_total_questions := v_total_questions + 1;
+      v_correct_idx := COALESCE((v_elem->>'correctIndex')::integer, 0);
+      IF p_answers ? v_qid AND (p_answers->>v_qid) ~ '^-?[0-9]+$' THEN
+        v_student_idx := (p_answers->>v_qid)::integer;
+        IF v_student_idx = v_correct_idx THEN
+          v_correct_count := v_correct_count + 1;
+        END IF;
+      END IF;
+    END IF;
+  END LOOP;
+
+  IF v_item_type = 'data_form' OR v_total_questions = 0 THEN
+    v_score := 100;
+    v_passed := true;
+  ELSE
+    v_score := ROUND((v_correct_count::numeric / v_total_questions::numeric) * 100)::integer;
+    v_passed := v_score >= v_passing_score;
+  END IF;
+
+  v_sub_id := 'qsub_' || p_quiz_id || '_' || p_student_id;
+
+  SELECT * INTO v_existing
+  FROM public.quiz_submissions
+  WHERE id = v_sub_id
+  LIMIT 1;
+
+  IF FOUND AND v_existing.answers IS NOT NULL AND (v_existing.answers ? '__sub_meta__') THEN
+    v_attempt_count := COALESCE(((v_existing.answers->'__sub_meta__')->>'attemptCount')::integer, 0) + 1;
+  END IF;
+
+  v_now_ms := (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint;
+
+  v_sub_meta := COALESCE(p_meta, '{}'::jsonb) || jsonb_build_object(
+    'courseId', COALESCE(p_meta->>'courseId', v_quiz.course_id),
+    'correctCount', v_correct_count,
+    'totalQuestions', v_total_questions,
+    'attemptCount', v_attempt_count,
+    'submittedAtMs', COALESCE((p_meta->>'submittedAtMs')::bigint, v_now_ms)
+  );
+
+  v_full_answers := COALESCE(p_answers, '{}'::jsonb) || jsonb_build_object('__sub_meta__', v_sub_meta);
+
+  INSERT INTO public.quiz_submissions (id, quiz_id, student_id, score, passed, answers, submitted_at)
+  VALUES (v_sub_id, p_quiz_id, p_student_id, v_score, v_passed, v_full_answers, NOW())
+  ON CONFLICT (id) DO UPDATE
+  SET score = EXCLUDED.score,
+      passed = EXCLUDED.passed,
+      answers = EXCLUDED.answers,
+      submitted_at = EXCLUDED.submitted_at;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'id', v_sub_id,
+    'quizId', p_quiz_id,
+    'courseId', v_quiz.course_id,
+    'studentId', p_student_id,
+    'score', v_score,
+    'passed', v_passed,
+    'correctCount', v_correct_count,
+    'totalQuestions', v_total_questions,
+    'attemptCount', v_attempt_count,
+    'submittedAtMs', v_now_ms
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.submit_quiz_attempt(TEXT, TEXT, JSONB, JSONB) TO anon, authenticated, service_role;
 `;
 
 export const SUPABASE_PG_CRON_PRIVATE_NOTES_SQL = `-- Enable pg_cron extension (Supabase Pro Plan -> Database -> Extensions -> pg_cron)
@@ -1022,6 +1213,8 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+ALTER TABLE public.attendance_sessions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 CREATE OR REPLACE FUNCTION public.atomic_student_checkin(
   p_session_id TEXT,
@@ -1440,10 +1633,6 @@ export class SupabaseService {
   private static lastBroadcastSentByKind = new Map<string, number>();
   private static visibilityListenerRegistered = false;
   private static hiddenDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  // Live Online Presence Radar state
-  private static presenceListeners = new Set<(users: OnlinePresenceUser[]) => void>();
-  private static onlinePresenceMap = new Map<string, OnlinePresenceUser>();
-  private static localPresencePayload: OnlinePresenceUser | null = null;
 
   private static loadCloudCleanupTimestamps(): void {
     if (
@@ -1581,19 +1770,7 @@ export class SupabaseService {
             quizPatches?: RealtimeQuizPatch[];
             coursePatches?: RealtimeCoursePatch[];
             postPatches?: RealtimePostPatch[];
-            presenceUser?: OnlinePresenceUser;
-            presenceLeaveUserId?: string;
           };
-          if (data.presenceUser && data.presenceUser.userId) {
-            this.onlinePresenceMap.set(data.presenceUser.userId, data.presenceUser);
-            this.emitPresenceState();
-            return;
-          }
-          if (data.presenceLeaveUserId) {
-            this.onlinePresenceMap.delete(data.presenceLeaveUserId);
-            this.emitPresenceState();
-            return;
-          }
           this.triggerRealtimeListeners(data);
         };
       } catch {
@@ -1914,198 +2091,84 @@ export class SupabaseService {
           );
       }
 
-      ch.on('presence', { event: 'sync' }, () => {
-        this.reconcileChannelPresence();
-      })
-        .on('presence', { event: 'join' }, () => {
-          this.reconcileChannelPresence();
-        })
-        .on('presence', { event: 'leave' }, () => {
-          this.reconcileChannelPresence();
-        })
-        .on('broadcast', { event: 'presence_ping' }, (msg) => {
-          const pUser = msg?.payload?.user as OnlinePresenceUser | undefined;
-          if (pUser && pUser.userId) {
-            this.onlinePresenceMap.set(pUser.userId, {
-              ...pUser,
-              lastActiveAtMs: Date.now(),
+      ch.subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          this.isRealtimeChannelSubscribed = true;
+          if (this.queuedRealtimePayloads.length > 0 && this.activeRealtimeChannel) {
+            const pending = [...this.queuedRealtimePayloads];
+            this.queuedRealtimePayloads = [];
+            pending.forEach((payload) => {
+              try {
+                this.activeRealtimeChannel
+                  ?.send({
+                    type: 'broadcast',
+                    event: 'classroom_update',
+                    payload,
+                  })
+                  .catch(() => {});
+              } catch {
+                // ignore
+              }
             });
-            this.emitPresenceState();
           }
-        })
-        .subscribe((status) => {
-          if (status === 'SUBSCRIBED') {
-            this.isRealtimeChannelSubscribed = true;
-            if (this.localPresencePayload && this.activeRealtimeChannel) {
-              try {
-                this.activeRealtimeChannel.track(this.localPresencePayload).catch(() => {});
-              } catch {
-                // ignore
-              }
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          this.isRealtimeChannelSubscribed = false;
+          if (this.activeRealtimeChannel === ch) {
+            try {
+              supabase.removeChannel(ch).catch(() => {});
+            } catch {
+              // ignore
             }
-            if (this.queuedRealtimePayloads.length > 0 && this.activeRealtimeChannel) {
-              const pending = [...this.queuedRealtimePayloads];
-              this.queuedRealtimePayloads = [];
-              pending.forEach((payload) => {
-                try {
-                  this.activeRealtimeChannel
-                    ?.send({
-                      type: 'broadcast',
-                      event: 'classroom_update',
-                      payload,
-                    })
-                    .catch(() => {});
-                } catch {
-                  // ignore
-                }
-              });
-            }
-          } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-            this.isRealtimeChannelSubscribed = false;
-            if (this.activeRealtimeChannel === ch) {
-              try {
-                supabase.removeChannel(ch).catch(() => {});
-              } catch {
-                // ignore
-              }
-              this.activeRealtimeChannel = null;
-              this.activeRealtimeChannelRole = null;
-            }
-            if (
-              typeof document !== 'undefined' &&
-              document.visibilityState !== 'hidden' &&
-              this.realtimeListeners.size > 0
-            ) {
-              if (this.realtimeReconnectTimer) clearTimeout(this.realtimeReconnectTimer);
-              this.realtimeReconnectTimer = setTimeout(() => {
-                this.realtimeReconnectTimer = null;
-                if (
-                  typeof document !== 'undefined' &&
-                  document.visibilityState !== 'hidden' &&
-                  !this.activeRealtimeChannel &&
-                  this.realtimeListeners.size > 0
-                ) {
-                  this.ensureRealtimeChannel();
-                }
-              }, 1500);
-            }
+            this.activeRealtimeChannel = null;
+            this.activeRealtimeChannelRole = null;
           }
-        });
+          if (
+            typeof document !== 'undefined' &&
+            document.visibilityState !== 'hidden' &&
+            this.realtimeListeners.size > 0
+          ) {
+            if (this.realtimeReconnectTimer) clearTimeout(this.realtimeReconnectTimer);
+            this.realtimeReconnectTimer = setTimeout(() => {
+              this.realtimeReconnectTimer = null;
+              if (
+                typeof document !== 'undefined' &&
+                document.visibilityState !== 'hidden' &&
+                !this.activeRealtimeChannel &&
+                this.realtimeListeners.size > 0
+              ) {
+                this.ensureRealtimeChannel();
+              }
+            }, 1500);
+          }
+        }
+      });
       this.activeRealtimeChannel = ch;
     } catch {
       // ignore if WebSocket is unavailable
     }
   }
 
-  private static reconcileChannelPresence(): void {
-    if (!this.activeRealtimeChannel) return;
-    try {
-      const state = this.activeRealtimeChannel.presenceState<OnlinePresenceUser>();
-      const nextMap = new Map<string, OnlinePresenceUser>();
-      if (this.localPresencePayload) {
-        nextMap.set(this.localPresencePayload.userId, this.localPresencePayload);
-      }
-      for (const presences of Object.values(state)) {
-        if (!Array.isArray(presences)) continue;
-        for (const p of presences) {
-          if (p && p.userId) {
-            const existing = nextMap.get(p.userId);
-            if (!existing || (p.lastActiveAtMs || 0) >= (existing.lastActiveAtMs || 0)) {
-              nextMap.set(p.userId, p);
-            }
-          }
-        }
-      }
-      this.onlinePresenceMap = nextMap;
-      this.emitPresenceState();
-    } catch {
-      // ignore
-    }
-  }
-
-  private static emitPresenceState(): void {
-    const list = this.getOnlinePresenceUsers();
-    this.presenceListeners.forEach((cb) => {
-      try {
-        cb(list);
-      } catch {
-        // ignore
-      }
-    });
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('classroom-presence-updated', { detail: list }));
-    }
-  }
-
   static getOnlinePresenceUsers(): OnlinePresenceUser[] {
-    const now = Date.now();
-    const merged = new Map<string, OnlinePresenceUser>();
-    this.onlinePresenceMap.forEach((u, id) => {
-      // Expire stale broadcast entries older than 3 minutes if not refreshed
-      if (now - (u.lastActiveAtMs || u.onlineAtMs || now) <= 180_000) {
-        merged.set(id, u);
-      }
-    });
-    if (this.localPresencePayload) {
-      merged.set(this.localPresencePayload.userId, this.localPresencePayload);
-    }
-    return Array.from(merged.values()).sort((a, b) => {
-      const roleWeight = (r: UserRole) => (r === 'admin' ? 0 : r === 'co_admin' ? 1 : 2);
-      const rw = roleWeight(a.role) - roleWeight(b.role);
-      if (rw !== 0) return rw;
-      return (b.lastActiveAtMs || 0) - (a.lastActiveAtMs || 0);
-    });
+    return [];
   }
 
-  static isUserOnline(userId: string, username?: string): boolean {
-    return Boolean(this.getUserPresence(userId, username));
+  static isUserOnline(_userId: string, _username?: string): boolean {
+    return false;
   }
 
-  static getUserPresence(userId: string, username?: string): OnlinePresenceUser | undefined {
-    const now = Date.now();
-    const cleanUser = (username || '').trim().toLowerCase();
-    if (
-      this.localPresencePayload &&
-      (this.localPresencePayload.userId === userId ||
-        (cleanUser && (this.localPresencePayload.username || '').toLowerCase() === cleanUser))
-    ) {
-      return this.localPresencePayload;
-    }
-    if (userId) {
-      const entry = this.onlinePresenceMap.get(userId);
-      if (entry && now - (entry.lastActiveAtMs || entry.onlineAtMs || 0) <= 180_000) {
-        return entry;
-      }
-    }
-    if (cleanUser) {
-      for (const entry of this.onlinePresenceMap.values()) {
-        if (
-          (entry.username || '').toLowerCase() === cleanUser &&
-          now - (entry.lastActiveAtMs || entry.onlineAtMs || 0) <= 180_000
-        ) {
-          return entry;
-        }
-      }
-    }
+  static getUserPresence(_userId: string, _username?: string): OnlinePresenceUser | undefined {
     return undefined;
   }
 
   static subscribeToOnlinePresence(
-    onChange: (users: OnlinePresenceUser[]) => void
+    _onChange: (users: OnlinePresenceUser[]) => void
   ): () => void {
-    this.presenceListeners.add(onChange);
-    if (this.getLoggedUserRole() !== 'student') {
-      this.ensureRealtimeChannel();
-    }
-    onChange(this.getOnlinePresenceUsers());
-    return () => {
-      this.presenceListeners.delete(onChange);
-    };
+    return () => {};
   }
 
   static trackUserPresence(
-    user: User | null,
-    context?: {
+    _user: User | null,
+    _context?: {
       activeCourseId?: string;
       activeCourseCode?: string;
       activeCourseTitle?: string;
@@ -2113,69 +2176,7 @@ export class SupabaseService {
       activityLabel?: string;
     }
   ): void {
-    if (typeof window === 'undefined') return;
-    if (!user) {
-      const prevId = this.localPresencePayload?.userId;
-      this.localPresencePayload = null;
-      if (prevId) {
-        this.onlinePresenceMap.delete(prevId);
-        try {
-          this.localBroadcastChannel?.postMessage({ presenceLeaveUserId: prevId });
-        } catch {
-          // ignore
-        }
-      }
-      if (this.activeRealtimeChannel && this.isRealtimeChannelSubscribed) {
-        try {
-          this.activeRealtimeChannel.untrack().catch(() => {});
-        } catch {
-          // ignore
-        }
-      }
-      this.emitPresenceState();
-      return;
-    }
-
-    const width = window.innerWidth || 1024;
-    const deviceType: 'Mobile' | 'Tablet' | 'Desktop' =
-      width < 640 ? 'Mobile' : width < 1024 ? 'Tablet' : 'Desktop';
-    const now = Date.now();
-    const payload: OnlinePresenceUser = {
-      userId: user.id,
-      name: user.name,
-      username: user.username,
-      role: user.role,
-      avatar: user.role === 'admin' ? user.avatar : undefined,
-      activeCourseId: context?.activeCourseId,
-      activeCourseCode: context?.activeCourseCode,
-      activeCourseTitle: context?.activeCourseTitle,
-      activeTab: context?.activeTab,
-      activityLabel: context?.activityLabel || '🏠 ပင်မစာမျက်နှာ (Dashboard)',
-      deviceType,
-      onlineAtMs: this.localPresencePayload?.onlineAtMs || now,
-      lastActiveAtMs: now,
-    };
-
-    this.localPresencePayload = payload;
-    this.onlinePresenceMap.set(user.id, payload);
-    if (user.role !== 'student') {
-      this.ensureRealtimeChannel();
-    }
-
-    try {
-      this.localBroadcastChannel?.postMessage({ presenceUser: payload });
-    } catch {
-      // ignore
-    }
-
-    if (user.role !== 'student' && this.activeRealtimeChannel && this.isRealtimeChannelSubscribed) {
-      try {
-        this.activeRealtimeChannel.track(payload).catch(() => {});
-      } catch {
-        // ignore
-      }
-    }
-    this.emitPresenceState();
+    // Online status / presence tracking cleanly disabled
   }
 
   private static triggerRealtimeListeners(meta?: {
@@ -2950,12 +2951,6 @@ export class SupabaseService {
     );
     const role = ((row.role as UserRole) || 'student');
     const userId = String(row.id || '');
-    const rawRowPwd = row.password ? String(row.password).trim() : '';
-    const rawTitlePwd = (decoded.encryptedPassword || '').trim();
-    const rawStoredPwd = rawTitlePwd || rawRowPwd;
-    const resolvedEncryptedPwd = rawStoredPwd
-      ? encryptPassword(rawStoredPwd, role, userId)
-      : '';
     const rawEmail = String(row.email || '').trim().toLowerCase();
     const emailLocalPart = rawEmail.includes('@') ? rawEmail.split('@')[0].trim() : '';
     const rawRowUsername = String(row.username || '').trim().toLowerCase();
@@ -2966,19 +2961,20 @@ export class SupabaseService {
       rawRowUsername ||
       'user';
 
+    // Phase 4 Security: NEVER expose password or ||PWD_ENC: in mapped User objects returned to the browser
     return {
       id: userId,
       name: String(row.name || 'User'),
       username: resolvedUsername,
       email: rawEmail || `${resolvedUsername}@swanarh.edu`,
-      password: resolvedEncryptedPwd,
+      password: '',
       role,
       phone: String(row.phone || ''),
       avatar:
         role !== 'admin'
           ? ''
           : resolveAvatarUrl(String(row.avatar || '')),
-      title: decoded.title,
+      title: (decoded.title || '').split('||PWD_ENC:')[0].trim() || undefined,
       gender: (row.gender as User['gender']) || undefined,
       address: row.address ? String(row.address) : undefined,
       rulesAccepted: decoded.rulesAccepted,
@@ -3039,7 +3035,7 @@ export class SupabaseService {
           return uName === compactId || uEmailLocal === compactId || uEmail === compactId;
         };
 
-        const profileFullCols = 'id,name,username,email,role,phone,avatar,title,gender,address,password';
+        const profileFullCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
         const profilePrimaryCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
         const profileCoreCols = 'id,name,username,email,role,phone,avatar,title';
         const profileNoUsernameCols = 'id,name,email,role,phone,avatar,title';
@@ -3146,7 +3142,7 @@ export class SupabaseService {
         filterSet.add(`email.ilike.%${compactId}@%`);
       }
 
-      const profileFullCols = 'id,name,username,email,role,phone,avatar,title,gender,address,password';
+      const profileFullCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
       const profilePrimaryCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
       const profileCoreCols = 'id,name,username,email,role,phone,avatar,title';
       const profileNoUsernameCols = 'id,name,email,role,phone,avatar,title';
@@ -3380,19 +3376,16 @@ export class SupabaseService {
     const useAvatarLite = mergedKnownAvatars.size > 0;
 
     try {
+      // Phase 4 Security: NEVER select `password` in frontend profile queries
       const liteCols =
         this.profileSchemaMode === 'core'
           ? 'id,name,username,email,role,phone,title'
-          : this.profileSchemaMode === 'no_password'
-          ? 'id,name,username,email,role,phone,title,gender,address'
-          : 'id,name,username,email,role,phone,title,gender,address,password';
+          : 'id,name,username,email,role,phone,title,gender,address';
 
       const fullCols =
         this.profileSchemaMode === 'core'
           ? 'id,name,username,email,role,phone,avatar,title'
-          : this.profileSchemaMode === 'no_password'
-          ? 'id,name,username,email,role,phone,avatar,title,gender,address'
-          : 'id,name,username,email,role,phone,avatar,title,gender,address,password';
+          : 'id,name,username,email,role,phone,avatar,title,gender,address';
 
       const runSearchQuery = async (cols: string, includePhoneAndUsername: boolean = true) => {
         let q = supabase.from('profiles').select(cols, { count: 'exact' });
@@ -3539,19 +3532,16 @@ export class SupabaseService {
 
     const fetcher = async () => {
       try {
+        // Phase 4 Security: NEVER select `password` in frontend profile queries
         const liteCols =
           this.profileSchemaMode === 'core'
             ? 'id,name,username,email,role,phone,title'
-            : this.profileSchemaMode === 'no_password'
-            ? 'id,name,username,email,role,phone,title,gender,address'
-            : 'id,name,username,email,role,phone,title,gender,address,password';
+            : 'id,name,username,email,role,phone,title,gender,address';
 
         const fullCols =
           this.profileSchemaMode === 'core'
             ? 'id,name,username,email,role,phone,avatar,title'
-            : this.profileSchemaMode === 'no_password'
-            ? 'id,name,username,email,role,phone,avatar,title,gender,address'
-            : 'id,name,username,email,role,phone,avatar,title,gender,address,password';
+            : 'id,name,username,email,role,phone,avatar,title,gender,address';
 
         const selectedCols: string = useAvatarLite ? liteCols : fullCols;
         const runProfileSliceQuery = async (
@@ -4358,16 +4348,45 @@ export class SupabaseService {
   }
 
   /**
-   * Fetch all quizzes from Supabase (with fast 8-second Client-Side Cache TTL so exam open/close updates never lag)
+   * Fetch all quizzes from Supabase:
+   * - For students: calls `public.get_student_quizzes` RPC so `correctIndex` and `explanation` are stripped server-side before reaching the browser!
+   * - For Admin/Co-Admin (or if RPC is not yet created): falls back to standard query (and strips `correctIndex` on client if student).
    */
-  static async getRemoteQuizzes(forceRefresh: boolean = false): Promise<Quiz[] | null> {
-    // Cloud-First: bypass clientQueryCache so quiz/exam isOpen state and questions are always 100% fresh from Supabase
+  static async getRemoteQuizzes(
+    forceRefresh: boolean = false,
+    options?: { isStudent?: boolean; courseId?: string }
+  ): Promise<Quiz[] | null> {
     this.invalidateClientCache('quizzes');
     if (forceRefresh) {
       this.inflightGetRequests.delete('quizzes:all');
     }
+    const isStudentCaller =
+      options?.isStudent ??
+      (typeof window !== 'undefined' &&
+        (() => {
+          try {
+            const raw = localStorage.getItem('classroom_current_user');
+            if (!raw) return false;
+            const parsed = JSON.parse(raw) as { role?: string };
+            return parsed?.role === 'student';
+          } catch {
+            return false;
+          }
+        })());
+
     return this.dedupeGet('quizzes:all', async () => {
       try {
+        if (isStudentCaller) {
+          const { data: rpcData, error: rpcErr } = await supabase.rpc('get_student_quizzes', {
+            p_course_id: options?.courseId || null,
+          });
+          if (!rpcErr && Array.isArray(rpcData)) {
+            return (rpcData as unknown as Record<string, unknown>[]).map((row) =>
+              this.decodeQuizRow(row)
+            );
+          }
+        }
+
         const { data, error } = await supabase
           .from('quizzes')
           .select('id,course_id,title,time_limit_minutes,passing_score,questions,created_at')
@@ -4375,14 +4394,137 @@ export class SupabaseService {
           .limit(200);
         if (error || !data) return null;
 
-        const mapped: Quiz[] = data.map((row) =>
-          this.decodeQuizRow(row as unknown as Record<string, unknown>)
-        );
+        const mapped: Quiz[] = data.map((row) => {
+          const decoded = this.decodeQuizRow(row as unknown as Record<string, unknown>);
+          if (isStudentCaller) {
+            return {
+              ...decoded,
+              questions: (decoded.questions || []).map((q) => {
+                const { correctIndex: _ci, explanation: _ex, ...safeQ } = q as QuizQuestion & {
+                  correctIndex?: number;
+                  explanation?: string;
+                };
+                return safeQ as QuizQuestion;
+              }),
+            };
+          }
+          return decoded;
+        });
         return mapped;
       } catch {
         return null;
       }
     });
+  }
+
+  /**
+   * Server-Side Exam Grading RPC (`public.submit_quiz_attempt`):
+   * Grades the student's quiz attempt on the PostgreSQL server without exposing `correctIndex` to the browser,
+   * with up to 4 automatic retries with exponential backoff.
+   */
+  static async submitQuizAttemptWithRpc(params: {
+    quizId: string;
+    courseId: string;
+    studentId: string;
+    studentName: string;
+    studentUsername?: string;
+    answers: Record<string, number>;
+    formResponses?: Record<string, string>;
+    timeSpentSeconds?: number;
+    startedAtMs?: number;
+    startedAtMmt?: string;
+    autoSubmittedOnTimeout?: boolean;
+    submittedAt: string;
+    submittedAtMs: number;
+  }): Promise<{
+    success: boolean;
+    rpcMissing?: boolean;
+    score?: number;
+    passed?: boolean;
+    correctCount?: number;
+    totalQuestions?: number;
+    attemptCount?: number;
+    submissionId?: string;
+    error?: string;
+  }> {
+    this.invalidateClientCache('quiz_submissions');
+    const maxAttempts = 4;
+    const metaPayload = {
+      courseId: params.courseId,
+      studentName: params.studentName,
+      studentUsername: params.studentUsername,
+      formResponses: params.formResponses || undefined,
+      timeSpentSeconds: params.timeSpentSeconds,
+      startedAtMs: params.startedAtMs,
+      startedAtMmt: params.startedAtMmt,
+      autoSubmittedOnTimeout: Boolean(params.autoSubmittedOnTimeout),
+      submittedAt: params.submittedAt,
+      submittedAtMs: params.submittedAtMs,
+    };
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const { data: rpcData, error: rpcErr } = await supabase.rpc('submit_quiz_attempt', {
+          p_quiz_id: params.quizId,
+          p_student_id: params.studentId,
+          p_answers: params.answers || {},
+          p_meta: metaPayload,
+        });
+
+        if (!rpcErr && rpcData && typeof rpcData === 'object') {
+          const resObj = rpcData as {
+            success?: boolean;
+            id?: string;
+            score?: number;
+            passed?: boolean;
+            correctCount?: number;
+            totalQuestions?: number;
+            attemptCount?: number;
+            error?: string;
+          };
+          if (resObj.success) {
+            this.invalidateClientCache('quiz_submissions');
+            return {
+              success: true,
+              submissionId: resObj.id || `qsub_${params.quizId}_${params.studentId}`,
+              score: typeof resObj.score === 'number' ? resObj.score : 0,
+              passed: Boolean(resObj.passed),
+              correctCount: typeof resObj.correctCount === 'number' ? resObj.correctCount : 0,
+              totalQuestions:
+                typeof resObj.totalQuestions === 'number' ? resObj.totalQuestions : 0,
+              attemptCount: typeof resObj.attemptCount === 'number' ? resObj.attemptCount : 1,
+            };
+          }
+          if (resObj.error) {
+            return { success: false, error: resObj.error };
+          }
+        }
+
+        if (rpcErr) {
+          const code = String(rpcErr.code || '');
+          const msg = String(rpcErr.message || '');
+          if (
+            code === '42883' ||
+            code === 'PGRST202' ||
+            msg.includes('submit_quiz_attempt')
+          ) {
+            return { success: false, rpcMissing: true, error: msg };
+          }
+        }
+      } catch {
+        // retry on transient network error
+      }
+
+      if (attempt < maxAttempts - 1) {
+        const backoffMs = 250 * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
+        await new Promise((r) => setTimeout(r, backoffMs));
+      }
+    }
+
+    return {
+      success: false,
+      error: 'အဖြေလွှာ ပေးပို့ရာတွင် အင်တာနက်လိုင်း နှေးကွေးနေပါသည်။ Retry နှိပ်၍ ပြန်လည်ပေးပို့ပေးပါ။',
+    };
   }
 
   /**
@@ -6308,6 +6450,14 @@ export class SupabaseService {
         this.ignoredRealtimeDeleteIds.add(id);
       });
 
+      // First attempt protected deletion via classroom-admin Edge Function if admin sessionToken is present
+      const edgeDeleteRes = await this.invokeAdminEdgeFunction({
+        action: 'delete_user',
+        userId,
+        username: cleanUName,
+        email: cleanEmail,
+      });
+
       await Promise.allSettled([
         supabase.from('assignment_submissions').delete().in('student_id', idList),
         supabase.from('quiz_submissions').delete().in('student_id', idList),
@@ -6330,8 +6480,9 @@ export class SupabaseService {
       }
       const results = await Promise.allSettled(deleteTasks);
       const primaryOk =
-        results[0].status === 'fulfilled' &&
-        !(results[0].value as { error?: unknown })?.error;
+        edgeDeleteRes.success ||
+        (results[0].status === 'fulfilled' &&
+          !(results[0].value as { error?: unknown })?.error);
 
       this.invalidateClientCache('profiles');
       this.invalidateClientCache('profile_candidates');
@@ -6432,6 +6583,12 @@ export class SupabaseService {
         await Promise.allSettled(subCleanupTasks);
       }
 
+      // Attempt protected deletion via classroom-admin Edge Function first
+      const edgeCourseDel = await this.invokeAdminEdgeFunction({
+        action: 'delete_course',
+        courseId,
+      });
+
       await Promise.allSettled([
         supabase.from('posts').delete().eq('course_id', courseId),
         supabase.from('assignments').delete().eq('course_id', courseId),
@@ -6442,12 +6599,13 @@ export class SupabaseService {
           : Promise.resolve(),
       ]);
       const { error } = await supabase.from('courses').delete().eq('id', courseId);
-      if (!error) {
+      const ok = edgeCourseDel.success || !error;
+      if (ok) {
         this.notifyRealtimePeers('delete', {
           deletedIds: [courseId, ...assIds, ...quizIds],
         });
       }
-      return !error;
+      return ok;
     } catch {
       return false;
     }
@@ -7149,6 +7307,8 @@ export class SupabaseService {
    *   atomically updates ONLY that single student's key without ever reading/overwriting any other student's check-in!
    * - Gracefully falls back to row merge update if the user hasn't executed the new RPC SQL yet.
    */
+  private static atomicCheckinRpcSchemaIncompatible = false;
+
   static async syncStudentCheckInToCloud(
     sessionId: string,
     studentId: string,
@@ -7169,6 +7329,22 @@ export class SupabaseService {
     }
 
     try {
+      // Ensure p_record is a strictly valid JSON object matching AttendanceRecord (no undefined properties)
+      const sanitizedRecord: AttendanceRecord | null =
+        record === null
+          ? null
+          : {
+              studentId: String(record.studentId || studentId),
+              studentName: String(record.studentName || 'Student'),
+              status: record.status || 'present',
+              ...(record.checkedInAt ? { checkedInAt: String(record.checkedInAt) } : {}),
+              ...(typeof record.checkedInAtMs === 'number'
+                ? { checkedInAtMs: record.checkedInAtMs }
+                : {}),
+              checkedInBy: record.checkedInBy || 'student',
+              ...(record.note ? { note: String(record.note) } : {}),
+            };
+
       const accumulatedRecords: Record<string, AttendanceRecord> = {};
       if (fallbackSession?.records && typeof fallbackSession.records === 'object') {
         for (const [k, v] of Object.entries(fallbackSession.records)) {
@@ -7177,111 +7353,134 @@ export class SupabaseService {
           }
         }
       }
-      if (record === null) {
+      if (sanitizedRecord === null) {
         delete accumulatedRecords[studentId];
       } else {
-        accumulatedRecords[studentId] = record;
+        accumulatedRecords[studentId] = sanitizedRecord;
       }
 
       const maxAttempts = 4;
-      let rpcMissing = false;
 
-      // 1. Primary path: PostgreSQL atomic_student_checkin RPC with 4x automatic retry & exponential backoff
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const { data: rpcData, error: rpcErr } = await supabase.rpc('atomic_student_checkin', {
-          p_session_id: sessionId,
-          p_student_id: studentId,
-          p_record: record,
-        });
-
-        if (!rpcErr && typeof rpcData === 'boolean') {
-          if (rpcData === true) {
-            this.invalidateClientCache('attendance');
-            return {
-              success: true,
-              remoteIsOpen: true,
-              remoteStatusUpdatedAtMs: fallbackSession?.statusUpdatedAtMs || Date.now(),
-              mergedRecords: accumulatedRecords,
-            };
-          } else {
-            return {
-              success: false,
-              closedRemotely: true,
-              remoteIsOpen: false,
-              remoteStatusUpdatedAtMs: Date.now(),
-            };
-          }
-        }
-
-        if (!rpcErr && rpcData && typeof rpcData === 'object') {
-          const resultObj = rpcData as {
-            success?: boolean;
-            closed_remotely?: boolean;
-            not_found?: boolean;
-            is_open?: boolean;
-            records?: Record<string, AttendanceRecord>;
+      // 1. Primary path: PostgreSQL atomic_student_checkin RPC (skipped automatically if remote RPC has a 42703/42883 schema mismatch)
+      if (!this.atomicCheckinRpcSchemaIncompatible) {
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          const rpcParams = {
+            p_session_id: String(sessionId),
+            p_student_id: String(studentId),
+            p_record: sanitizedRecord ? JSON.parse(JSON.stringify(sanitizedRecord)) : null,
           };
+          const { data: rpcData, error: rpcErr } = await supabase.rpc(
+            'atomic_student_checkin',
+            rpcParams
+          );
 
-          const cleanRemoteRecords: Record<string, AttendanceRecord> = {};
-          if (resultObj.records && typeof resultObj.records === 'object') {
-            for (const [k, v] of Object.entries(resultObj.records)) {
-              if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
-                cleanRemoteRecords[k] = v;
-              }
+          if (!rpcErr && typeof rpcData === 'boolean') {
+            if (rpcData === true) {
+              this.invalidateClientCache('attendance');
+              return {
+                success: true,
+                remoteIsOpen: true,
+                remoteStatusUpdatedAtMs: fallbackSession?.statusUpdatedAtMs || Date.now(),
+                mergedRecords: accumulatedRecords,
+              };
+            } else {
+              return {
+                success: false,
+                closedRemotely: true,
+                remoteIsOpen: false,
+                remoteStatusUpdatedAtMs: Date.now(),
+              };
             }
           }
 
-          if (resultObj.closed_remotely) {
-            return {
-              success: false,
-              closedRemotely: true,
-              remoteIsOpen: false,
-              remoteStatusUpdatedAtMs: Date.now(),
-              mergedRecords: cleanRemoteRecords,
+          if (!rpcErr && rpcData && typeof rpcData === 'object') {
+            const resultObj = rpcData as {
+              success?: boolean;
+              closed_remotely?: boolean;
+              not_found?: boolean;
+              is_open?: boolean;
+              records?: Record<string, AttendanceRecord>;
             };
+
+            const cleanRemoteRecords: Record<string, AttendanceRecord> = {};
+            if (resultObj.records && typeof resultObj.records === 'object') {
+              for (const [k, v] of Object.entries(resultObj.records)) {
+                if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
+                  cleanRemoteRecords[k] = v;
+                }
+              }
+            }
+
+            if (resultObj.closed_remotely) {
+              return {
+                success: false,
+                closedRemotely: true,
+                remoteIsOpen: false,
+                remoteStatusUpdatedAtMs: Date.now(),
+                mergedRecords: cleanRemoteRecords,
+              };
+            }
+
+            if (resultObj.success) {
+              this.invalidateClientCache('attendance');
+              return {
+                success: true,
+                remoteIsOpen: true,
+                remoteStatusUpdatedAtMs: fallbackSession?.statusUpdatedAtMs || Date.now(),
+                mergedRecords:
+                  Object.keys(cleanRemoteRecords).length > 0
+                    ? cleanRemoteRecords
+                    : accumulatedRecords,
+              };
+            }
+
+            if (resultObj.not_found) {
+              break;
+            }
           }
 
-          if (resultObj.success) {
-            this.invalidateClientCache('attendance');
-            return {
-              success: true,
-              remoteIsOpen: true,
-              remoteStatusUpdatedAtMs: fallbackSession?.statusUpdatedAtMs || Date.now(),
-              mergedRecords:
-                Object.keys(cleanRemoteRecords).length > 0
-                  ? cleanRemoteRecords
-                  : accumulatedRecords,
-            };
-          }
-
-          if (resultObj.not_found) {
+          if (!rpcErr && rpcData === null) {
+            // 0 rows matched in boolean SQL variant (e.g., session not yet in DB or closed) -> fall through to direct row check/upsert
             break;
           }
-        }
 
-        if (rpcErr) {
-          const errCode = String(rpcErr.code || '');
-          const errMsg = String(rpcErr.message || '');
-          if (
-            errCode === '42883' ||
-            errCode === 'PGRST202' ||
-            errMsg.includes('atomic_student_checkin')
-          ) {
-            rpcMissing = true;
-            break;
+          if (rpcErr) {
+            const errCode = String(rpcErr.code || '');
+            const errMsg = String(rpcErr.message || '');
+            console.warn(
+              '[SupabaseService.syncStudentCheckInToCloud] atomic_student_checkin RPC fallback triggered:',
+              {
+                attempt: attempt + 1,
+                errorMessage: rpcErr.message,
+                errorCode: rpcErr.code,
+                errorDetails: rpcErr.details,
+                errorHint: rpcErr.hint,
+                data: rpcData,
+                params: rpcParams,
+              }
+            );
+            // Immediately switch to direct row merge update if RPC is missing or references a non-existent column like updated_at (42703)
+            if (
+              errCode === '42703' ||
+              errCode === '42883' ||
+              errCode === '42P01' ||
+              errCode === 'PGRST202' ||
+              errMsg.includes('updated_at') ||
+              errMsg.includes('atomic_student_checkin')
+            ) {
+              this.atomicCheckinRpcSchemaIncompatible = true;
+              break;
+            }
           }
-        }
 
-        if (attempt < maxAttempts - 1) {
-          const backoffMs = 250 * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
-          await new Promise((r) => setTimeout(r, backoffMs));
+          if (attempt < maxAttempts - 1) {
+            const backoffMs = 250 * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
+            await new Promise((r) => setTimeout(r, backoffMs));
+          }
         }
       }
 
-      // 2. Only fall back to row read-modify-write if the RPC function is not yet created in Supabase
-      if (!rpcMissing) {
-        return { success: false };
-      }
+      // 2. Fallback: Direct attendance_sessions check / merge update / upsert if RPC is missing, returned not_found/null, or errored
       const fallbackAttempts = maxAttempts;
       for (let attempt = 0; attempt < fallbackAttempts; attempt++) {
         const { data: existingRow, error: fetchErr } = await supabase
@@ -7289,6 +7488,16 @@ export class SupabaseService {
           .select('id,is_open,opened_by,records')
           .eq('id', sessionId)
           .maybeSingle();
+
+        if (fetchErr) {
+          console.error('[SupabaseService.syncStudentCheckInToCloud] Fallback SELECT error:', {
+            attempt: attempt + 1,
+            errorMessage: fetchErr.message,
+            errorCode: fetchErr.code,
+            errorDetails: fetchErr.details,
+            sessionId,
+          });
+        }
 
         if (!fetchErr && existingRow) {
           const decodedRemote = decodeAttendanceOpenedBy(
@@ -7321,10 +7530,10 @@ export class SupabaseService {
               accumulatedRecords[k] = v;
             }
           }
-          if (record === null) {
+          if (sanitizedRecord === null) {
             delete accumulatedRecords[studentId];
           } else {
-            accumulatedRecords[studentId] = record;
+            accumulatedRecords[studentId] = sanitizedRecord;
           }
 
           const nextRecords: Record<string, AttendanceRecord> = { ...accumulatedRecords };
@@ -7355,36 +7564,33 @@ export class SupabaseService {
               remoteStatusUpdatedAtMs: preservedStatusMs,
               mergedRecords: nextRecords,
             };
+          } else {
+            console.error('[SupabaseService.syncStudentCheckInToCloud] Fallback UPDATE error:', {
+              attempt: attempt + 1,
+              errorMessage: updateErr.message,
+              errorCode: updateErr.code,
+              errorDetails: updateErr.details,
+              sessionId,
+            });
           }
         }
 
-        if (!fetchErr && !existingRow) {
-          const isDemoSession = /^att-sess-\d{1,4}$/.test(sessionId || '');
-          if (!isDemoSession && fallbackSession && fallbackSession.isOpen) {
-            const sessionToCreate: AttendanceSession = {
-              ...fallbackSession,
-              isOpen: true,
-              records: accumulatedRecords,
-            };
-            const createdOk = await this.upsertAttendanceSession(sessionToCreate, {
-              force: true,
-            });
-            if (createdOk) {
-              this.invalidateClientCache('attendance');
-              return {
-                success: true,
-                remoteIsOpen: true,
-                remoteStatusUpdatedAtMs: fallbackSession.statusUpdatedAtMs || Date.now(),
-                mergedRecords: accumulatedRecords,
-              };
-            }
-          }
-          if (isDemoSession) {
+        if (!fetchErr && !existingRow && fallbackSession && fallbackSession.isOpen) {
+          const sessionToCreate: AttendanceSession = {
+            ...fallbackSession,
+            isOpen: true,
+            records: accumulatedRecords,
+          };
+          const createdOk = await this.upsertAttendanceSession(sessionToCreate, {
+            force: true,
+          });
+          if (createdOk) {
+            this.invalidateClientCache('attendance');
             return {
-              success: false,
-              closedRemotely: true,
-              remoteIsOpen: false,
-              remoteStatusUpdatedAtMs: Date.now(),
+              success: true,
+              remoteIsOpen: true,
+              remoteStatusUpdatedAtMs: fallbackSession.statusUpdatedAtMs || Date.now(),
+              mergedRecords: accumulatedRecords,
             };
           }
         }
@@ -7838,7 +8044,174 @@ export class SupabaseService {
   }
 
   /**
-   * Sign In directly against the Supabase `profiles` table (supporting both Username and Email login)
+   * Phase 4 Server-Side Login Edge Function (`classroom-login`):
+   * - Authenticates against `/functions/v1/classroom-login` on the server (supporting both `ENC_V1:` and plaintext passwords).
+   * - Enforces single-device policy for students on the server, records a session token in `public.user_sessions`,
+   *   and returns `{ user, sessionToken }` WITHOUT `password` or `||PWD_ENC:` in `title`.
+   */
+  static async loginViaEdgeFunction(params: {
+    identifier: string;
+    password: string;
+    expectedRole?: UserRole;
+    deviceId?: string;
+    forceTakeover?: boolean;
+  }): Promise<{
+    success: boolean;
+    user?: User;
+    sessionToken?: string;
+    error?: string;
+    roleMismatchRole?: UserRole;
+    sessionLockedByOtherDevice?: boolean;
+    edgeFunctionUnavailable?: boolean;
+  }> {
+    try {
+      const proxyEndpoint =
+        typeof window !== 'undefined' && window.location?.origin
+          ? `${window.location.origin}/api/supabase-proxy/functions/v1/classroom-login`
+          : `${SUPABASE_CONFIG.url}/functions/v1/classroom-login`;
+
+      const response = await fetch(proxyEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: SUPABASE_CONFIG.publishableKey,
+          Authorization: `Bearer ${SUPABASE_CONFIG.publishableKey}`,
+        },
+        body: JSON.stringify({
+          identifier: params.identifier,
+          password: params.password,
+          expectedRole: params.expectedRole,
+          deviceId: params.deviceId,
+          forceTakeover: Boolean(params.forceTakeover),
+        }),
+      });
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        return { success: false, edgeFunctionUnavailable: true };
+      }
+
+      const data = (await response.json()) as {
+        success?: boolean;
+        user?: User;
+        sessionToken?: string;
+        error?: string;
+        roleMismatchRole?: UserRole;
+        sessionLockedByOtherDevice?: boolean;
+      };
+
+      if (response.status === 404) {
+        return { success: false, edgeFunctionUnavailable: true };
+      }
+
+      if (data.success && data.user) {
+        const sanitizedUser: User = {
+          ...data.user,
+          password: '',
+          title: (data.user.title || '').split('||PWD_ENC:')[0].trim() || undefined,
+        };
+        return {
+          success: true,
+          user: sanitizedUser,
+          sessionToken: data.sessionToken || sanitizedUser.activeSessionToken,
+        };
+      }
+
+      return {
+        success: false,
+        error: data.error,
+        roleMismatchRole: data.roleMismatchRole,
+        sessionLockedByOtherDevice: Boolean(data.sessionLockedByOtherDevice),
+      };
+    } catch {
+      return { success: false, edgeFunctionUnavailable: true };
+    }
+  }
+
+  /**
+   * Phase 4 Server-Side Admin Mutation Edge Function (`classroom-admin`):
+   * - Validates caller's `sessionToken` against `public.user_sessions` (requiring `admin` or `co_admin` role)
+   * - Executes protected admin operations (`create_user`, `reset_password`, `delete_user`, `delete_course`) using `SUPABASE_SERVICE_ROLE_KEY`.
+   */
+  static async invokeAdminEdgeFunction(payload: {
+    action: 'create_user' | 'upsert_user' | 'reset_password' | 'delete_user' | 'delete_course';
+    sessionToken?: string;
+    user?: Partial<User> & { password?: string };
+    userId?: string;
+    username?: string;
+    email?: string;
+    newPassword?: string;
+    mustChangePassword?: boolean;
+    courseId?: string;
+  }): Promise<{
+    success: boolean;
+    user?: User;
+    deletedIds?: string[];
+    error?: string;
+    edgeFunctionUnavailable?: boolean;
+  }> {
+    try {
+      const token =
+        payload.sessionToken ||
+        (typeof window !== 'undefined'
+          ? localStorage.getItem('classroom_session_token') || ''
+          : '');
+
+      if (!token) {
+        return { success: false, edgeFunctionUnavailable: true };
+      }
+
+      const proxyEndpoint =
+        typeof window !== 'undefined' && window.location?.origin
+          ? `${window.location.origin}/api/supabase-proxy/functions/v1/classroom-admin`
+          : `${SUPABASE_CONFIG.url}/functions/v1/classroom-admin`;
+
+      const response = await fetch(proxyEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: SUPABASE_CONFIG.publishableKey,
+          Authorization: `Bearer ${SUPABASE_CONFIG.publishableKey}`,
+          'x-session-token': token,
+        },
+        body: JSON.stringify({
+          ...payload,
+          sessionToken: token,
+        }),
+      });
+
+      if (response.status === 404) {
+        return { success: false, edgeFunctionUnavailable: true };
+      }
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        return { success: false, edgeFunctionUnavailable: true };
+      }
+
+      const data = (await response.json()) as {
+        success?: boolean;
+        user?: User;
+        deletedIds?: string[];
+        error?: string;
+      };
+
+      if (data.success) {
+        return {
+          success: true,
+          user: data.user ? { ...data.user, password: '' } : undefined,
+          deletedIds: data.deletedIds,
+        };
+      }
+
+      return { success: false, error: data.error };
+    } catch {
+      return { success: false, edgeFunctionUnavailable: true };
+    }
+  }
+
+  /**
+   * Sign In via Server-Side `classroom-login` Edge Function
    */
   static async signInWithSupabase(
     identifier: string,
@@ -7854,24 +8227,19 @@ export class SupabaseService {
         };
       }
 
-      const candidates = await this.getRemoteCandidateProfiles(cleanId, true);
-      if (!candidates || candidates.length === 0) {
-        return {
-          user: null,
-          error:
-            'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။',
-        };
-      }
+      const edgeRes = await this.loginViaEdgeFunction({
+        identifier: cleanId,
+        password: cleanPwd,
+      });
 
-      for (const candidate of candidates) {
-        if (candidate.password && verifyPassword(cleanPwd, candidate.password, candidate.role)) {
-          return { user: candidate };
-        }
+      if (edgeRes.success && edgeRes.user) {
+        return { user: edgeRes.user };
       }
 
       return {
         user: null,
         error:
+          edgeRes.error ||
           'Username သို့မဟုတ် Email နှင့် Password မှားယွင်းနေပါသည်။ ကျေးဇူးပြု၍ ပြန်လည်စစ်ဆေးပြီး ဝင်ရောက်ပါ။',
       };
     } catch (err: unknown) {
