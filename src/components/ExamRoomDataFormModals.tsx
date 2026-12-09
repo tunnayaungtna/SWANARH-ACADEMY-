@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Course,
   DataFormField,
@@ -20,11 +20,10 @@ import {
   Search,
   ArrowUp,
   ArrowDown,
-  Globe,
   Sparkles,
-  Edit3,
   Users,
-  Eye,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 
 const MMT_OFFSET_MS = (6 * 60 + 30) * 60 * 1000;
@@ -853,6 +852,20 @@ export const DataFormEditorModal: React.FC<{
       setErrorMsg('⚠️ ဖောင်ခေါင်းစဉ် (Form Title) ထည့်သွင်းပေးပါ။');
       return;
     }
+
+    const openTrim = scheduledOpenAt.trim();
+    const closeTrim = scheduledCloseAt.trim();
+    if (openTrim && closeTrim) {
+      const openMs = ClassroomDB.parseQuizScheduleMs(openTrim, timezoneMode);
+      const closeMs = ClassroomDB.parseQuizScheduleMs(closeTrim, timezoneMode);
+      if (!Number.isNaN(openMs) && !Number.isNaN(closeMs) && closeMs <= openMs) {
+        setErrorMsg(
+          '⚠️ ဖောင်ပိတ်မည့်အချိန် (Close Time) သည် ဖောင်စဖွင့်မည့်အချိန် (Open Time) ထက် နောက်ကျရပါမည်။'
+        );
+        return;
+      }
+    }
+
     const validFields = fields
       .map((f, i) => ({
         ...f,
@@ -871,29 +884,47 @@ export const DataFormEditorModal: React.FC<{
       return;
     }
 
-    ClassroomDB.saveQuiz(
-      {
-        id: initialForm?.id,
-        courseId: course.id,
-        title: title.trim(),
-        description: description.trim(),
-        durationMinutes: 60,
-        passingScore: 100,
-        itemType: 'data_form',
-        formFields: validFields,
-        allowStudentEditSubmission: allowStudentEdit,
-        mode: 'exam',
-        enableFlashcards: false,
-        showAnswersImmediately: true,
-        isOpen,
-        timezoneMode,
-        scheduledOpenAt: scheduledOpenAt.trim() || undefined,
-        scheduledCloseAt: scheduledCloseAt.trim() || undefined,
-        questions: [],
-      },
-      currentUser
-    );
-    onSaved();
+    for (const vf of validFields) {
+      if (vf.type === 'select' && (!vf.options || vf.options.length === 0)) {
+        setErrorMsg(
+          `⚠️ "${vf.label}" အကွက်အတွက် ရွေးချယ်စရာ (Dropdown Options) အနည်းဆုံး (၁) ခု ထည့်သွင်းပေးပါ။`
+        );
+        return;
+      }
+    }
+
+    try {
+      ClassroomDB.saveQuiz(
+        {
+          id: initialForm?.id,
+          courseId: course.id,
+          title: title.trim(),
+          description: description.trim(),
+          durationMinutes: 60,
+          passingScore: 100,
+          itemType: 'data_form',
+          formFields: validFields,
+          allowStudentEditSubmission: allowStudentEdit,
+          mode: 'exam',
+          enableFlashcards: false,
+          showAnswersImmediately: true,
+          isOpen,
+          timezoneMode,
+          scheduledOpenAt: openTrim || undefined,
+          scheduledCloseAt: closeTrim || undefined,
+          questions: [],
+        },
+        currentUser
+      );
+      setErrorMsg(null);
+      onSaved();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : '⚠️ ဖောင်သိမ်းဆည်းရာတွင် အမှားအယွင်းဖြစ်ပေါ်နေပါသည်။'
+      );
+    }
   };
 
   return (
@@ -1177,6 +1208,11 @@ export const DataFormEditorModal: React.FC<{
                         value={(field.options || []).join(', ')}
                         onChange={(e) =>
                           handleUpdateField(idx, {
+                            options: e.target.value.split(/[,၊]/),
+                          })
+                        }
+                        onBlur={(e) =>
+                          handleUpdateField(idx, {
                             options: e.target.value
                               .split(/[,၊]/)
                               .map((s) => s.trim())
@@ -1292,6 +1328,29 @@ export const StudentDataFormFillModal: React.FC<{
     existingSubmission || null
   );
   const [justSubmitted, setJustSubmitted] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+
+  useEffect(() => {
+    if (existingSubmission && !justSubmitted) {
+      setSavedSub(existingSubmission);
+    }
+  }, [existingSubmission, justSubmitted]);
+
+  useEffect(() => {
+    const handleSyncEvent = (e: Event) => {
+      const detail = (e as CustomEvent).detail as
+        | { quizId: string; status: 'saving' | 'saved' | 'error' }
+        | undefined;
+      if (detail && detail.quizId === form.id) {
+        setSyncState(detail.status);
+      }
+    };
+    window.addEventListener('quiz-submission-sync-state', handleSyncEvent);
+    return () => {
+      window.removeEventListener('quiz-submission-sync-state', handleSyncEvent);
+    };
+  }, [form.id]);
 
   const handleFieldChange = (field: DataFormField, rawVal: string) => {
     const nextVal =
@@ -1301,18 +1360,49 @@ export const StudentDataFormFillModal: React.FC<{
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
     for (const f of fields) {
       const val = (values[f.id] || '').trim();
       if (f.required && !val) {
         setErrorMsg(`⚠️ "${f.label}" အကွက်ကို မဖြစ်မနေ ဖြည့်သွင်းပေးပါ။`);
         return;
       }
+      if (f.type === 'phone' && val) {
+        const digitsOnly = val.replace(/[^0-9\u1040-\u1049]/g, '');
+        if (digitsOnly.length < 6) {
+          setErrorMsg(`⚠️ "${f.label}" တွင် မှန်ကန်သော ဖုန်းနံပါတ် ထည့်သွင်းပေးပါ။`);
+          return;
+        }
+      }
     }
-    const sub = ClassroomDB.submitDataForm(form, values, currentUser);
-    setSavedSub(sub);
-    setJustSubmitted(true);
-    setErrorMsg(null);
-    onSubmitted();
+
+    setIsSubmitting(true);
+    setSyncState('saving');
+    try {
+      const sub = ClassroomDB.submitDataForm(form, values, currentUser);
+      setSavedSub(sub);
+      setJustSubmitted(true);
+      setErrorMsg(null);
+      onSubmitted();
+    } catch (err) {
+      setSyncState('idle');
+      setErrorMsg(
+        err instanceof Error
+          ? `⚠️ ${err.message}`
+          : '⚠️ ဖောင်ပေးပို့ရာတွင် အမှားအယွင်းဖြစ်ပေါ်နေပါသည်။'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRetrySync = async () => {
+    if (!savedSub) return;
+    setSyncState('saving');
+    const ok = await ClassroomDB.retryQuizSubmissionSync(form.id, currentUser.id);
+    setSyncState(ok ? 'saved' : 'error');
+    if (ok) onSubmitted();
   };
 
   return (
@@ -1354,12 +1444,33 @@ export const StudentDataFormFillModal: React.FC<{
             </div>
           )}
 
+          {syncState === 'error' && savedSub && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold text-amber-900 dark:text-amber-200">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  အင်တာနက်လိုင်း နှေးနေပါသည် — သင့်အချက်အလက်ကို စက်ထဲတွင် သိမ်းထားပြီး ဆာဗာသို့ ပြန်ပို့နိုင်ပါသည်။
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleRetrySync}
+                className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Network Error — Retry Submission</span>
+              </button>
+            </div>
+          )}
+
           {justSubmitted && (
             <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 space-y-2">
               <div className="text-xs sm:text-sm font-extrabold flex items-center gap-2">
                 <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0" />
                 <span>
-                  ✅ သင်၏ အချက်အလက်များကို ဆရာ / လက်ထောက်ဆရာများထံ အောင်မြင်စွာ ပေးပို့သိမ်းဆည်းပြီးပါပြီ!
+                  {syncState === 'saving'
+                    ? '⏳ ဆာဗာသို့ အချက်အလက်များ ပေးပို့သိမ်းဆည်းနေပါသည် (Saving...)...'
+                    : '✅ Submitted Successfully — သင်၏ အချက်အလက်များကို ဆရာ / လက်ထောက်ဆရာများထံ အောင်မြင်စွာ ပေးပို့သိမ်းဆည်းပြီးပါပြီ!'}
                 </span>
               </div>
               {savedSub && (
@@ -1480,11 +1591,14 @@ export const StudentDataFormFillModal: React.FC<{
               </button>
               <button
                 type="submit"
-                className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-extrabold shadow-md flex items-center gap-1.5 cursor-pointer"
+                disabled={isSubmitting || syncState === 'saving'}
+                className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
-                  {existingSubmission
+                  {isSubmitting || syncState === 'saving'
+                    ? 'သိမ်းဆည်းနေပါသည် (Saving...)'
+                    : existingSubmission
                     ? 'အချက်အလက် ပြင်ဆင်ပေးပို့မည် (Update)'
                     : 'အချက်အလက် အတည်ပြုပေးပို့မည် (Submit Form)'}
                 </span>
@@ -1518,6 +1632,48 @@ export const DataFormResponsesModal: React.FC<{
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+
+  // Pull fresh form responses from Supabase when instructor opens modal & listen for live updates
+  useEffect(() => {
+    let mounted = true;
+    setIsSyncingCloud(true);
+    ClassroomDB.syncQuizzesFromCloud(true, form.id, course.id)
+      .then((changed) => {
+        if (mounted && changed) {
+          setRefreshTick((t) => t + 1);
+          onRefresh();
+        }
+      })
+      .finally(() => {
+        if (mounted) setIsSyncingCloud(false);
+      });
+
+    const handleRealtime = () => {
+      if (mounted) {
+        setRefreshTick((t) => t + 1);
+        onRefresh();
+      }
+    };
+    window.addEventListener('classroom-realtime-sync', handleRealtime);
+    window.addEventListener('quiz-realtime-updated', handleRealtime);
+    return () => {
+      mounted = false;
+      window.removeEventListener('classroom-realtime-sync', handleRealtime);
+      window.removeEventListener('quiz-realtime-updated', handleRealtime);
+    };
+  }, [form.id, course.id]);
+
+  const handleManualRefresh = async () => {
+    setIsSyncingCloud(true);
+    try {
+      await ClassroomDB.syncQuizzesFromCloud(true, form.id, course.id);
+      setRefreshTick((t) => t + 1);
+      onRefresh();
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
 
   const fields: DataFormField[] = useMemo(
     () =>
@@ -1585,6 +1741,18 @@ export const DataFormResponsesModal: React.FC<{
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={isSyncingCloud}
+              className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin text-teal-600' : ''}`}
+              />
+              <span>Refresh</span>
+            </button>
+
             <button
               type="button"
               disabled={isExportingPdf}

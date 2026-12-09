@@ -8642,6 +8642,48 @@ export class ClassroomDB {
   }
 
   // Quizzes & Scoring
+  static normalizeQuizIndex(val: unknown): number | undefined {
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return Math.max(0, Math.round(val));
+    }
+    if (typeof val === 'string') {
+      const trimmed = val.trim().toUpperCase();
+      if (/^\d+$/.test(trimmed)) {
+        return Math.max(0, parseInt(trimmed, 10));
+      }
+      const letterMap: Record<string, number> = {
+        A: 0,
+        B: 1,
+        C: 2,
+        D: 3,
+        E: 4,
+        F: 5,
+        G: 6,
+        H: 7,
+        'က': 0,
+        'ခ': 1,
+        'ဂ': 2,
+        'ဃ': 3,
+        'င': 4,
+        'စ': 5,
+        'ဆ': 6,
+        'ဇ': 7,
+        '၁': 0,
+        '၂': 1,
+        '၃': 2,
+        '၄': 3,
+        '၅': 4,
+        '၆': 5,
+        '၇': 6,
+        '၈': 7,
+      };
+      if (trimmed in letterMap) {
+        return letterMap[trimmed];
+      }
+    }
+    return undefined;
+  }
+
   static getQuizzes(courseId: string): Quiz[] {
     const deletedSet = new Set(this.getDeletedIds());
     const quizzes = this.getItem<Quiz[]>(STORAGE_KEYS.QUIZZES, INITIAL_QUIZZES);
@@ -8649,6 +8691,37 @@ export class ClassroomDB {
       .filter(
         (q) => q.courseId === courseId && !deletedSet.has(q.id) && !deletedSet.has(q.courseId)
       )
+      .map((q) => {
+        const cachedReview = this.getReviewedQuizQuestions(q.id);
+        const reviewById = new Map<string, QuizQuestion>();
+        if (cachedReview) {
+          cachedReview.forEach((rq) => {
+            if (rq && rq.id) reviewById.set(rq.id, rq);
+          });
+        }
+        return {
+          ...q,
+          questions: (q.questions || []).map((item, idx) => {
+            if (!item || item.id === '__quiz_meta__') return item;
+            const rawItem = item as unknown as Record<string, unknown>;
+            const matchedReview =
+              reviewById.get(item.id) || (cachedReview && cachedReview[idx]) || undefined;
+            const normIdx =
+              this.normalizeQuizIndex(item.correctIndex) ??
+              this.normalizeQuizIndex(rawItem.correct_index) ??
+              this.normalizeQuizIndex(rawItem.correctAnswer) ??
+              this.normalizeQuizIndex(rawItem.answer) ??
+              (matchedReview ? this.normalizeQuizIndex(matchedReview.correctIndex) : undefined);
+            return {
+              ...item,
+              ...(typeof normIdx === 'number' ? { correctIndex: normIdx } : {}),
+              ...(item.explanation || !matchedReview?.explanation
+                ? {}
+                : { explanation: matchedReview.explanation }),
+            };
+          }),
+        };
+      })
       .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
   }
 
@@ -9314,6 +9387,107 @@ export class ClassroomDB {
     }
   }
 
+  private static reviewedQuizQuestionsMap = new Map<string, QuizQuestion[]>();
+
+  static getReviewedQuizQuestions(quizId: string): QuizQuestion[] | null {
+    return this.reviewedQuizQuestionsMap.get(quizId) || null;
+  }
+
+  static applyReviewedQuizQuestions(quizId: string, reviewQuestions: QuizQuestion[]): void {
+    if (!quizId || !Array.isArray(reviewQuestions) || reviewQuestions.length === 0) return;
+    this.reviewedQuizQuestionsMap.set(quizId, reviewQuestions);
+
+    // Also persist the normalized answer key into STORAGE_KEYS.QUIZZES so grading & review are instant
+    const allQuizzes = this.getItem<Quiz[]>(STORAGE_KEYS.QUIZZES, INITIAL_QUIZZES);
+    const reviewMap = new Map<string, QuizQuestion>();
+    reviewQuestions.forEach((rq) => {
+      if (rq && rq.id && rq.id !== '__quiz_meta__') {
+        reviewMap.set(rq.id, rq);
+      }
+    });
+
+    let updatedAnyQuiz = false;
+    const nextQuizzes = allQuizzes.map((q) => {
+      if (q.id !== quizId) return q;
+      updatedAnyQuiz = true;
+      return {
+        ...q,
+        questions: (q.questions || []).map((item, idx) => {
+          if (!item || item.id === '__quiz_meta__') return item;
+          const matched = reviewMap.get(item.id) || reviewQuestions[idx];
+          if (!matched) return item;
+          const normIdx =
+            this.normalizeQuizIndex(matched.correctIndex) ??
+            this.normalizeQuizIndex(item.correctIndex);
+          return {
+            ...item,
+            ...(typeof normIdx === 'number' ? { correctIndex: normIdx } : {}),
+            ...(matched.explanation ? { explanation: matched.explanation } : {}),
+          };
+        }),
+      };
+    });
+
+    if (updatedAnyQuiz) {
+      this.setItem(STORAGE_KEYS.QUIZZES, nextQuizzes);
+    }
+  }
+
+  static async fetchStudentQuizReview(
+    quizId: string,
+    studentId: string
+  ): Promise<QuizQuestion[] | null> {
+    const cached = this.reviewedQuizQuestionsMap.get(quizId);
+    if (cached && cached.some((q) => typeof q.correctIndex === 'number')) {
+      return cached;
+    }
+    const reviewRes = await SupabaseService.getStudentQuizReview(quizId, studentId);
+    if (reviewRes.success && reviewRes.questions && reviewRes.questions.length > 0) {
+      this.applyReviewedQuizQuestions(quizId, reviewRes.questions);
+      return reviewRes.questions;
+    }
+    return null;
+  }
+
+  static updateLocalQuizSubmissionGrade(
+    quizId: string,
+    studentId: string,
+    gradePatch: {
+      score: number;
+      correctCount: number;
+      totalQuestions: number;
+      passed: boolean;
+    }
+  ): QuizSubmission | undefined {
+    const deterministicId = `qsub_${quizId}_${studentId}`;
+    const allSubs = this.getItem<QuizSubmission[]>(
+      STORAGE_KEYS.QUIZ_SUBMISSIONS,
+      INITIAL_QUIZ_SUBMISSIONS
+    );
+    let updatedSub: QuizSubmission | undefined;
+    const nextSubs = allSubs.map((item) => {
+      if (item.id === deterministicId || (item.quizId === quizId && item.studentId === studentId)) {
+        updatedSub = {
+          ...item,
+          score: gradePatch.score,
+          correctCount: gradePatch.correctCount,
+          totalQuestions: gradePatch.totalQuestions,
+          passed: gradePatch.passed,
+        };
+        return updatedSub;
+      }
+      return item;
+    });
+    if (updatedSub) {
+      this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, nextSubs);
+      if (updatedSub.passed) {
+        this.recordPassedQuiz(studentId, updatedSub.courseId, quizId);
+      }
+      void SupabaseService.upsertQuizSubmission(updatedSub);
+    }
+    return updatedSub;
+  }
+
   static async retryQuizSubmissionSync(quizId: string, studentId: string): Promise<boolean> {
     const deterministicId = `qsub_${quizId}_${studentId}`;
     const submissions = this.getItem<QuizSubmission[]>(
@@ -9343,6 +9517,9 @@ export class ClassroomDB {
     });
 
     if (rpcRes.success) {
+      if (rpcRes.reviewQuestions && rpcRes.reviewQuestions.length > 0) {
+        this.applyReviewedQuizQuestions(quizId, rpcRes.reviewQuestions);
+      }
       const updatedSub: QuizSubmission = {
         ...sub,
         score: typeof rpcRes.score === 'number' ? rpcRes.score : sub.score,
@@ -9399,13 +9576,18 @@ export class ClassroomDB {
     score: number;
     correctCount: number;
     totalQuestions: number;
+    syncPromise: Promise<boolean>;
   } {
     const access = this.getCourseById(quiz.courseId, currentUser);
     if (!access.course) {
       throw new Error(access.error || 'Access denied.');
     }
 
-    const cleanQuestions = (quiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__');
+    // Ensure we merge any full answer key stored in STORAGE_KEYS.QUIZZES or reviewedQuizQuestionsMap
+    const storedQuiz = this.getQuizzes(quiz.courseId).find((q) => q.id === quiz.id) || quiz;
+    const cleanQuestions = (storedQuiz.questions || quiz.questions || []).filter(
+      (q) => q && q.id !== '__quiz_meta__'
+    );
     const totalQuestions = cleanQuestions.length;
     const deterministicId = `qsub_${quiz.id}_${currentUser.id}`;
     const submissions = this.getItem<QuizSubmission[]>(
@@ -9419,29 +9601,55 @@ export class ClassroomDB {
         (qs.id === deterministicId || (qs.quizId === quiz.id && qs.studentId === currentUser.id))
     );
 
+    // Normalize student answers so every key has a clean 0-based number index
+    const normalizedAnswers: Record<string, number> = {};
+    if (answers && typeof answers === 'object') {
+      Object.entries(answers).forEach(([k, v]) => {
+        const parsed = this.normalizeQuizIndex(v);
+        if (typeof parsed === 'number') {
+          normalizedAnswers[k] = parsed;
+        }
+      });
+    }
+
     // Security Guard for Students in Official Exam Mode:
-    // 1. Prevent overwriting an already-submitted official exam
+    // 1. Prevent overwriting an already-submitted official exam (UNLESS it was previously mis-scored as 0 due to stripped answer key)
     // 2. Prevent submitting if the exam was manually closed (unless auto-submitting an active timed session on timeout)
     if (currentUser.role === 'student' && quiz.mode !== 'practice') {
-      if (prevSub) {
+      if (prevSub && (prevSub.score > 0 || (prevSub.correctCount ?? 0) > 0)) {
         return {
           submission: prevSub,
           passed: prevSub.passed,
           score: prevSub.score,
           correctCount: prevSub.correctCount ?? 0,
           totalQuestions: prevSub.totalQuestions ?? totalQuestions,
+          syncPromise: Promise.resolve(true),
         };
       }
-      if (quiz.isOpen === false && !options?.autoSubmittedOnTimeout) {
+      if (!prevSub && quiz.isOpen === false && !options?.autoSubmittedOnTimeout) {
         throw new Error('ဤစာမေးပွဲသည် ပိတ်သိမ်းထားပြီးဖြစ်သဖြင့် ဖြေဆိုပေးပို့၍ မရတော့ပါ။');
       }
     }
 
+    // Real Exam Grading: +1 point for each correct answer, 0 points for wrong or unanswered
     let correctCount = 0;
     if (totalQuestions > 0) {
-      cleanQuestions.forEach((q) => {
-        if (typeof q.correctIndex === 'number' && answers[q.id] === q.correctIndex) {
-          correctCount++;
+      cleanQuestions.forEach((q, qIdx) => {
+        const rawQ = q as unknown as Record<string, unknown>;
+        const correctIdx =
+          this.normalizeQuizIndex(q.correctIndex) ??
+          this.normalizeQuizIndex(rawQ.correct_index) ??
+          this.normalizeQuizIndex(rawQ.correctAnswer) ??
+          this.normalizeQuizIndex(rawQ.answer);
+        const studentAns =
+          this.normalizeQuizIndex(normalizedAnswers[q.id]) ??
+          this.normalizeQuizIndex(normalizedAnswers[String(qIdx)]);
+        if (
+          typeof correctIdx === 'number' &&
+          typeof studentAns === 'number' &&
+          studentAns === correctIdx
+        ) {
+          correctCount += 1;
         }
       });
     }
@@ -9479,7 +9687,7 @@ export class ClassroomDB {
       correctCount,
       totalQuestions,
       passed,
-      answers,
+      answers: normalizedAnswers,
       timeSpentSeconds,
       startedAtMs: options?.startedAtMs,
       startedAtMmt:
@@ -9499,17 +9707,18 @@ export class ClassroomDB {
 
     // Phase 4 Server-Side Exam Grading RPC (`public.submit_quiz_attempt`) with 4x automatic retry & status banner events
     this.setQuizSubmissionSyncState(quiz.id, 'saving');
-    void this.retryQuizSubmissionSync(quiz.id, currentUser.id).then((ok) => {
+    const syncPromise = this.retryQuizSubmissionSync(quiz.id, currentUser.id).then((ok) => {
       if (!ok) {
         this.notifyCloudSyncError('စာမေးပွဲအဖြေလွှာ ပေးပို့ခြင်း');
       }
+      return ok;
     });
 
     if (passed) {
       this.recordPassedQuiz(currentUser.id, quiz.courseId, quiz.id);
     }
 
-    return { submission: newSub, passed, score, correctCount, totalQuestions };
+    return { submission: newSub, passed, score, correctCount, totalQuestions, syncPromise };
   }
 
   static submitDataForm(
@@ -9746,8 +9955,60 @@ export class ClassroomDB {
         });
 
         const mergedSubs = Array.from(subMap.values());
-        if (JSON.stringify(mergedSubs) !== prevSubsJson) {
-          this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, mergedSubs);
+
+        // Auto-heal any submission that was previously mis-graded as 0 when correctIndex was missing
+        const allQuizzesNow = this.getItem<Quiz[]>(STORAGE_KEYS.QUIZZES, INITIAL_QUIZZES);
+        const quizById = new Map<string, Quiz>();
+        allQuizzesNow.forEach((qz) => quizById.set(qz.id, qz));
+
+        const healedSubs = mergedSubs.map((sub) => {
+          if (sub.formResponses && Object.keys(sub.formResponses).length > 0) {
+            return sub;
+          }
+          const qz = quizById.get(sub.quizId);
+          if (!qz || qz.itemType === 'data_form') return sub;
+          const cleanQs = (qz.questions || []).filter((q) => q && q.id !== '__quiz_meta__');
+          if (cleanQs.length === 0) return sub;
+          const hasAnswerKey = cleanQs.some(
+            (q) => typeof this.normalizeQuizIndex(q.correctIndex) === 'number'
+          );
+          if (!hasAnswerKey) return sub;
+
+          let trueCorrect = 0;
+          cleanQs.forEach((q, qIdx) => {
+            const cIdx = this.normalizeQuizIndex(q.correctIndex);
+            const sAns =
+              this.normalizeQuizIndex(sub.answers?.[q.id]) ??
+              this.normalizeQuizIndex(sub.answers?.[String(qIdx)]);
+            if (typeof cIdx === 'number' && typeof sAns === 'number' && sAns === cIdx) {
+              trueCorrect += 1;
+            }
+          });
+          const trueTotal = cleanQs.length;
+          const trueScore = Math.round((trueCorrect / trueTotal) * 100);
+          const truePassed = trueScore >= (qz.passingScore || 60);
+
+          if (
+            sub.score !== trueScore ||
+            sub.correctCount !== trueCorrect ||
+            sub.totalQuestions !== trueTotal ||
+            sub.passed !== truePassed
+          ) {
+            const healed: QuizSubmission = {
+              ...sub,
+              score: trueScore,
+              correctCount: trueCorrect,
+              totalQuestions: trueTotal,
+              passed: truePassed,
+            };
+            void SupabaseService.upsertQuizSubmission(healed);
+            return healed;
+          }
+          return sub;
+        });
+
+        if (JSON.stringify(healedSubs) !== prevSubsJson) {
+          this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, healedSubs);
           changed = true;
         }
       }

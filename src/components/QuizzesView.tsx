@@ -106,6 +106,51 @@ function resolveChoiceTokenIndex(rawToken: string): number {
   return -1;
 }
 
+/**
+ * Normalizes any answer index or correctIndex value (number, numeric string "0".."7", or letter "A".."H" / "က".."ဇ")
+ * into a clean 0-based option index so comparisons never fail due to string vs number types.
+ */
+function normalizeAnswerIdx(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return Math.max(0, Math.round(val));
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim().toUpperCase();
+    if (/^\d+$/.test(trimmed)) {
+      return Math.max(0, parseInt(trimmed, 10));
+    }
+    if (trimmed in MYANMAR_CHOICE_MAP) {
+      return MYANMAR_CHOICE_MAP[trimmed];
+    }
+    const letterIdx = OPTION_LABELS.indexOf(trimmed);
+    if (letterIdx >= 0) {
+      return letterIdx;
+    }
+  }
+  return undefined;
+}
+
+function getQuestionCorrectIndex(q: QuizQuestion): number | undefined {
+  const raw = q as unknown as Record<string, unknown>;
+  return (
+    normalizeAnswerIdx(q.correctIndex) ??
+    normalizeAnswerIdx(raw.correct_index) ??
+    normalizeAnswerIdx(raw.correctAnswer) ??
+    normalizeAnswerIdx(raw.answer)
+  );
+}
+
+function getStudentAnswerForQuestion(
+  sub: QuizSubmission | undefined,
+  q: QuizQuestion,
+  qIndex: number
+): number | undefined {
+  if (!sub || !sub.answers) return undefined;
+  const byId = normalizeAnswerIdx(sub.answers[q.id]);
+  if (byId !== undefined) return byId;
+  return normalizeAnswerIdx(sub.answers[String(qIndex)]);
+}
+
 export interface ExamAvailabilityInfo {
   isAvailable: boolean;
   state: 'open' | 'closed_manual' | 'scheduled_future' | 'closed_expired';
@@ -1299,12 +1344,34 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
               (availability.isAvailable &&
                 (isPracticeMode || (!myLatestSub && !isStudentSessionExpiredOrLocked)));
 
+            const hasFullAnswerKey = cleanQuestions.some(
+              (q) => typeof getQuestionCorrectIndex(q) === 'number'
+            );
+            const computedCorrectCount =
+              myLatestSub && hasFullAnswerKey
+                ? cleanQuestions.filter((q, qIdx) => {
+                    const cIdx = getQuestionCorrectIndex(q);
+                    const sAns = getStudentAnswerForQuestion(myLatestSub, q, qIdx);
+                    return typeof cIdx === 'number' && typeof sAns === 'number' && sAns === cIdx;
+                  }).length
+                : undefined;
+
             const correctCount = myLatestSub
-              ? typeof myLatestSub.correctCount === 'number'
+              ? typeof computedCorrectCount === 'number'
+                ? computedCorrectCount
+                : typeof myLatestSub.correctCount === 'number'
                 ? myLatestSub.correctCount
-                : cleanQuestions.filter((q) => myLatestSub.answers?.[q.id] === q.correctIndex)
-                    .length
+                : 0
               : 0;
+            const displayScore =
+              myLatestSub && cleanQuestions.length > 0 && typeof computedCorrectCount === 'number'
+                ? Math.round((computedCorrectCount / cleanQuestions.length) * 100)
+                : myLatestSub?.score ?? 0;
+            const displayPassed = myLatestSub
+              ? typeof computedCorrectCount === 'number'
+                ? displayScore >= quiz.passingScore
+                : myLatestSub.passed
+              : false;
 
             return (
               <div
@@ -1456,17 +1523,17 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                   {myLatestSub ? (
                     <div
                       className={`p-3.5 rounded-2xl border shrink-0 flex items-center gap-3 ${
-                        myLatestSub.passed
+                        displayPassed
                           ? 'bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700'
                           : 'bg-amber-50/90 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700'
                       }`}
                     >
                       <div
                         className={`w-11 h-11 rounded-2xl flex items-center justify-center font-mono font-black text-sm text-white shrink-0 ${
-                          myLatestSub.passed ? 'bg-emerald-600' : 'bg-amber-600'
+                          displayPassed ? 'bg-emerald-600' : 'bg-amber-600'
                         }`}
                       >
-                        {myLatestSub.score}%
+                        {displayScore}%
                       </div>
                       <div className="text-xs space-y-0.5">
                         <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
@@ -1475,12 +1542,12 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                           </span>
                           <span
                             className={`text-[10px] px-2 py-0.5 rounded-full font-extrabold ${
-                              myLatestSub.passed
+                              displayPassed
                                 ? 'bg-emerald-600 text-white'
                                 : 'bg-amber-600 text-white'
                             }`}
                           >
-                            {myLatestSub.passed ? 'PASS ✓' : 'RETRY'}
+                            {displayPassed ? 'PASS ✓' : 'FAIL / RETRY'}
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
@@ -1679,8 +1746,11 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
           quiz={activeTakeQuiz}
           currentUser={currentUser}
           onClose={() => setActiveTakeQuiz(null)}
-          onSubmitted={(submission) => {
-            const completedQuiz = activeTakeQuiz;
+          onSubmitted={(submission, updatedQuiz) => {
+            const completedQuiz =
+              updatedQuiz ||
+              ClassroomDB.getQuizzes(course.id).find((q) => q.id === activeTakeQuiz.id) ||
+              activeTakeQuiz;
             setActiveTakeQuiz(null);
             setRefreshTick((t) => t + 1);
             onRefresh();
@@ -1863,7 +1933,7 @@ const TakeQuizModal: React.FC<{
   quiz: Quiz;
   currentUser: User;
   onClose: () => void;
-  onSubmitted: (submission: QuizSubmission) => void;
+  onSubmitted: (submission: QuizSubmission, updatedQuiz?: Quiz) => void;
 }> = ({ quiz, currentUser, onClose, onSubmitted }) => {
   const rawQuestions = useMemo(
     () => (quiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__'),
@@ -1902,6 +1972,7 @@ const TakeQuizModal: React.FC<{
   );
   const answersRef = useRef<Record<string, number>>(session.draftAnswers || {});
   const hasSubmittedRef = useRef(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const totalDurationSeconds = Math.max(60, (session.durationMinutes || quiz.durationMinutes || 20) * 60);
   const [secondsLeft, setSecondsLeft] = useState(() =>
@@ -1930,9 +2001,12 @@ const TakeQuizModal: React.FC<{
     }
   }, [answers, fiveMinWarningTriggered, quiz.id, currentUser.id, isTimeExpiredLocked]);
 
-  const executeSubmit = (isTimeoutAutoClose: boolean) => {
+  const executeSubmit = async (isTimeoutAutoClose: boolean) => {
     if (hasSubmittedRef.current) return;
     hasSubmittedRef.current = true;
+    setIsSubmitting(true);
+    setShowConfirmUnanswered(false);
+
     const now = Date.now();
     const elapsedSec = isTimeoutAutoClose
       ? totalDurationSeconds
@@ -1955,8 +2029,24 @@ const TakeQuizModal: React.FC<{
       setIsTimeExpiredLocked(true);
       setAutoLockedSubmission(result.submission);
       playExamWarningTone('time_up');
+      void result.syncPromise.then(() => {
+        const latest =
+          ClassroomDB.getQuizSubmissions(quiz.id, currentUser.id)[0] || result.submission;
+        setAutoLockedSubmission(latest);
+        setIsSubmitting(false);
+      });
     } else {
-      onSubmitted(result.submission);
+      try {
+        await result.syncPromise;
+      } catch {
+        // fallback to local graded submission
+      }
+      const latestSub =
+        ClassroomDB.getQuizSubmissions(quiz.id, currentUser.id)[0] || result.submission;
+      const refreshedQuiz =
+        ClassroomDB.getQuizzes(quiz.courseId).find((q) => q.id === quiz.id) || quiz;
+      setIsSubmitting(false);
+      onSubmitted(latestSub, refreshedQuiz);
     }
   };
 
@@ -2316,10 +2406,13 @@ const TakeQuizModal: React.FC<{
                     </button>
                     <button
                       type="button"
-                      onClick={() => executeSubmit(false)}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white font-extrabold cursor-pointer"
+                      disabled={isSubmitting}
+                      onClick={() => {
+                        void executeSubmit(false);
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white font-extrabold cursor-pointer disabled:opacity-60"
                     >
-                      သေချာပါသည်၊ အဖြေလွှာအပ်မည်
+                      {isSubmitting ? 'အမှတ်စစ်ဆေးနေပါသည်...' : 'သေချာပါသည်၊ အဖြေလွှာအပ်မည်'}
                     </button>
                   </div>
                 </div>
@@ -2330,7 +2423,7 @@ const TakeQuizModal: React.FC<{
             <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 flex items-center justify-between gap-2 shrink-0">
               <button
                 type="button"
-                disabled={currentIdx === 0}
+                disabled={currentIdx === 0 || isSubmitting}
                 onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
                 className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
               >
@@ -2342,8 +2435,9 @@ const TakeQuizModal: React.FC<{
                 {currentIdx < questions.length - 1 ? (
                   <button
                     type="button"
+                    disabled={isSubmitting}
                     onClick={() => setCurrentIdx((i) => Math.min(questions.length - 1, i + 1))}
-                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-60"
                   >
                     <span>နောက်တစ်ပုဒ်</span>
                     <ChevronRight className="w-4 h-4" />
@@ -2352,17 +2446,27 @@ const TakeQuizModal: React.FC<{
 
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => {
                     if (answeredCount < questions.length) {
                       setShowConfirmUnanswered(true);
                     } else {
-                      executeSubmit(false);
+                      void executeSubmit(false);
                     }
                   }}
-                  className="px-4 sm:px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 sm:px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>အဖြေလွှာအပ်မည် ({answeredCount}/{questions.length})</span>
+                  {isSubmitting ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>အမှတ်စစ်ဆေးနေပါသည်...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>အဖြေလွှာအပ်မည် ({answeredCount}/{questions.length})</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -2387,6 +2491,10 @@ const QuizAnswerReviewModal: React.FC<{
   const [filterMode, setFilterMode] = useState<'all' | 'correct' | 'wrong'>('all');
   const [liveSubmission, setLiveSubmission] = useState<QuizSubmission | undefined>(submission);
   const [syncState, setSyncState] = useState(() => ClassroomDB.getQuizSubmissionSyncState(quiz.id));
+  const [reviewedQuestions, setReviewedQuestions] = useState<QuizQuestion[] | null>(() =>
+    ClassroomDB.getReviewedQuizQuestions(quiz.id)
+  );
+  const [isLoadingReviewKey, setIsLoadingReviewKey] = useState(false);
 
   useEffect(() => {
     setLiveSubmission(submission);
@@ -2407,6 +2515,10 @@ const QuizAnswerReviewModal: React.FC<{
           error: detail.error,
           updatedAtMs: detail.updatedAtMs || Date.now(),
         });
+        const cachedReview = ClassroomDB.getReviewedQuizQuestions(quiz.id);
+        if (cachedReview) {
+          setReviewedQuestions(cachedReview);
+        }
         if (detail.submission) {
           setLiveSubmission(detail.submission);
         } else {
@@ -2422,55 +2534,159 @@ const QuizAnswerReviewModal: React.FC<{
     return () => window.removeEventListener('quiz-submission-sync-state', handleSyncEvent);
   }, [quiz.id, submission?.studentId, currentUser.id]);
 
-  const questions = useMemo(
-    () => (quiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__'),
-    [quiz.questions]
-  );
+  // If any question in quiz.questions is missing correctIndex (e.g., from an older cached session),
+  // immediately fetch the authoritative answer key from Supabase so Green/Red review is 100% accurate.
+  useEffect(() => {
+    const baseQs = (quiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__');
+    const alreadyHasAllCorrectIndices =
+      baseQs.length > 0 && baseQs.every((q) => typeof getQuestionCorrectIndex(q) === 'number');
+    if (alreadyHasAllCorrectIndices) return;
+
+    const cached = ClassroomDB.getReviewedQuizQuestions(quiz.id);
+    if (cached && cached.some((q) => typeof getQuestionCorrectIndex(q) === 'number')) {
+      setReviewedQuestions(cached);
+      return;
+    }
+
+    let mounted = true;
+    const targetStudentId = submission?.studentId || currentUser.id;
+    setIsLoadingReviewKey(true);
+    ClassroomDB.fetchStudentQuizReview(quiz.id, targetStudentId)
+      .then((res) => {
+        if (!mounted) return;
+        if (res && res.length > 0) {
+          setReviewedQuestions(res);
+        }
+      })
+      .finally(() => {
+        if (mounted) setIsLoadingReviewKey(false);
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, [quiz.id, quiz.questions, submission?.studentId, currentUser.id]);
+
+  // Merge base quiz questions with any fetched review answer key and normalize correctIndex
+  const questions = useMemo(() => {
+    const storedQuiz = ClassroomDB.getQuizzes(quiz.courseId).find((item) => item.id === quiz.id);
+    const base = ((storedQuiz?.questions?.length ? storedQuiz.questions : quiz.questions) || []).filter(
+      (q) => q && q.id !== '__quiz_meta__'
+    );
+    const reviewById = new Map<string, QuizQuestion>();
+    if (reviewedQuestions && reviewedQuestions.length > 0) {
+      reviewedQuestions.forEach((rq) => {
+        if (rq && rq.id) reviewById.set(rq.id, rq);
+      });
+    }
+    return base.map((q, idx) => {
+      const matched =
+        reviewById.get(q.id) || (reviewedQuestions && reviewedQuestions[idx]) || undefined;
+      const normCorrect =
+        (matched ? getQuestionCorrectIndex(matched) : undefined) ?? getQuestionCorrectIndex(q);
+      return {
+        ...q,
+        ...(typeof normCorrect === 'number' ? { correctIndex: normCorrect } : {}),
+        explanation: matched?.explanation ?? q.explanation,
+      };
+    });
+  }, [quiz.id, quiz.courseId, quiz.questions, reviewedQuestions]);
 
   const hasAnswerKeyOnClient = useMemo(
-    () => questions.some((q) => typeof q.correctIndex === 'number'),
+    () => questions.some((q) => typeof getQuestionCorrectIndex(q) === 'number'),
     [questions]
   );
 
+  // Authoritative 1-point per correct answer, 0-point per wrong/unanswered calculation
   const stats = useMemo(() => {
     if (!liveSubmission || isAnswerKeyOnly) {
       return {
         correct: questions.length,
         wrong: 0,
+        unanswered: 0,
         score: 100,
         passed: true,
       };
     }
     let correct = 0;
+    let unanswered = 0;
     if (hasAnswerKeyOnClient) {
-      questions.forEach((q) => {
-        if (
-          typeof q.correctIndex === 'number' &&
-          liveSubmission.answers?.[q.id] === q.correctIndex
-        ) {
-          correct++;
+      questions.forEach((q, qIdx) => {
+        const correctOpt = getQuestionCorrectIndex(q);
+        const studentOpt = getStudentAnswerForQuestion(liveSubmission, q, qIdx);
+        if (studentOpt === undefined) {
+          unanswered += 1;
+        } else if (typeof correctOpt === 'number' && studentOpt === correctOpt) {
+          correct += 1;
         }
       });
     } else if (typeof liveSubmission.correctCount === 'number') {
       correct = liveSubmission.correctCount;
     }
-    const wrong = Math.max(0, questions.length - correct);
+    const total = questions.length;
+    const wrong = Math.max(0, total - correct);
+    const computedScore =
+      hasAnswerKeyOnClient && total > 0
+        ? Math.round((correct / total) * 100)
+        : liveSubmission.score;
+    const computedPassed = hasAnswerKeyOnClient
+      ? computedScore >= quiz.passingScore
+      : liveSubmission.passed;
     return {
       correct,
       wrong,
-      score: liveSubmission.score,
-      passed: liveSubmission.passed,
+      unanswered,
+      score: computedScore,
+      passed: computedPassed,
     };
-  }, [questions, liveSubmission, isAnswerKeyOnly, hasAnswerKeyOnClient]);
+  }, [questions, liveSubmission, isAnswerKeyOnly, hasAnswerKeyOnClient, quiz.passingScore]);
+
+  // Self-heal stored submission if it was previously saved with a stale 0 score
+  useEffect(() => {
+    if (!liveSubmission || isAnswerKeyOnly || !hasAnswerKeyOnClient || questions.length === 0) {
+      return;
+    }
+    if (
+      liveSubmission.score !== stats.score ||
+      liveSubmission.correctCount !== stats.correct ||
+      liveSubmission.passed !== stats.passed
+    ) {
+      const healed = ClassroomDB.updateLocalQuizSubmissionGrade(
+        quiz.id,
+        liveSubmission.studentId,
+        {
+          score: stats.score,
+          correctCount: stats.correct,
+          totalQuestions: questions.length,
+          passed: stats.passed,
+        }
+      );
+      if (healed) {
+        setLiveSubmission(healed);
+      }
+    }
+  }, [
+    hasAnswerKeyOnClient,
+    isAnswerKeyOnly,
+    liveSubmission,
+    questions.length,
+    quiz.id,
+    stats.correct,
+    stats.passed,
+    stats.score,
+  ]);
 
   const filteredQuestions = useMemo(() => {
     return questions
       .map((q, index) => ({ q, index }))
-      .filter(({ q }) => {
+      .filter(({ q, index }) => {
         if (!liveSubmission || isAnswerKeyOnly || filterMode === 'all' || !hasAnswerKeyOnClient) {
           return true;
         }
-        const isCorrect = liveSubmission.answers?.[q.id] === q.correctIndex;
+        const selectedOpt = getStudentAnswerForQuestion(liveSubmission, q, index);
+        const correctOpt = getQuestionCorrectIndex(q);
+        const isCorrect =
+          selectedOpt !== undefined && typeof correctOpt === 'number' && selectedOpt === correctOpt;
         return filterMode === 'correct' ? isCorrect : !isCorrect;
       });
   }, [questions, liveSubmission, isAnswerKeyOnly, filterMode, hasAnswerKeyOnClient]);
@@ -2489,14 +2705,19 @@ const QuizAnswerReviewModal: React.FC<{
         {/* Modal Header */}
         <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
                 {isAnswerKeyOnly
                   ? '🔑 ဆရာသုံး အဖြေမှန်စာရင်း (Answer Key)'
                   : isViewingOwn
-                  ? '📊 မိမိရမှတ်နှင့် အဖြေမှန် တိုက်ဆိုင်စစ်ဆေးချက်'
+                  ? '📊 စာမေးပွဲ ရမှတ်နှင့် အဖြေမှန် တိုက်ဆိုင်စစ်ဆေးချက်'
                   : `👤 ${liveSubmission?.studentName} ၏ အဖြေလွှာနှင့် ရမှတ်`}
               </span>
+              {!isAnswerKeyOnly && (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
+                  🎯 ၁ ပုဒ်မှန် = ၁ မှတ် · မှား/မဖြေ = ၀ မှတ်
+                </span>
+              )}
             </div>
             <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate mt-1">
               {quiz.title}
@@ -2559,46 +2780,47 @@ const QuizAnswerReviewModal: React.FC<{
             className={`px-4 sm:px-6 py-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0 ${
               stats.passed
                 ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60'
-                : 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60'
+                : 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/60'
             }`}
           >
             <div className="flex items-center gap-3.5">
               <div
-                className={`w-14 h-14 rounded-2xl flex flex-col items-center justify-center text-white font-mono shadow-sm shrink-0 ${
-                  stats.passed ? 'bg-emerald-600' : 'bg-amber-600'
+                className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center text-white font-mono shadow-sm shrink-0 ${
+                  stats.passed ? 'bg-emerald-600' : 'bg-rose-600'
                 }`}
               >
-                <span className="text-lg font-black leading-none">{stats.score}%</span>
-                <span className="text-[9px] font-bold uppercase mt-0.5">
-                  {stats.passed ? 'PASS' : 'SCORE'}
+                <span className="text-base sm:text-lg font-black leading-none">
+                  {stats.correct}/{questions.length}
                 </span>
+                <span className="text-[10px] font-extrabold mt-0.5">{stats.score}%</span>
               </div>
-              <div className="space-y-1 text-xs">
+              <div className="space-y-1.5 text-xs">
                 <div className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
                   <span>{liveSubmission.studentName}</span>
-                  <span className="text-emerald-700 dark:text-emerald-300 font-mono">
-                    ({stats.correct} / {questions.length} မှတ်)
+                  <span className="px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white font-mono text-xs sm:text-sm font-black">
+                    ရမှတ်: {stats.correct} / {questions.length} မှတ် ({stats.score}%)
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${
+                      stats.passed
+                        ? 'bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200 border border-emerald-400'
+                        : 'bg-rose-100 dark:bg-rose-900 text-rose-800 dark:text-rose-200 border border-rose-400'
+                    }`}
+                  >
+                    {stats.passed ? '✓ အောင်မြင်သည် (PASSED)' : '✗ မအောင်မြင်သေးပါ (FAILED)'}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300 font-mono">
-                  <span className="text-emerald-700 dark:text-emerald-400 font-bold">
-                    ✓ အဖြေမှန်: {stats.correct} ပုဒ်
+                <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-600 dark:text-slate-300 font-mono">
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 font-extrabold border border-emerald-300 dark:border-emerald-700">
+                    ✓ အဖြေမှန်: {stats.correct} ပုဒ် (+{stats.correct} မှတ်)
                   </span>
-                  <span className="text-rose-600 dark:text-rose-400 font-bold">
-                    ✗ အဖြေမှား: {stats.wrong} ပုဒ်
+                  <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300 font-extrabold border border-rose-300 dark:border-rose-700">
+                    ✗ အဖြေမှား: {stats.wrong} ပုဒ် (၀ မှတ်)
                   </span>
                   {liveSubmission.timeSpentSeconds ? (
                     <span>⏱ ကြာချိန်: {formatDurationSeconds(liveSubmission.timeSpentSeconds)}</span>
                   ) : null}
-                  {liveSubmission.startedAtMmt ? (
-                    <span>🟢 စနှိပ်ချိန်: {liveSubmission.startedAtMmt}</span>
-                  ) : null}
                   <span>📅 အပ်နှံချိန်: {liveSubmission.submittedAt}</span>
-                  {liveSubmission.autoSubmittedOnTimeout ? (
-                    <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold">
-                      ⏰ သတ်မှတ်ချိန်ပြည့်၍ အလိုအလျောက်ပိတ်သိမ်းခဲ့သည်
-                    </span>
-                  ) : null}
                 </div>
               </div>
             </div>
@@ -2644,22 +2866,40 @@ const QuizAnswerReviewModal: React.FC<{
 
         {/* Question-by-Question Answer Breakdown */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
+          {isLoadingReviewKey && !hasAnswerKeyOnClient && (
+            <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center gap-2.5 text-xs font-bold text-indigo-800 dark:text-indigo-200">
+              <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+              <span>အဖြေမှန်စာရင်း (Answer Key) နှင့် ရမှတ်များကို တိုက်ဆိုင်စစ်ဆေးနေပါသည်...</span>
+            </div>
+          )}
+
           {filteredQuestions.map(({ q, index }) => {
-            const selectedOption =
-              submission && !isAnswerKeyOnly ? submission.answers?.[q.id] : undefined;
+            const selectedOption = !isAnswerKeyOnly
+              ? getStudentAnswerForQuestion(liveSubmission, q, index)
+              : undefined;
+            const correctOption = getQuestionCorrectIndex(q) ?? 0;
             const isCorrect =
-              isAnswerKeyOnly || (selectedOption !== undefined && selectedOption === q.correctIndex);
+              isAnswerKeyOnly ||
+              (selectedOption !== undefined && selectedOption === correctOption);
             const isUnanswered = !isAnswerKeyOnly && selectedOption === undefined;
+
+            const studentChosenLabel =
+              selectedOption !== undefined
+                ? `${OPTION_LABELS[selectedOption] || selectedOption + 1}) ${q.options[selectedOption] ?? ''}`
+                : 'မဖြေဆိုခဲ့ပါ';
+            const correctAnswerLabel = `${OPTION_LABELS[correctOption] || correctOption + 1}) ${
+              q.options[correctOption] ?? ''
+            }`;
 
             return (
               <div
                 key={q.id}
-                className={`p-4 sm:p-5 rounded-2xl border-2 space-y-3 ${
+                className={`p-4 sm:p-5 rounded-2xl border-2 space-y-3 transition-all ${
                   isAnswerKeyOnly
                     ? 'bg-slate-50/70 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
                     : isCorrect
-                    ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800/70'
-                    : 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800/70'
+                    ? 'bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-700'
+                    : 'bg-rose-50/60 dark:bg-rose-950/30 border-rose-400 dark:border-rose-700'
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
@@ -2672,45 +2912,51 @@ const QuizAnswerReviewModal: React.FC<{
 
                   {!isAnswerKeyOnly && (
                     <span
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold shrink-0 inline-flex items-center gap-1 ${
+                      className={`px-3 py-1 rounded-full text-[11px] font-extrabold shrink-0 inline-flex items-center gap-1 shadow-xs ${
                         isCorrect
                           ? 'bg-emerald-600 text-white'
                           : isUnanswered
-                          ? 'bg-slate-500 text-white'
+                          ? 'bg-slate-600 text-white'
                           : 'bg-rose-600 text-white'
                       }`}
                     >
                       {isCorrect ? (
                         <>
-                          <Check className="w-3 h-3" />
-                          <span>အဖြေမှန် (+1)</span>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>အဖြေမှန် (+၁ မှတ် / 1 pt)</span>
                         </>
                       ) : isUnanswered ? (
-                        <span>မဖြေဆိုခဲ့ပါ (0)</span>
+                        <span>မဖြေဆိုခဲ့ပါ (၀ မှတ် / 0 pt)</span>
                       ) : (
                         <>
-                          <X className="w-3 h-3" />
-                          <span>အဖြေမှား (0)</span>
+                          <X className="w-3.5 h-3.5" />
+                          <span>အဖြေမှား (၀ မှတ် / 0 pt)</span>
                         </>
                       )}
                     </span>
                   )}
                 </div>
 
-                {/* Options with Clear Visual Highlighting for Student Pick & Correct Answer */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {/* Options with Clear GREEN for Correct Answer & RED for Wrong Student Answer */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {q.options.map((opt, oIdx) => {
-                    const isRightAnswer = oIdx === q.correctIndex;
+                    const isRightAnswer = oIdx === correctOption;
                     const isStudentPicked = !isAnswerKeyOnly && selectedOption === oIdx;
 
                     let cardStyle =
                       'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300';
-                    if (isRightAnswer) {
+                    if (isStudentPicked && isRightAnswer) {
+                      // Student picked the CORRECT option -> Vibrant GREEN
                       cardStyle =
-                        'bg-emerald-100/90 dark:bg-emerald-950/80 border-2 border-emerald-500 text-emerald-950 dark:text-emerald-100 font-bold';
+                        'bg-emerald-100/95 dark:bg-emerald-950/90 border-2 border-emerald-500 text-emerald-950 dark:text-emerald-100 font-bold ring-2 ring-emerald-500/30';
                     } else if (isStudentPicked && !isRightAnswer) {
+                      // Student picked a WRONG option -> Vibrant RED
                       cardStyle =
-                        'bg-rose-100/90 dark:bg-rose-950/80 border-2 border-rose-500 text-rose-950 dark:text-rose-100 font-bold';
+                        'bg-rose-100/95 dark:bg-rose-950/90 border-2 border-rose-500 text-rose-950 dark:text-rose-100 font-bold ring-2 ring-rose-500/30';
+                    } else if (isRightAnswer) {
+                      // The true CORRECT option (when student picked wrong or unanswered) -> Vibrant GREEN
+                      cardStyle =
+                        'bg-emerald-100/95 dark:bg-emerald-950/85 border-2 border-emerald-500 text-emerald-950 dark:text-emerald-100 font-bold';
                     }
 
                     return (
@@ -2720,7 +2966,7 @@ const QuizAnswerReviewModal: React.FC<{
                       >
                         <div className="flex items-start gap-2 min-w-0">
                           <span
-                            className={`w-5 h-5 rounded-md font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0 ${
+                            className={`w-6 h-6 rounded-lg font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0 ${
                               isRightAnswer
                                 ? 'bg-emerald-600 text-white'
                                 : isStudentPicked
@@ -2730,23 +2976,23 @@ const QuizAnswerReviewModal: React.FC<{
                           >
                             {OPTION_LABELS[oIdx] || oIdx + 1}
                           </span>
-                          <span className="leading-relaxed break-words">{opt}</span>
+                          <span className="leading-relaxed break-words pt-0.5">{opt}</span>
                         </div>
 
                         <div className="flex flex-col items-end gap-1 shrink-0">
-                          {isRightAnswer && (
-                            <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold whitespace-nowrap">
-                              ✓ အဖြေမှန်
+                          {isStudentPicked && isRightAnswer && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold whitespace-nowrap shadow-xs">
+                              ✓ သင်ရွေးချယ်ခဲ့သော အဖြေမှန် (+၁ မှတ်)
                             </span>
                           )}
                           {isStudentPicked && !isRightAnswer && (
-                            <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold whitespace-nowrap">
-                              ✗ ရွေးချယ်ခဲ့သောအဖြေ
+                            <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold whitespace-nowrap shadow-xs">
+                              ✗ သင်ဖြေဆိုခဲ့သော အဖြေမှား (၀ မှတ်)
                             </span>
                           )}
-                          {isStudentPicked && isRightAnswer && (
-                            <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-extrabold whitespace-nowrap">
-                              သင်ရွေးချယ်ခဲ့သည်
+                          {!isStudentPicked && isRightAnswer && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold whitespace-nowrap shadow-xs">
+                              ✓ အဖြေမှန် (Correct Answer)
                             </span>
                           )}
                         </div>
@@ -2754,6 +3000,45 @@ const QuizAnswerReviewModal: React.FC<{
                     );
                   })}
                 </div>
+
+                {/* Clear Summary Callout: Confirm Correct Answer OR Show Wrong Answer vs True Correct Answer */}
+                {!isAnswerKeyOnly && (
+                  isCorrect ? (
+                    <div className="p-3 rounded-xl bg-emerald-100/80 dark:bg-emerald-950/60 border border-emerald-400 dark:border-emerald-700 text-xs text-emerald-950 dark:text-emerald-200 flex items-center justify-between gap-2 font-bold">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>
+                          ✓ သင်ဖြေဆိုခဲ့သောအဖြေ မှန်ကန်ပါသည် ({correctAnswerLabel}) — ၁ မှတ် (+1 Point) ရရှိပါသည်။
+                        </span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-mono text-[11px] font-black shrink-0">
+                        +1 မှတ်
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-white/95 dark:bg-slate-900/90 border-2 border-rose-300 dark:border-rose-800 text-xs space-y-2 shadow-xs">
+                      <div className="flex flex-wrap items-start gap-2 text-rose-700 dark:text-rose-300 font-bold">
+                        <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-extrabold">သင်ဖြေဆိုခဲ့သော အဖြေမှား: </span>
+                          <span className="underline decoration-rose-500">{studentChosenLabel}</span>
+                          <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-mono text-[10px] font-black">
+                            ၀ မှတ် (0 Point)
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-start gap-2 text-emerald-800 dark:text-emerald-300 font-bold pt-1.5 border-t border-slate-200 dark:border-slate-800">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-extrabold">အဖြေမှန် (Correct Answer): </span>
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-200 border border-emerald-400 dark:border-emerald-700 font-extrabold">
+                            {correctAnswerLabel}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                )}
 
                 {/* Explanation Box */}
                 {q.explanation && (
@@ -2773,7 +3058,7 @@ const QuizAnswerReviewModal: React.FC<{
         {/* Footer */}
         <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 flex items-center justify-between gap-2 shrink-0">
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            စုစုပေါင်း မေးခွန်း ({questions.length}) ပုဒ် · အောင်မှတ် {quiz.passingScore}%
+            စုစုပေါင်း မေးခွန်း ({questions.length}) ပုဒ် · ၁ ပုဒ်မှန် = ၁ မှတ် (စုစုပေါင်း {questions.length} မှတ်) · အောင်မှတ် {quiz.passingScore}%
           </span>
           <div className="flex items-center gap-2">
             {onRetake && (
@@ -2881,10 +3166,21 @@ const TeacherQuizScoreboardModal: React.FC<{
       const name = item.user?.name || item.submission?.studentName || 'Student';
       const username = item.user?.username || item.submission?.studentUsername || '';
       const sub = item.submission;
+      const hasKey = cleanQuestions.some((q) => typeof getQuestionCorrectIndex(q) === 'number');
+      const computedCorrect =
+        sub && hasKey
+          ? cleanQuestions.filter((q, qIdx) => {
+              const cIdx = getQuestionCorrectIndex(q);
+              const sAns = getStudentAnswerForQuestion(sub, q, qIdx);
+              return typeof cIdx === 'number' && typeof sAns === 'number' && sAns === cIdx;
+            }).length
+          : undefined;
       const correctCount = sub
-        ? typeof sub.correctCount === 'number'
+        ? typeof computedCorrect === 'number'
+          ? computedCorrect
+          : typeof sub.correctCount === 'number'
           ? sub.correctCount
-          : cleanQuestions.filter((q) => sub.answers?.[q.id] === q.correctIndex).length
+          : 0
         : 0;
 
       return {

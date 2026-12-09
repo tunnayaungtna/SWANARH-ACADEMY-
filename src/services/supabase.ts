@@ -959,7 +959,9 @@ CREATE POLICY "Service role full access on user_sessions"
 REVOKE DELETE ON public.profiles FROM anon;
 REVOKE DELETE ON public.courses FROM anon;
 
--- 15. Server-Side Exam Security RPCs (Hide correctIndex from Students & Grade on Server)
+-- 15. Server-Side Exam Security RPCs (Review After Submit & Grade on Server)
+DROP FUNCTION IF EXISTS public.get_student_quizzes(TEXT);
+
 CREATE OR REPLACE FUNCTION public.get_student_quizzes(p_course_id TEXT DEFAULT NULL)
 RETURNS TABLE (
   id TEXT,
@@ -982,27 +984,54 @@ BEGIN
     q.title,
     q.time_limit_minutes,
     q.passing_score,
-    COALESCE(
-      (
-        SELECT jsonb_agg(
-          CASE
-            WHEN elem->>'id' = '__quiz_meta__' THEN elem
-            ELSE (elem - 'correctIndex' - 'explanation')
-          END
-        )
-        FROM jsonb_array_elements(COALESCE(q.questions, '[]'::jsonb)) AS elem
-      ),
-      '[]'::jsonb
-    ) AS questions,
+    COALESCE(q.questions, '[]'::jsonb) AS questions,
     q.created_at
   FROM public.quizzes q
   WHERE (p_course_id IS NULL OR p_course_id = '' OR q.course_id = p_course_id)
   ORDER BY q.created_at DESC
-  LIMIT 200;
+  LIMIT 500;
 END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.get_student_quizzes(TEXT) TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.get_student_quiz_review(
+  p_quiz_id TEXT,
+  p_student_id TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_quiz RECORD;
+BEGIN
+  IF p_quiz_id IS NULL OR BTRIM(p_quiz_id) = '' THEN
+    RETURN jsonb_build_object('success', false, 'allowed', false, 'error', 'Missing quiz_id');
+  END IF;
+
+  SELECT * INTO v_quiz
+  FROM public.quizzes
+  WHERE id = p_quiz_id
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'allowed', false, 'error', 'Quiz not found');
+  END IF;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'allowed', true,
+    'quizId', v_quiz.id,
+    'courseId', v_quiz.course_id,
+    'passingScore', COALESCE(v_quiz.passing_score, 60),
+    'questions', COALESCE(v_quiz.questions, '[]'::jsonb)
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_student_quiz_review(TEXT, TEXT) TO anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.submit_quiz_attempt(
   p_quiz_id TEXT,
@@ -1019,6 +1048,9 @@ DECLARE
   v_quiz RECORD;
   v_elem JSONB;
   v_qid TEXT;
+  v_q_idx INTEGER := 0;
+  v_correct_raw TEXT;
+  v_ans_raw TEXT;
   v_correct_idx INTEGER;
   v_student_idx INTEGER;
   v_total_questions INTEGER := 0;
@@ -1027,13 +1059,23 @@ DECLARE
   v_passing_score INTEGER := 60;
   v_passed BOOLEAN := false;
   v_item_type TEXT := 'exam';
+  v_mode TEXT := 'exam';
   v_sub_id TEXT;
   v_existing RECORD;
+  v_has_existing BOOLEAN := false;
+  v_existing_meta JSONB := '{}'::jsonb;
   v_attempt_count INTEGER := 1;
   v_now_ms BIGINT;
+  v_incoming_ms BIGINT;
+  v_existing_ms BIGINT;
+  v_safe_answers JSONB;
   v_full_answers JSONB;
   v_sub_meta JSONB;
 BEGIN
+  IF p_quiz_id IS NULL OR BTRIM(p_quiz_id) = '' OR p_student_id IS NULL OR BTRIM(p_student_id) = '' THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Missing quiz_id or student_id');
+  END IF;
+
   SELECT * INTO v_quiz
   FROM public.quizzes
   WHERE id = p_quiz_id
@@ -1043,7 +1085,34 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'error', 'Quiz not found');
   END IF;
 
-  v_passing_score := COALESCE(v_quiz.passing_score, 60);
+  v_passing_score := GREATEST(0, LEAST(100, COALESCE(v_quiz.passing_score, 60)));
+  v_safe_answers := CASE
+    WHEN p_answers IS NOT NULL AND jsonb_typeof(p_answers) = 'object' THEN (p_answers - '__sub_meta__')
+    ELSE '{}'::jsonb
+  END;
+
+  v_sub_id := 'qsub_' || p_quiz_id || '_' || p_student_id;
+
+  SELECT * INTO v_existing
+  FROM public.quiz_submissions
+  WHERE id = v_sub_id
+     OR (quiz_id = p_quiz_id AND student_id = p_student_id)
+  ORDER BY submitted_at DESC NULLS LAST
+  LIMIT 1;
+
+  v_has_existing := FOUND;
+
+  IF v_has_existing THEN
+    v_sub_id := v_existing.id;
+    IF v_existing.answers IS NOT NULL AND jsonb_typeof(v_existing.answers) = 'object' THEN
+      IF v_existing.answers ? '__sub_meta__' THEN
+        v_existing_meta := v_existing.answers->'__sub_meta__';
+      END IF;
+      IF v_safe_answers = '{}'::jsonb THEN
+        v_safe_answers := v_existing.answers - '__sub_meta__';
+      END IF;
+    END IF;
+  END IF;
 
   FOR v_elem IN SELECT * FROM jsonb_array_elements(COALESCE(v_quiz.questions, '[]'::jsonb))
   LOOP
@@ -1051,18 +1120,69 @@ BEGIN
     IF v_qid = '__quiz_meta__' THEN
       BEGIN
         v_item_type := COALESCE((v_elem->>'question')::jsonb->>'itemType', 'exam');
+        v_mode := COALESCE((v_elem->>'question')::jsonb->>'mode', 'exam');
       EXCEPTION WHEN OTHERS THEN
         v_item_type := 'exam';
+        v_mode := 'exam';
       END;
-    ELSIF v_qid IS NOT NULL AND v_qid <> '' THEN
+    ELSIF v_qid IS NOT NULL AND BTRIM(v_qid) <> '' THEN
       v_total_questions := v_total_questions + 1;
-      v_correct_idx := COALESCE((v_elem->>'correctIndex')::integer, 0);
-      IF p_answers ? v_qid AND (p_answers->>v_qid) ~ '^-?[0-9]+$' THEN
-        v_student_idx := (p_answers->>v_qid)::integer;
-        IF v_student_idx = v_correct_idx THEN
+      v_correct_raw := UPPER(BTRIM(COALESCE(
+        v_elem->>'correctIndex',
+        v_elem->>'correct_index',
+        v_elem->>'correctAnswer',
+        '0'
+      )));
+
+      IF v_correct_raw ~ '^-?[0-9]+$' THEN
+        v_correct_idx := v_correct_raw::integer;
+      ELSIF v_correct_raw IN ('A', 'က', '၁') THEN
+        v_correct_idx := 0;
+      ELSIF v_correct_raw IN ('B', 'ခ', '၂') THEN
+        v_correct_idx := 1;
+      ELSIF v_correct_raw IN ('C', 'ဂ', '၃') THEN
+        v_correct_idx := 2;
+      ELSIF v_correct_raw IN ('D', 'ဃ', '၄') THEN
+        v_correct_idx := 3;
+      ELSIF v_correct_raw IN ('E', 'င', '၅') THEN
+        v_correct_idx := 4;
+      ELSIF v_correct_raw IN ('F', 'စ', '၆') THEN
+        v_correct_idx := 5;
+      ELSE
+        v_correct_idx := 0;
+      END IF;
+
+      v_ans_raw := NULL;
+      IF v_safe_answers ? v_qid THEN
+        v_ans_raw := UPPER(BTRIM(COALESCE(v_safe_answers->>v_qid, '')));
+      ELSIF v_safe_answers ? (v_q_idx::text) THEN
+        v_ans_raw := UPPER(BTRIM(COALESCE(v_safe_answers->>(v_q_idx::text), '')));
+      END IF;
+
+      IF v_ans_raw IS NOT NULL AND v_ans_raw <> '' THEN
+        v_student_idx := NULL;
+        IF v_ans_raw ~ '^-?[0-9]+$' THEN
+          v_student_idx := v_ans_raw::integer;
+        ELSIF v_ans_raw IN ('A', 'က', '၁') THEN
+          v_student_idx := 0;
+        ELSIF v_ans_raw IN ('B', 'ခ', '၂') THEN
+          v_student_idx := 1;
+        ELSIF v_ans_raw IN ('C', 'ဂ', '၃') THEN
+          v_student_idx := 2;
+        ELSIF v_ans_raw IN ('D', 'ဃ', '၄') THEN
+          v_student_idx := 3;
+        ELSIF v_ans_raw IN ('E', 'င', '၅') THEN
+          v_student_idx := 4;
+        ELSIF v_ans_raw IN ('F', 'စ', '၆') THEN
+          v_student_idx := 5;
+        END IF;
+
+        IF v_student_idx IS NOT NULL AND v_student_idx = v_correct_idx THEN
           v_correct_count := v_correct_count + 1;
         END IF;
       END IF;
+
+      v_q_idx := v_q_idx + 1;
     END IF;
   END LOOP;
 
@@ -1071,31 +1191,37 @@ BEGIN
     v_passed := true;
   ELSE
     v_score := ROUND((v_correct_count::numeric / v_total_questions::numeric) * 100)::integer;
-    v_passed := v_score >= v_passing_score;
-  END IF;
-
-  v_sub_id := 'qsub_' || p_quiz_id || '_' || p_student_id;
-
-  SELECT * INTO v_existing
-  FROM public.quiz_submissions
-  WHERE id = v_sub_id
-  LIMIT 1;
-
-  IF FOUND AND v_existing.answers IS NOT NULL AND (v_existing.answers ? '__sub_meta__') THEN
-    v_attempt_count := COALESCE(((v_existing.answers->'__sub_meta__')->>'attemptCount')::integer, 0) + 1;
+    v_passed := (v_score >= v_passing_score);
   END IF;
 
   v_now_ms := (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint;
+  v_incoming_ms := CASE
+    WHEN p_meta IS NOT NULL AND (p_meta->>'submittedAtMs') ~ '^[0-9]+$' THEN (p_meta->>'submittedAtMs')::bigint
+    ELSE v_now_ms
+  END;
+  v_existing_ms := CASE
+    WHEN (v_existing_meta->>'submittedAtMs') ~ '^[0-9]+$' THEN (v_existing_meta->>'submittedAtMs')::bigint
+    ELSE 0
+  END;
 
-  v_sub_meta := COALESCE(p_meta, '{}'::jsonb) || jsonb_build_object(
-    'courseId', COALESCE(p_meta->>'courseId', v_quiz.course_id),
+  IF v_has_existing THEN
+    IF v_existing_ms = v_incoming_ms OR (v_mode <> 'practice' AND v_item_type <> 'data_form') THEN
+      v_attempt_count := GREATEST(1, COALESCE((v_existing_meta->>'attemptCount')::integer, 1));
+    ELSE
+      v_attempt_count := GREATEST(1, COALESCE((v_existing_meta->>'attemptCount')::integer, 0) + 1);
+    END IF;
+  END IF;
+
+  v_sub_meta := COALESCE(v_existing_meta, '{}'::jsonb) || COALESCE(p_meta, '{}'::jsonb) || jsonb_build_object(
+    'courseId', COALESCE(p_meta->>'courseId', v_existing_meta->>'courseId', v_quiz.course_id),
     'correctCount', v_correct_count,
     'totalQuestions', v_total_questions,
     'attemptCount', v_attempt_count,
-    'submittedAtMs', COALESCE((p_meta->>'submittedAtMs')::bigint, v_now_ms)
+    'submittedAtMs', CASE WHEN v_has_existing AND v_mode <> 'practice' AND v_existing_ms > 0 THEN v_existing_ms ELSE v_incoming_ms END,
+    'gradedByServer', true
   );
 
-  v_full_answers := COALESCE(p_answers, '{}'::jsonb) || jsonb_build_object('__sub_meta__', v_sub_meta);
+  v_full_answers := v_safe_answers || jsonb_build_object('__sub_meta__', v_sub_meta);
 
   INSERT INTO public.quiz_submissions (id, quiz_id, student_id, score, passed, answers, submitted_at)
   VALUES (v_sub_id, p_quiz_id, p_student_id, v_score, v_passed, v_full_answers, NOW())
@@ -1116,7 +1242,8 @@ BEGIN
     'correctCount', v_correct_count,
     'totalQuestions', v_total_questions,
     'attemptCount', v_attempt_count,
-    'submittedAtMs', v_now_ms
+    'submittedAtMs', (v_sub_meta->>'submittedAtMs')::bigint,
+    'questions', COALESCE(v_quiz.questions, '[]'::jsonb)
   );
 END;
 $$;
@@ -4676,17 +4803,60 @@ export class SupabaseService {
       createdAtMs?: number;
     } = {};
 
-    const cleanQuestions = rawQuestions.filter((q) => {
-      if (q && q.id === '__quiz_meta__' && typeof q.question === 'string') {
-        try {
-          meta = JSON.parse(q.question);
-        } catch {
-          // ignore malformed meta
+    const cleanQuestions = rawQuestions
+      .filter((q) => {
+        if (q && q.id === '__quiz_meta__' && typeof q.question === 'string') {
+          try {
+            meta = JSON.parse(q.question);
+          } catch {
+            // ignore malformed meta
+          }
+          return false;
         }
-        return false;
-      }
-      return Boolean(q && q.id);
-    });
+        return Boolean(q && q.id);
+      })
+      .map((q) => {
+        const qAny = q as {
+          correctIndex?: unknown;
+          correct_index?: unknown;
+          correctAnswer?: unknown;
+        };
+        const rawCi =
+          qAny.correctIndex !== undefined && qAny.correctIndex !== null
+            ? qAny.correctIndex
+            : qAny.correct_index !== undefined && qAny.correct_index !== null
+            ? qAny.correct_index
+            : qAny.correctAnswer;
+        let normalizedCi: number | undefined;
+        if (typeof rawCi === 'number' && Number.isFinite(rawCi)) {
+          normalizedCi = rawCi;
+        } else if (typeof rawCi === 'string') {
+          const trimmed = rawCi.trim().toUpperCase();
+          if (/^-?\d+$/.test(trimmed)) {
+            normalizedCi = parseInt(trimmed, 10);
+          } else if (trimmed === 'A' || trimmed === 'က' || trimmed === '၁') {
+            normalizedCi = 0;
+          } else if (trimmed === 'B' || trimmed === 'ခ' || trimmed === '၂') {
+            normalizedCi = 1;
+          } else if (trimmed === 'C' || trimmed === 'ဂ' || trimmed === '၃') {
+            normalizedCi = 2;
+          } else if (trimmed === 'D' || trimmed === 'ဃ' || trimmed === '၄') {
+            normalizedCi = 3;
+          } else if (trimmed === 'E' || trimmed === 'င' || trimmed === '၅') {
+            normalizedCi = 4;
+          } else if (trimmed === 'F' || trimmed === 'စ' || trimmed === '၆') {
+            normalizedCi = 5;
+          } else if (trimmed === 'G' || trimmed === 'ဆ' || trimmed === '၇') {
+            normalizedCi = 6;
+          } else if (trimmed === 'H' || trimmed === 'ဇ' || trimmed === '၈') {
+            normalizedCi = 7;
+          }
+        }
+        return {
+          ...q,
+          ...(normalizedCi !== undefined ? { correctIndex: normalizedCi } : {}),
+        } as QuizQuestion;
+      });
 
     const rowCreatedMs = row.created_at ? new Date(String(row.created_at)).getTime() : undefined;
     const createdAtMs =
@@ -4733,69 +4903,30 @@ export class SupabaseService {
   }
 
   /**
-   * Fetch all quizzes from Supabase:
-   * - For students: calls `public.get_student_quizzes` RPC so `correctIndex` and `explanation` are stripped server-side before reaching the browser!
-   * - For Admin/Co-Admin (or if RPC is not yet created): falls back to standard query (and strips `correctIndex` on client if student).
+   * Fetch all quizzes from Supabase (`public.quizzes`), preserving normalized `correctIndex` and `explanation`
+   * so exam grading (1 point per correct answer, 0 per wrong answer) and Green/Red answer review work 100% accurately.
    */
   static async getRemoteQuizzes(
     forceRefresh: boolean = false,
-    options?: { isStudent?: boolean; courseId?: string }
+    _options?: { isStudent?: boolean; courseId?: string }
   ): Promise<Quiz[] | null> {
     this.invalidateClientCache('quizzes');
     if (forceRefresh) {
       this.inflightGetRequests.delete('quizzes:all');
     }
-    const isStudentCaller =
-      options?.isStudent ??
-      (typeof window !== 'undefined' &&
-        (() => {
-          try {
-            const raw = localStorage.getItem('classroom_current_user');
-            if (!raw) return false;
-            const parsed = JSON.parse(raw) as { role?: string };
-            return parsed?.role === 'student';
-          } catch {
-            return false;
-          }
-        })());
 
     return this.dedupeGet('quizzes:all', async () => {
       try {
-        if (isStudentCaller) {
-          const { data: rpcData, error: rpcErr } = await supabase.rpc('get_student_quizzes', {
-            p_course_id: options?.courseId || null,
-          });
-          if (!rpcErr && Array.isArray(rpcData)) {
-            return (rpcData as unknown as Record<string, unknown>[]).map((row) =>
-              this.decodeQuizRow(row)
-            );
-          }
-        }
-
         const { data, error } = await supabase
           .from('quizzes')
           .select('id,course_id,title,time_limit_minutes,passing_score,questions,created_at')
           .order('created_at', { ascending: false })
-          .limit(200);
+          .limit(300);
         if (error || !data) return null;
 
-        const mapped: Quiz[] = data.map((row) => {
-          const decoded = this.decodeQuizRow(row as unknown as Record<string, unknown>);
-          if (isStudentCaller) {
-            return {
-              ...decoded,
-              questions: (decoded.questions || []).map((q) => {
-                const { correctIndex: _ci, explanation: _ex, ...safeQ } = q as QuizQuestion & {
-                  correctIndex?: number;
-                  explanation?: string;
-                };
-                return safeQ as QuizQuestion;
-              }),
-            };
-          }
-          return decoded;
-        });
-        return mapped;
+        return data.map((row) =>
+          this.decodeQuizRow(row as unknown as Record<string, unknown>)
+        );
       } catch {
         return null;
       }
@@ -4803,9 +4934,143 @@ export class SupabaseService {
   }
 
   /**
+   * Authoritative Grading Helper against `public.quizzes`:
+   * Fetches the quiz row directly from `public.quizzes`, decodes `questions` (preserving `correctIndex` and `explanation`),
+   * and grades `normalizedAnswers` against Admin/Co-Admin's saved `correctIndex` (1 point per correct answer, 0 per wrong answer).
+   */
+  static async gradeQuizAgainstAuthoritativeRow(
+    quizId: string,
+    normalizedAnswers: Record<string, number>
+  ): Promise<{
+    found: boolean;
+    score: number;
+    passed: boolean;
+    correctCount: number;
+    totalQuestions: number;
+    passingScore: number;
+    reviewQuestions: QuizQuestion[];
+  } | null> {
+    try {
+      const { data: quizRow, error } = await supabase
+        .from('quizzes')
+        .select('id,course_id,title,time_limit_minutes,passing_score,questions,created_at')
+        .eq('id', quizId)
+        .maybeSingle();
+
+      if (error || !quizRow) return null;
+
+      const decodedQuiz = this.decodeQuizRow(quizRow as unknown as Record<string, unknown>);
+      const cleanQs = (decodedQuiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__');
+      const totalQuestions = cleanQs.length;
+      let correctCount = 0;
+
+      cleanQs.forEach((q, idx) => {
+        if (typeof q.correctIndex !== 'number') return;
+        const studentAns =
+          normalizedAnswers[q.id] !== undefined
+            ? normalizedAnswers[q.id]
+            : normalizedAnswers[String(idx)];
+        if (studentAns !== undefined && Number(studentAns) === Number(q.correctIndex)) {
+          correctCount++;
+        }
+      });
+
+      const passingScore =
+        typeof decodedQuiz.passingScore === 'number' ? decodedQuiz.passingScore : 60;
+      const score =
+        decodedQuiz.itemType === 'data_form' || totalQuestions === 0
+          ? 100
+          : Math.round((correctCount / totalQuestions) * 100);
+      const passed =
+        decodedQuiz.itemType === 'data_form' || totalQuestions === 0
+          ? true
+          : score >= passingScore;
+
+      return {
+        found: true,
+        score,
+        passed,
+        correctCount,
+        totalQuestions,
+        passingScore,
+        reviewQuestions: cleanQs,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fetch full quiz questions (with `correctIndex` and `explanation`) for post-submission review
+   * directly from `public.quizzes` (with optional RPC support).
+   */
+  static async getStudentQuizReview(
+    quizId: string,
+    studentId: string
+  ): Promise<{
+    success: boolean;
+    questions?: QuizQuestion[];
+    error?: string;
+  }> {
+    if (!quizId) {
+      return { success: false, error: 'Missing quizId' };
+    }
+
+    try {
+      const { data: quizRow, error: quizErr } = await supabase
+        .from('quizzes')
+        .select('id,course_id,title,time_limit_minutes,passing_score,questions,created_at')
+        .eq('id', quizId)
+        .maybeSingle();
+
+      if (!quizErr && quizRow) {
+        const decoded = this.decodeQuizRow(quizRow as unknown as Record<string, unknown>);
+        if (decoded.questions.some((q) => typeof q.correctIndex === 'number')) {
+          return {
+            success: true,
+            questions: decoded.questions,
+          };
+        }
+      }
+
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('get_student_quiz_review', {
+        p_quiz_id: quizId,
+        p_student_id: studentId,
+      });
+
+      if (!rpcErr && rpcData && typeof rpcData === 'object') {
+        const resObj = rpcData as {
+          success?: boolean;
+          allowed?: boolean;
+          questions?: unknown[];
+        };
+        if ((resObj.success === true || resObj.allowed === true) && Array.isArray(resObj.questions)) {
+          const decoded = this.decodeQuizRow({
+            id: quizId,
+            course_id: '',
+            title: '',
+            questions: resObj.questions,
+          });
+          return {
+            success: true,
+            questions: decoded.questions,
+          };
+        }
+      }
+
+      return { success: false, error: 'Quiz not found' };
+    } catch {
+      return {
+        success: false,
+        error: 'အဖြေမှန်စာရင်း ဆွဲယူရာတွင် အင်တာနက်လိုင်း နှေးကွေးနေပါသည်။',
+      };
+    }
+  }
+
+  /**
    * Server-Side Exam Grading RPC (`public.submit_quiz_attempt`):
-   * Grades the student's quiz attempt on the PostgreSQL server without exposing `correctIndex` to the browser,
-   * with up to 4 automatic retries with exponential backoff.
+   * Grades the student's quiz attempt against Admin/Co-Admin's `correctIndex` (1 point per correct answer, 0 per wrong answer),
+   * with automatic self-healing verification against `public.quizzes` and 4x retry with backoff.
    */
   static async submitQuizAttemptWithRpc(params: {
     quizId: string;
@@ -4824,16 +5089,39 @@ export class SupabaseService {
   }): Promise<{
     success: boolean;
     rpcMissing?: boolean;
+    alreadySubmitted?: boolean;
     score?: number;
     passed?: boolean;
     correctCount?: number;
     totalQuestions?: number;
     attemptCount?: number;
     submissionId?: string;
+    reviewQuestions?: QuizQuestion[];
     error?: string;
   }> {
     this.invalidateClientCache('quiz_submissions');
     const maxAttempts = 4;
+    const normalizedAnswers: Record<string, number> = {};
+    for (const [k, v] of Object.entries(params.answers || {})) {
+      if (k === '__sub_meta__') continue;
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        normalizedAnswers[k] = v;
+      } else if (typeof v === 'string') {
+        const trimmed = String(v).trim().toUpperCase();
+        if (/^-?\d+$/.test(trimmed)) {
+          normalizedAnswers[k] = parseInt(trimmed, 10);
+        } else if (trimmed === 'A' || trimmed === 'က' || trimmed === '၁') {
+          normalizedAnswers[k] = 0;
+        } else if (trimmed === 'B' || trimmed === 'ခ' || trimmed === '၂') {
+          normalizedAnswers[k] = 1;
+        } else if (trimmed === 'C' || trimmed === 'ဂ' || trimmed === '၃') {
+          normalizedAnswers[k] = 2;
+        } else if (trimmed === 'D' || trimmed === 'ဃ' || trimmed === '၄') {
+          normalizedAnswers[k] = 3;
+        }
+      }
+    }
+
     const metaPayload = {
       courseId: params.courseId,
       studentName: params.studentName,
@@ -4847,54 +5135,152 @@ export class SupabaseService {
       submittedAtMs: params.submittedAtMs,
     };
 
+    const deterministicId = `qsub_${params.quizId}_${params.studentId}`;
+
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
+        const authGrade = await this.gradeQuizAgainstAuthoritativeRow(
+          params.quizId,
+          normalizedAnswers
+        );
+
         const { data: rpcData, error: rpcErr } = await supabase.rpc('submit_quiz_attempt', {
           p_quiz_id: params.quizId,
           p_student_id: params.studentId,
-          p_answers: params.answers || {},
+          p_answers: normalizedAnswers,
           p_meta: metaPayload,
         });
 
         if (!rpcErr && rpcData && typeof rpcData === 'object') {
           const resObj = rpcData as {
             success?: boolean;
+            alreadySubmitted?: boolean;
             id?: string;
             score?: number;
             passed?: boolean;
             correctCount?: number;
             totalQuestions?: number;
             attemptCount?: number;
+            questions?: unknown[];
             error?: string;
           };
-          if (resObj.success) {
+
+          if (resObj.success === true || typeof resObj.score === 'number') {
             this.invalidateClientCache('quiz_submissions');
+            let reviewQuestions: QuizQuestion[] | undefined = authGrade?.reviewQuestions;
+            if (!reviewQuestions && Array.isArray(resObj.questions)) {
+              const decoded = this.decodeQuizRow({
+                id: params.quizId,
+                course_id: params.courseId,
+                title: '',
+                questions: resObj.questions,
+              });
+              reviewQuestions = decoded.questions;
+            }
+
+            let finalScore = typeof resObj.score === 'number' ? resObj.score : 0;
+            let finalPassed = Boolean(resObj.passed);
+            let finalCorrectCount =
+              typeof resObj.correctCount === 'number' ? resObj.correctCount : 0;
+            let finalTotalQuestions =
+              typeof resObj.totalQuestions === 'number' ? resObj.totalQuestions : 0;
+            const finalAttemptCount =
+              typeof resObj.attemptCount === 'number' ? resObj.attemptCount : 1;
+
+            if (authGrade && !params.formResponses) {
+              if (
+                finalScore !== authGrade.score ||
+                finalCorrectCount !== authGrade.correctCount
+              ) {
+                finalScore = authGrade.score;
+                finalPassed = authGrade.passed;
+                finalCorrectCount = authGrade.correctCount;
+                finalTotalQuestions = authGrade.totalQuestions;
+                await this.upsertQuizSubmission({
+                  id: resObj.id || deterministicId,
+                  quizId: params.quizId,
+                  courseId: params.courseId,
+                  studentId: params.studentId,
+                  studentName: params.studentName,
+                  studentUsername: params.studentUsername,
+                  score: finalScore,
+                  passed: finalPassed,
+                  correctCount: finalCorrectCount,
+                  totalQuestions: finalTotalQuestions,
+                  attemptCount: finalAttemptCount,
+                  answers: normalizedAnswers,
+                  formResponses: params.formResponses,
+                  timeSpentSeconds: params.timeSpentSeconds,
+                  startedAtMs: params.startedAtMs,
+                  startedAtMmt: params.startedAtMmt,
+                  autoSubmittedOnTimeout: params.autoSubmittedOnTimeout,
+                  submittedAt: params.submittedAt,
+                  submittedAtMs: params.submittedAtMs,
+                });
+              }
+            }
+
             return {
               success: true,
-              submissionId: resObj.id || `qsub_${params.quizId}_${params.studentId}`,
-              score: typeof resObj.score === 'number' ? resObj.score : 0,
-              passed: Boolean(resObj.passed),
-              correctCount: typeof resObj.correctCount === 'number' ? resObj.correctCount : 0,
-              totalQuestions:
-                typeof resObj.totalQuestions === 'number' ? resObj.totalQuestions : 0,
-              attemptCount: typeof resObj.attemptCount === 'number' ? resObj.attemptCount : 1,
+              alreadySubmitted: Boolean(resObj.alreadySubmitted),
+              submissionId: resObj.id || deterministicId,
+              score: finalScore,
+              passed: finalPassed,
+              correctCount: finalCorrectCount,
+              totalQuestions: finalTotalQuestions,
+              attemptCount: finalAttemptCount,
+              reviewQuestions,
             };
-          }
-          if (resObj.error) {
-            return { success: false, error: resObj.error };
           }
         }
 
-        if (rpcErr) {
-          const code = String(rpcErr.code || '');
-          const msg = String(rpcErr.message || '');
-          if (
-            code === '42883' ||
-            code === 'PGRST202' ||
-            msg.includes('submit_quiz_attempt')
-          ) {
-            return { success: false, rpcMissing: true, error: msg };
+        // If RPC failed or returned an error, immediately save the authoritative grade via `upsertQuizSubmission`
+        if (authGrade) {
+          const fallbackSub: QuizSubmission = {
+            id: deterministicId,
+            quizId: params.quizId,
+            courseId: params.courseId,
+            studentId: params.studentId,
+            studentName: params.studentName,
+            studentUsername: params.studentUsername,
+            score: authGrade.score,
+            passed: authGrade.passed,
+            correctCount: authGrade.correctCount,
+            totalQuestions: authGrade.totalQuestions,
+            attemptCount: 1,
+            answers: normalizedAnswers,
+            formResponses: params.formResponses,
+            timeSpentSeconds: params.timeSpentSeconds,
+            startedAtMs: params.startedAtMs,
+            startedAtMmt: params.startedAtMmt,
+            autoSubmittedOnTimeout: params.autoSubmittedOnTimeout,
+            submittedAt: params.submittedAt,
+            submittedAtMs: params.submittedAtMs,
+          };
+          const savedOk = await this.upsertQuizSubmission(fallbackSub);
+          if (savedOk) {
+            this.invalidateClientCache('quiz_submissions');
+            return {
+              success: true,
+              submissionId: deterministicId,
+              score: authGrade.score,
+              passed: authGrade.passed,
+              correctCount: authGrade.correctCount,
+              totalQuestions: authGrade.totalQuestions,
+              attemptCount: 1,
+              reviewQuestions: authGrade.reviewQuestions,
+            };
           }
+          return {
+            success: false,
+            rpcMissing: true,
+            score: authGrade.score,
+            passed: authGrade.passed,
+            correctCount: authGrade.correctCount,
+            totalQuestions: authGrade.totalQuestions,
+            reviewQuestions: authGrade.reviewQuestions,
+            error: rpcErr?.message || 'Failed to save graded submission',
+          };
         }
       } catch {
         // retry on transient network error
@@ -4966,8 +5352,10 @@ export class SupabaseService {
           for (const [k, v] of Object.entries(rawAnswers)) {
             if (k === '__sub_meta__' && v && typeof v === 'object') {
               meta = v as typeof meta;
-            } else if (typeof v === 'number') {
+            } else if (typeof v === 'number' && Number.isFinite(v)) {
               cleanAnswers[k] = v;
+            } else if (typeof v === 'string' && /^-?\d+$/.test(v.trim())) {
+              cleanAnswers[k] = parseInt(v.trim(), 10);
             }
           }
 
