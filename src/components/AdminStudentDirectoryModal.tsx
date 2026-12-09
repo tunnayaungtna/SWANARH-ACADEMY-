@@ -31,6 +31,7 @@ import {
   FileSpreadsheet,
   Edit3,
   UserCog,
+  BarChart3,
 } from 'lucide-react';
 
 import {
@@ -112,11 +113,36 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
   // Delete user confirmation state
   const [userToDelete, setUserToDelete] = useState<User | null>(null);
 
+  // On-Demand Student Academic Results Modal state (Zero upfront DB load for 50 rows)
+  const [resultsModalUser, setResultsModalUser] = useState<User | null>(null);
+  const [resultsModalData, setResultsModalData] = useState<
+    Awaited<ReturnType<typeof SupabaseService.getStudentFullReport>> | null
+  >(null);
+  const [isLoadingResultsModal, setIsLoadingResultsModal] = useState<boolean>(false);
+
+  const handleOpenStudentResults = async (student: User) => {
+    setResultsModalUser(student);
+    setResultsModalData(null);
+    setIsLoadingResultsModal(true);
+    try {
+      const report = await SupabaseService.getStudentFullReport(student.id);
+      setResultsModalData(report);
+    } catch {
+      setResultsModalData(null);
+    } finally {
+      setIsLoadingResultsModal(false);
+    }
+  };
+
   // Step-by-step mobile Back button handlers for nested sub-dialogs
   useBackHandler(!!editingAvatarUser, () => setEditingAvatarUser(null));
   useBackHandler(!!editingAccountUser, () => setEditingAccountUser(null));
   useBackHandler(!!resettingUser, () => setResettingUser(null));
   useBackHandler(!!userToDelete, () => setUserToDelete(null));
+  useBackHandler(!!resultsModalUser, () => {
+    setResultsModalUser(null);
+    setResultsModalData(null);
+  });
   useBackHandler(showNewForm, () => setShowNewForm(false));
 
   // Newly created user credentials display (Single Mode)
@@ -3761,9 +3787,9 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                     </span>
                   )}
                   <span>
-                    Page <strong>{currentPage + 1}</strong> / {totalDirectoryPages} · ပြသထားသည်:{' '}
-                    <strong>{activePageUsers.length}</strong> / စုစုပေါင်း{' '}
-                    <strong>{totalDirectoryMatchingCount}</strong> ဦး (50/page)
+                    Page <strong>{currentPage + 1}</strong> of <strong>{totalDirectoryPages}</strong> — Total{' '}
+                    <strong>{totalDirectoryMatchingCount}</strong> students (ပြသထားသည်:{' '}
+                    <strong>{activePageUsers.length}</strong> / 50 per page)
                   </span>
                 </div>
               </div>
@@ -3975,6 +4001,18 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                                 <span>Copy</span>
                               </button>
 
+                              {user.role === 'student' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenStudentResults(user)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/80 hover:bg-sky-100 dark:hover:bg-sky-900/80 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/60 text-[11px] font-bold cursor-pointer"
+                                  title="On-Demand ကျောင်းသား၏ Roll Call, Exam/Quiz နှင့် Assignment ရလဒ်အပြည့်အစုံ ကြည့်ရန်"
+                                >
+                                  <BarChart3 className="w-3 h-3" />
+                                  <span>📊 View Results (ရလဒ်ကြည့်မည်)</span>
+                                </button>
+                              )}
+
                               {(!isCoAdminSession ||
                                 user.role === 'student' ||
                                 user.id === currentLoggedUser?.id) && (
@@ -4096,12 +4134,13 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
               )}
 
               {/* Server-Side 50-per-Page Pagination Control Bar (Scales to 10,000+ Accounts) */}
-              {(totalDirectoryMatchingCount > DIRECTORY_PAGE_SIZE ||
+              {(totalDirectoryMatchingCount > 0 ||
                 currentPage > 0 ||
                 serverHasMore) && (
                 <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs">
                   <span className="text-slate-600 dark:text-slate-300 font-medium">
-                    စာမျက်နှာ <strong>{currentPage + 1}</strong> / <strong>{totalDirectoryPages}</strong> · အကောင့်{' '}
+                    Page <strong>{currentPage + 1}</strong> of <strong>{totalDirectoryPages}</strong> — Total{' '}
+                    <strong>{totalDirectoryMatchingCount}</strong> students · ပြသထားသည်:{' '}
                     <strong>
                       {totalDirectoryMatchingCount === 0
                         ? 0
@@ -4112,7 +4151,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                         currentPage * DIRECTORY_PAGE_SIZE + activePageUsers.length
                       )}
                     </strong>{' '}
-                    / စုစုပေါင်း <strong>{totalDirectoryMatchingCount}</strong> ဦး (50 students/page)
+                    (50 students/page)
                   </span>
                   <div className="flex items-center gap-2">
                     <button
@@ -4124,7 +4163,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                       }}
                       className="px-3.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold cursor-pointer disabled:opacity-40"
                     >
-                      ← ရှေ့ ၅၀ ဦး (Prev 50)
+                      ← Previous (ရှေ့ ၅၀ ဦး)
                     </button>
                     <button
                       type="button"
@@ -4138,7 +4177,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                       }}
                       className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-40"
                     >
-                      နောက် ၅၀ ဦး (Next 50) →
+                      Next (နောက် ၅၀ ဦး) →
                     </button>
                     <button
                       type="button"
@@ -4237,6 +4276,413 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                     className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold cursor-pointer shadow-xs"
                   >
                     သေချာပါသည်၊ ဖျက်မည်
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* On-Demand Student Academic Results Modal (Calls public.get_student_full_report ONLY when clicked) */}
+          {resultsModalUser && (
+            <div className="absolute inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 z-30">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden text-xs">
+                {/* Modal Header */}
+                <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50/80 dark:bg-slate-800/80">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300 font-extrabold text-[11px]">
+                        📊 On-Demand Academic Report
+                      </span>
+                      <h4 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white truncate">
+                        {resultsModalUser.name}
+                      </h4>
+                      <span className="font-mono text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                        @{resultsModalUser.username}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {resultsModalUser.phone || 'No phone'} · {resultsModalUser.email}
+                      {resultsModalUser.address ? ` · 📍 ${resultsModalUser.address}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isLoadingResultsModal}
+                      onClick={() => handleOpenStudentResults(resultsModalUser)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold cursor-pointer disabled:opacity-50"
+                      title="Refresh Student Report from Supabase"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingResultsModal ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResultsModalUser(null);
+                        setResultsModalData(null);
+                      }}
+                      className="p-1.5 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-rose-100 dark:hover:bg-rose-950 text-slate-600 dark:text-slate-300 hover:text-rose-600 cursor-pointer"
+                      aria-label="Close Student Results Modal"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Modal Body */}
+                <div className="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1">
+                  {isLoadingResultsModal ? (
+                    <div className="py-16 text-center space-y-2.5">
+                      <RefreshCw className="w-7 h-7 animate-spin text-indigo-600 mx-auto" />
+                      <p className="font-bold text-slate-700 dark:text-slate-200 text-sm">
+                        Supabase မှ "{resultsModalUser.name}" ၏ ရလဒ်အပြည့်အစုံ ဆွဲယူနေပါသည်...
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Joined Classrooms · Roll Call Attendance · Exam/Quiz Scores · Assignments
+                      </p>
+                    </div>
+                  ) : !resultsModalData ? (
+                    <div className="py-12 text-center space-y-3">
+                      <p className="text-slate-600 dark:text-slate-300 font-semibold">
+                        ရလဒ်အချက်အလက် ဆွဲယူ၍ မရနိုင်သေးပါ။
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenStudentResults(resultsModalUser)}
+                        className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+                      >
+                        ပြန်လည်ကြိုးစားမည် (Retry)
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {/* 1. Joined Classrooms */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <h5 className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <BookOpen className="w-4 h-4 text-indigo-600" />
+                            <span>
+                              ၁။ တက်ရောက်နေသော အတန်းများ (Joined Classrooms:{' '}
+                              {resultsModalData.courses.length})
+                            </span>
+                          </h5>
+                        </div>
+                        {resultsModalData.courses.length === 0 ? (
+                          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                            မည်သည့် အတန်းတွင်မှ စာရင်းသွင်းထားခြင်း မရှိသေးပါ။
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {resultsModalData.courses.map((c) => (
+                              <div
+                                key={c.id}
+                                className="px-3 py-2 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/70 flex items-center gap-2"
+                              >
+                                <span className="font-mono font-extrabold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-indigo-200/70 dark:border-indigo-800 text-[11px]">
+                                  {c.code}
+                                </span>
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {c.title}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 2. Per-Course Roll Call Attendance Summary */}
+                      <div className="space-y-2.5">
+                        <h5 className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <CalendarCheck className="w-4 h-4 text-emerald-600" />
+                          <span>
+                            ၂။ Roll Call ကျောင်းတက်မှတ်တမ်း (Per-Course Attendance Summary)
+                          </span>
+                        </h5>
+                        {resultsModalData.attendance.length === 0 ? (
+                          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                            ကျောင်းတက်မှတ်တမ်း မရှိသေးပါ။
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {resultsModalData.attendance.map((att) => (
+                              <div
+                                key={att.courseId}
+                                className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 space-y-2.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <span className="font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                                      {att.courseCode}
+                                    </span>
+                                    <h6 className="font-extrabold text-slate-900 dark:text-white truncate">
+                                      {att.courseTitle}
+                                    </h6>
+                                  </div>
+                                  <span
+                                    className={`px-2.5 py-1 rounded-full font-extrabold text-xs shrink-0 ${
+                                      att.percentage >= 75
+                                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                                        : att.percentage >= 50
+                                        ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
+                                        : 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300'
+                                    }`}
+                                  >
+                                    {att.percentage}%
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-4 gap-1.5 text-center">
+                                  <div className="p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                                    <div className="text-[10px] text-slate-500">Total</div>
+                                    <div className="font-extrabold text-slate-900 dark:text-white">
+                                      {att.total}
+                                    </div>
+                                  </div>
+                                  <div className="p-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/50 border border-emerald-200/70 dark:border-emerald-800/60">
+                                    <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                                      Present
+                                    </div>
+                                    <div className="font-extrabold text-emerald-800 dark:text-emerald-200">
+                                      {att.present}
+                                    </div>
+                                  </div>
+                                  <div className="p-1.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/60">
+                                    <div className="text-[10px] text-amber-700 dark:text-amber-300">
+                                      Excused
+                                    </div>
+                                    <div className="font-extrabold text-amber-800 dark:text-amber-200">
+                                      {att.excused}
+                                    </div>
+                                  </div>
+                                  <div className="p-1.5 rounded-xl bg-rose-50/80 dark:bg-rose-950/50 border border-rose-200/70 dark:border-rose-800/60">
+                                    <div className="text-[10px] text-rose-700 dark:text-rose-300">
+                                      Absent
+                                    </div>
+                                    <div className="font-extrabold text-rose-800 dark:text-rose-200">
+                                      {att.absent}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {att.recentCheckIns && att.recentCheckIns.length > 0 && (
+                                  <div className="pt-1.5 border-t border-slate-200/70 dark:border-slate-700/60 space-y-1">
+                                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                                      Recent Check-in Dates:
+                                    </div>
+                                    <div className="flex flex-wrap gap-1">
+                                      {att.recentCheckIns.map((rc, idx) => (
+                                        <span
+                                          key={`${att.courseId}-rc-${idx}`}
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                                            rc.status === 'present'
+                                              ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                              : rc.status === 'excused'
+                                              ? 'bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                              : 'bg-rose-50 dark:bg-rose-950/70 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                          }`}
+                                          title={rc.checkedInAt || rc.title}
+                                        >
+                                          <span>
+                                            {rc.status === 'present'
+                                              ? '✅'
+                                              : rc.status === 'excused'
+                                              ? '📝'
+                                              : '❌'}
+                                          </span>
+                                          <span>{rc.date}</span>
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 3. Exams / Quizzes Results */}
+                      <div className="space-y-2.5">
+                        <h5 className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <GraduationCap className="w-4 h-4 text-purple-600" />
+                          <span>
+                            ၃။ စာမေးပွဲ / Quiz ရလဒ်များ (Exams & Quizzes:{' '}
+                            {resultsModalData.exams.length})
+                          </span>
+                        </h5>
+                        {resultsModalData.exams.length === 0 ? (
+                          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                            ဤကျောင်းသား၏ အတန်းများတွင် စာမေးပွဲ/Quiz မရှိသေးပါ။
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
+                            <table className="w-full text-left border-collapse">
+                              <thead>
+                                <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold border-b border-slate-200 dark:border-slate-700">
+                                  <th className="py-2.5 px-3">Exam / Quiz Title</th>
+                                  <th className="py-2.5 px-3">Course</th>
+                                  <th className="py-2.5 px-3">Status</th>
+                                  <th className="py-2.5 px-3">Score</th>
+                                  <th className="py-2.5 px-3">Submitted Date</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
+                                {resultsModalData.exams.map((ex, i) => (
+                                  <tr
+                                    key={`${ex.quizId || i}`}
+                                    className="bg-white dark:bg-slate-900/80 hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                                  >
+                                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">
+                                      {ex.examTitle}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">
+                                      <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 mr-1">
+                                        [{ex.courseCode}]
+                                      </span>
+                                      <span>{ex.courseName}</span>
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <span
+                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                          ex.status === 'Passed'
+                                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                                            : ex.status === 'Failed'
+                                            ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300'
+                                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        {ex.status === 'Passed'
+                                          ? '✅ Passed'
+                                          : ex.status === 'Failed'
+                                          ? '❌ Failed'
+                                          : '⏳ Not Attempted'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
+                                      {ex.score !== null && ex.score !== undefined ? (
+                                        <span>
+                                          {ex.score} pts{' '}
+                                          {ex.percentage !== null && ex.percentage !== undefined
+                                            ? `(${ex.percentage}%)`
+                                            : ''}
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400">—</span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                      {ex.submittedDate || '—'}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 4. Assignments & Submission Grades */}
+                      <div className="space-y-2.5">
+                        <h5 className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <FileSpreadsheet className="w-4 h-4 text-amber-600" />
+                          <span>
+                            ၄။ Assignment နှင့် အမှတ်စာရင်း (Assignments:{' '}
+                            {resultsModalData.assignments.length})
+                          </span>
+                        </h5>
+                        {resultsModalData.assignments.length === 0 ? (
+                          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                            ဤကျောင်းသား၏ အတန်းများတွင် Assignment မရှိသေးပါ။
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
+                            <table className="w-full text-left border-collapse">
+                              <thead>
+                                <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold border-b border-slate-200 dark:border-slate-700">
+                                  <th className="py-2.5 px-3">Assignment Title</th>
+                                  <th className="py-2.5 px-3">Course</th>
+                                  <th className="py-2.5 px-3">Status</th>
+                                  <th className="py-2.5 px-3">Grade</th>
+                                  <th className="py-2.5 px-3">Submitted Date</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
+                                {resultsModalData.assignments.map((asg, i) => (
+                                  <tr
+                                    key={`${asg.assignmentId || i}`}
+                                    className="bg-white dark:bg-slate-900/80 hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                                  >
+                                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">
+                                      <div>{asg.title}</div>
+                                      {asg.feedback && (
+                                        <div className="text-[11px] font-normal text-indigo-600 dark:text-indigo-400 mt-0.5">
+                                          💬 Feedback: {asg.feedback}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">
+                                      <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 mr-1">
+                                        [{asg.courseCode}]
+                                      </span>
+                                      <span>{asg.courseName}</span>
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <span
+                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                          asg.status === 'Graded'
+                                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                                            : asg.status === 'Submitted'
+                                            ? 'bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300'
+                                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        {asg.status === 'Graded'
+                                          ? '✅ Graded'
+                                          : asg.status === 'Submitted'
+                                          ? '📩 Submitted'
+                                          : '⏳ Not Submitted'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
+                                      {asg.grade !== null && asg.grade !== undefined ? (
+                                        <span>
+                                          {asg.grade}
+                                          {asg.totalPoints ? ` / ${asg.totalPoints}` : ''}
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400">—</span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                      {asg.submittedDate || '—'}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Modal Footer */}
+                <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 flex items-center justify-between">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    ⚡ Fetched On-Demand via <code className="font-mono">get_student_full_report</code>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResultsModalUser(null);
+                      setResultsModalData(null);
+                    }}
+                    className="px-4 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold cursor-pointer"
+                  >
+                    ပိတ်မည် (Close)
                   </button>
                 </div>
               </div>

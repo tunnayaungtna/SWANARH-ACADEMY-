@@ -1122,6 +1122,201 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.submit_quiz_attempt(TEXT, TEXT, JSONB, JSONB) TO anon, authenticated, service_role;
+
+-- 16. On-Demand Student Full Academic Report RPC (Courses, Attendance, Exams, Assignments)
+CREATE OR REPLACE FUNCTION public.get_student_full_report(p_student_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_courses JSONB := '[]'::jsonb;
+  v_attendance JSONB := '[]'::jsonb;
+  v_exams JSONB := '[]'::jsonb;
+  v_assignments JSONB := '[]'::jsonb;
+BEGIN
+  -- 1. All joined classrooms for the student
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', c.id,
+        'title', c.title,
+        'code', c.code,
+        'batch', c.batch,
+        'section', c.section
+      )
+      ORDER BY c.created_at ASC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_courses
+  FROM public.courses c
+  WHERE p_student_id = ANY(COALESCE(c.enrolled_student_ids, '{}'));
+
+  -- 2. Per-course Roll Call Attendance Summary & Recent Check-In Dates
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'courseId', c.id,
+        'courseCode', c.code,
+        'courseTitle', c.title,
+        'total', att.total_sessions,
+        'present', att.present_count,
+        'excused', att.excused_count,
+        'absent', att.absent_count,
+        'percentage', CASE
+          WHEN att.total_sessions = 0 THEN 100
+          ELSE ROUND(((att.present_count + att.excused_count)::numeric / att.total_sessions::numeric) * 100)::integer
+        END,
+        'recentCheckIns', att.recent_checkins
+      )
+      ORDER BY c.created_at ASC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_attendance
+  FROM public.courses c
+  LEFT JOIN LATERAL (
+    SELECT
+      COUNT(*) FILTER (
+        WHERE NOT (COALESCE(s.is_open, false) AND COALESCE(s.opened_by, '') NOT LIKE '%||ATT_STATE:0||%')
+           OR (COALESCE(s.records, '{}'::jsonb) ? p_student_id)
+      )::integer AS total_sessions,
+      COUNT(*) FILTER (
+        WHERE (s.records -> p_student_id ->> 'status') IN ('present', 'late')
+      )::integer AS present_count,
+      COUNT(*) FILTER (
+        WHERE (s.records -> p_student_id ->> 'status') = 'excused'
+      )::integer AS excused_count,
+      COUNT(*) FILTER (
+        WHERE (NOT (COALESCE(s.is_open, false) AND COALESCE(s.opened_by, '') NOT LIKE '%||ATT_STATE:0||%')
+               AND (NOT (COALESCE(s.records, '{}'::jsonb) ? p_student_id) OR (s.records -> p_student_id ->> 'status') = 'absent'))
+           OR (s.records -> p_student_id ->> 'status') = 'absent'
+      )::integer AS absent_count,
+      COALESCE(
+        (
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'sessionId', rs.id,
+              'date', rs.date,
+              'displayDate', COALESCE(rs.display_date, rs.date),
+              'title', rs.title,
+              'status', COALESCE(
+                rs.records -> p_student_id ->> 'status',
+                CASE
+                  WHEN COALESCE(rs.is_open, false) AND COALESCE(rs.opened_by, '') NOT LIKE '%||ATT_STATE:0||%' THEN 'open'
+                  ELSE 'absent'
+                END
+              ),
+              'checkedInAt', rs.records -> p_student_id ->> 'checkedInAt'
+            )
+          )
+          FROM (
+            SELECT s2.id, s2.date, s2.display_date, s2.title, s2.is_open, s2.opened_by, s2.records
+            FROM public.attendance_sessions s2
+            WHERE s2.course_id = c.id
+            ORDER BY s2.date DESC, s2.created_at DESC
+            LIMIT 10
+          ) rs
+        ),
+        '[]'::jsonb
+      ) AS recent_checkins
+    FROM public.attendance_sessions s
+    WHERE s.course_id = c.id
+  ) att ON true
+  WHERE p_student_id = ANY(COALESCE(c.enrolled_student_ids, '{}'));
+
+  -- 3. Exams / Quizzes in joined classrooms merged with quiz_submissions
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'quizId', q.id,
+        'examTitle', q.title,
+        'courseId', c.id,
+        'courseCode', c.code,
+        'courseName', c.title,
+        'passingScore', COALESCE(q.passing_score, 70),
+        'status', CASE
+          WHEN qs.id IS NULL THEN 'Not Attempted'
+          WHEN COALESCE(qs.passed, false) THEN 'Passed'
+          ELSE 'Failed'
+        END,
+        'score', qs.score,
+        'percentage', qs.score,
+        'submittedDate', CASE
+          WHEN qs.submitted_at IS NOT NULL THEN to_char(qs.submitted_at AT TIME ZONE 'Asia/Yangon', 'YYYY-MM-DD HH12:MI AM')
+          ELSE NULL
+        END
+      )
+      ORDER BY c.created_at ASC, q.created_at DESC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_exams
+  FROM public.courses c
+  JOIN public.quizzes q ON q.course_id = c.id
+  LEFT JOIN LATERAL (
+    SELECT s.id, s.score, s.passed, s.submitted_at
+    FROM public.quiz_submissions s
+    WHERE s.quiz_id = q.id
+      AND s.student_id = p_student_id
+    ORDER BY s.submitted_at DESC NULLS LAST
+    LIMIT 1
+  ) qs ON true
+  WHERE p_student_id = ANY(COALESCE(c.enrolled_student_ids, '{}'));
+
+  -- 4. Assignments & Submission grades/status in joined classrooms
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'assignmentId', a.id,
+        'title', a.title,
+        'courseId', c.id,
+        'courseCode', c.code,
+        'courseName', c.title,
+        'dueDate', a.due_date,
+        'totalPoints', COALESCE(a.total_points, 100),
+        'status', CASE
+          WHEN asub.id IS NULL THEN 'Not Submitted'
+          WHEN asub.grade IS NOT NULL THEN 'Graded'
+          ELSE 'Submitted'
+        END,
+        'grade', asub.grade,
+        'feedback', asub.feedback,
+        'submittedDate', CASE
+          WHEN asub.submitted_at IS NOT NULL THEN to_char(asub.submitted_at AT TIME ZONE 'Asia/Yangon', 'YYYY-MM-DD HH12:MI AM')
+          ELSE NULL
+        END
+      )
+      ORDER BY c.created_at ASC, a.created_at DESC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_assignments
+  FROM public.courses c
+  JOIN public.assignments a ON a.course_id = c.id
+  LEFT JOIN LATERAL (
+    SELECT sub.id, sub.grade, sub.feedback, sub.submitted_at
+    FROM public.assignment_submissions sub
+    WHERE sub.assignment_id = a.id
+      AND sub.student_id = p_student_id
+    ORDER BY sub.submitted_at DESC NULLS LAST
+    LIMIT 1
+  ) asub ON true
+  WHERE p_student_id = ANY(COALESCE(c.enrolled_student_ids, '{}'));
+
+  RETURN jsonb_build_object(
+    'studentId', p_student_id,
+    'courses', v_courses,
+    'attendance', v_attendance,
+    'exams', v_exams,
+    'assignments', v_assignments
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_student_full_report(TEXT) TO anon, authenticated, service_role;
 `;
 
 export const SUPABASE_PG_CRON_PRIVATE_NOTES_SQL = `-- Enable pg_cron extension (Supabase Pro Plan -> Database -> Extensions -> pg_cron)
@@ -1289,6 +1484,196 @@ CREATE POLICY "Classroom files full access"
   TO anon, authenticated, service_role
   USING (bucket_id = 'classroom-files')
   WITH CHECK (bucket_id = 'classroom-files');
+
+CREATE OR REPLACE FUNCTION public.get_student_full_report(p_student_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_courses JSONB := '[]'::jsonb;
+  v_attendance JSONB := '[]'::jsonb;
+  v_exams JSONB := '[]'::jsonb;
+  v_assignments JSONB := '[]'::jsonb;
+BEGIN
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', c.id,
+        'title', c.title,
+        'code', c.code,
+        'batch', c.batch,
+        'section', c.section
+      )
+      ORDER BY c.created_at ASC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_courses
+  FROM public.courses c
+  WHERE p_student_id = ANY(COALESCE(c.enrolled_student_ids, '{}'));
+
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'courseId', c.id,
+        'courseCode', c.code,
+        'courseTitle', c.title,
+        'total', att.total_sessions,
+        'present', att.present_count,
+        'excused', att.excused_count,
+        'absent', att.absent_count,
+        'percentage', CASE
+          WHEN att.total_sessions = 0 THEN 100
+          ELSE ROUND(((att.present_count + att.excused_count)::numeric / att.total_sessions::numeric) * 100)::integer
+        END,
+        'recentCheckIns', att.recent_checkins
+      )
+      ORDER BY c.created_at ASC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_attendance
+  FROM public.courses c
+  LEFT JOIN LATERAL (
+    SELECT
+      COUNT(*) FILTER (
+        WHERE NOT (COALESCE(s.is_open, false) AND COALESCE(s.opened_by, '') NOT LIKE '%||ATT_STATE:0||%')
+           OR (COALESCE(s.records, '{}'::jsonb) ? p_student_id)
+      )::integer AS total_sessions,
+      COUNT(*) FILTER (
+        WHERE (s.records -> p_student_id ->> 'status') IN ('present', 'late')
+      )::integer AS present_count,
+      COUNT(*) FILTER (
+        WHERE (s.records -> p_student_id ->> 'status') = 'excused'
+      )::integer AS excused_count,
+      COUNT(*) FILTER (
+        WHERE (NOT (COALESCE(s.is_open, false) AND COALESCE(s.opened_by, '') NOT LIKE '%||ATT_STATE:0||%')
+               AND (NOT (COALESCE(s.records, '{}'::jsonb) ? p_student_id) OR (s.records -> p_student_id ->> 'status') = 'absent'))
+           OR (s.records -> p_student_id ->> 'status') = 'absent'
+      )::integer AS absent_count,
+      COALESCE(
+        (
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'sessionId', rs.id,
+              'date', rs.date,
+              'displayDate', COALESCE(rs.display_date, rs.date),
+              'title', rs.title,
+              'status', COALESCE(
+                rs.records -> p_student_id ->> 'status',
+                CASE
+                  WHEN COALESCE(rs.is_open, false) AND COALESCE(rs.opened_by, '') NOT LIKE '%||ATT_STATE:0||%' THEN 'open'
+                  ELSE 'absent'
+                END
+              ),
+              'checkedInAt', rs.records -> p_student_id ->> 'checkedInAt'
+            )
+          )
+          FROM (
+            SELECT s2.id, s2.date, s2.display_date, s2.title, s2.is_open, s2.opened_by, s2.records
+            FROM public.attendance_sessions s2
+            WHERE s2.course_id = c.id
+            ORDER BY s2.date DESC, s2.created_at DESC
+            LIMIT 10
+          ) rs
+        ),
+        '[]'::jsonb
+      ) AS recent_checkins
+    FROM public.attendance_sessions s
+    WHERE s.course_id = c.id
+  ) att ON true
+  WHERE p_student_id = ANY(COALESCE(c.enrolled_student_ids, '{}'));
+
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'quizId', q.id,
+        'examTitle', q.title,
+        'courseId', c.id,
+        'courseCode', c.code,
+        'courseName', c.title,
+        'passingScore', COALESCE(q.passing_score, 70),
+        'status', CASE
+          WHEN qs.id IS NULL THEN 'Not Attempted'
+          WHEN COALESCE(qs.passed, false) THEN 'Passed'
+          ELSE 'Failed'
+        END,
+        'score', qs.score,
+        'percentage', qs.score,
+        'submittedDate', CASE
+          WHEN qs.submitted_at IS NOT NULL THEN to_char(qs.submitted_at AT TIME ZONE 'Asia/Yangon', 'YYYY-MM-DD HH12:MI AM')
+          ELSE NULL
+        END
+      )
+      ORDER BY c.created_at ASC, q.created_at DESC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_exams
+  FROM public.courses c
+  JOIN public.quizzes q ON q.course_id = c.id
+  LEFT JOIN LATERAL (
+    SELECT s.id, s.score, s.passed, s.submitted_at
+    FROM public.quiz_submissions s
+    WHERE s.quiz_id = q.id
+      AND s.student_id = p_student_id
+    ORDER BY s.submitted_at DESC NULLS LAST
+    LIMIT 1
+  ) qs ON true
+  WHERE p_student_id = ANY(COALESCE(c.enrolled_student_ids, '{}'));
+
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'assignmentId', a.id,
+        'title', a.title,
+        'courseId', c.id,
+        'courseCode', c.code,
+        'courseName', c.title,
+        'dueDate', a.due_date,
+        'totalPoints', COALESCE(a.total_points, 100),
+        'status', CASE
+          WHEN asub.id IS NULL THEN 'Not Submitted'
+          WHEN asub.grade IS NOT NULL THEN 'Graded'
+          ELSE 'Submitted'
+        END,
+        'grade', asub.grade,
+        'feedback', asub.feedback,
+        'submittedDate', CASE
+          WHEN asub.submitted_at IS NOT NULL THEN to_char(asub.submitted_at AT TIME ZONE 'Asia/Yangon', 'YYYY-MM-DD HH12:MI AM')
+          ELSE NULL
+        END
+      )
+      ORDER BY c.created_at ASC, a.created_at DESC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_assignments
+  FROM public.courses c
+  JOIN public.assignments a ON a.course_id = c.id
+  LEFT JOIN LATERAL (
+    SELECT sub.id, sub.grade, sub.feedback, sub.submitted_at
+    FROM public.assignment_submissions sub
+    WHERE sub.assignment_id = a.id
+      AND sub.student_id = p_student_id
+    ORDER BY sub.submitted_at DESC NULLS LAST
+    LIMIT 1
+  ) asub ON true
+  WHERE p_student_id = ANY(COALESCE(c.enrolled_student_ids, '{}'));
+
+  RETURN jsonb_build_object(
+    'studentId', p_student_id,
+    'courses', v_courses,
+    'attendance', v_attendance,
+    'exams', v_exams,
+    'assignments', v_assignments
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_student_full_report(TEXT) TO anon, authenticated, service_role;
 `;
 
 const DEFAULT_FALLBACK_AVATAR = resolveAvatarUrl(DEFAULT_AVATAR_PRESET_KEY);
@@ -8293,5 +8678,324 @@ export class SupabaseService {
     }
 
     return { user: newUser, profileSynced: true };
+  }
+
+  /**
+   * On-Demand Student Full Academic Report (`public.get_student_full_report` RPC):
+   * - Fetches a single student's joined courses, per-course attendance summary, exams/quiz submissions, and assignments on demand when "View Results (ရလဒ်ကြည့်မည်)" is clicked.
+   * - Gracefully falls back to direct table queries if the RPC hasn't been executed in Supabase SQL Editor yet.
+   */
+  static async getStudentFullReport(studentId: string): Promise<{
+    studentId: string;
+    courses: Array<{
+      id: string;
+      title: string;
+      code: string;
+      batch?: string;
+      section?: string;
+    }>;
+    attendance: Array<{
+      courseId: string;
+      courseCode: string;
+      courseTitle: string;
+      total: number;
+      present: number;
+      excused: number;
+      absent: number;
+      percentage: number;
+      recentCheckIns: Array<{
+        sessionId: string;
+        date: string;
+        displayDate: string;
+        title: string;
+        status: string;
+        checkedInAt?: string | null;
+      }>;
+    }>;
+    exams: Array<{
+      quizId: string;
+      examTitle: string;
+      courseId: string;
+      courseCode: string;
+      courseName: string;
+      passingScore: number;
+      status: 'Passed' | 'Failed' | 'Not Attempted';
+      score: number | null;
+      percentage: number | null;
+      submittedDate: string | null;
+    }>;
+    assignments: Array<{
+      assignmentId: string;
+      title: string;
+      courseId: string;
+      courseCode: string;
+      courseName: string;
+      dueDate: string;
+      totalPoints: number;
+      status: 'Graded' | 'Submitted' | 'Not Submitted';
+      grade: number | null;
+      feedback: string | null;
+      submittedDate: string | null;
+    }>;
+  }> {
+    const emptyReport = {
+      studentId,
+      courses: [],
+      attendance: [],
+      exams: [],
+      assignments: [],
+    };
+    if (!studentId) return emptyReport;
+
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('get_student_full_report', {
+        p_student_id: String(studentId),
+      });
+
+      if (!rpcErr && rpcData && typeof rpcData === 'object') {
+        const parsed = rpcData as Record<string, unknown>;
+        return {
+          studentId: String(parsed.studentId || studentId),
+          courses: Array.isArray(parsed.courses) ? (parsed.courses as typeof emptyReport.courses) : [],
+          attendance: Array.isArray(parsed.attendance)
+            ? (parsed.attendance as typeof emptyReport.attendance)
+            : [],
+          exams: Array.isArray(parsed.exams) ? (parsed.exams as typeof emptyReport.exams) : [],
+          assignments: Array.isArray(parsed.assignments)
+            ? (parsed.assignments as typeof emptyReport.assignments)
+            : [],
+        };
+      }
+
+      // Fallback: Direct table queries if get_student_full_report RPC is not created yet
+      const { data: courseRows } = await supabase
+        .from('courses')
+        .select('id,code,title,batch,section,enrolled_student_ids,created_at')
+        .order('created_at', { ascending: true });
+
+      const joinedCourses = (courseRows || []).filter((c) => {
+        const ids = Array.isArray(c.enrolled_student_ids)
+          ? (c.enrolled_student_ids as string[])
+          : [];
+        return ids.includes(studentId);
+      });
+
+      const joinedCourseIds = joinedCourses.map((c) => String(c.id));
+      if (joinedCourseIds.length === 0) {
+        return emptyReport;
+      }
+
+      const [attRes, quizRes, qSubRes, asgnRes, aSubRes] = await Promise.all([
+        supabase
+          .from('attendance_sessions')
+          .select('id,course_id,date,display_date,title,is_open,opened_by,records,created_at')
+          .in('course_id', joinedCourseIds)
+          .order('date', { ascending: false }),
+        supabase
+          .from('quizzes')
+          .select('id,course_id,title,passing_score,created_at')
+          .in('course_id', joinedCourseIds)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('quiz_submissions')
+          .select('id,quiz_id,student_id,score,passed,submitted_at')
+          .eq('student_id', studentId),
+        supabase
+          .from('assignments')
+          .select('id,course_id,title,due_date,total_points,created_at')
+          .in('course_id', joinedCourseIds)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('assignment_submissions')
+          .select('id,assignment_id,student_id,grade,feedback,submitted_at')
+          .eq('student_id', studentId),
+      ]);
+
+      const courseMap = new Map(
+        joinedCourses.map((c) => [
+          String(c.id),
+          {
+            id: String(c.id),
+            code: String(c.code || ''),
+            title: String(c.title || ''),
+            batch: String(c.batch || ''),
+            section: String(c.section || ''),
+          },
+        ])
+      );
+
+      const attendanceList = joinedCourses.map((c) => {
+        const cId = String(c.id);
+        const sessionsForCourse = (attRes.data || []).filter(
+          (s) => String(s.course_id) === cId
+        );
+        let total = 0;
+        let present = 0;
+        let excused = 0;
+        let absent = 0;
+        const recentCheckIns: Array<{
+          sessionId: string;
+          date: string;
+          displayDate: string;
+          title: string;
+          status: string;
+          checkedInAt?: string | null;
+        }> = [];
+
+        sessionsForCourse.forEach((s, idx) => {
+          const decoded = decodeAttendanceOpenedBy(
+            s.opened_by as string | null,
+            s.is_open
+          );
+          const isOpen = Boolean(s.is_open) && decoded.isOpen;
+          const recs =
+            s.records && typeof s.records === 'object'
+              ? (s.records as Record<string, AttendanceRecord>)
+              : {};
+          const stuRec = recs[studentId];
+
+          if (stuRec?.status === 'present' || stuRec?.status === 'late') {
+            total++;
+            present++;
+          } else if (stuRec?.status === 'excused') {
+            total++;
+            excused++;
+          } else if (stuRec?.status === 'absent') {
+            total++;
+            absent++;
+          } else if (!isOpen) {
+            total++;
+            absent++;
+          }
+
+          if (idx < 10) {
+            recentCheckIns.push({
+              sessionId: String(s.id),
+              date: String(s.date || ''),
+              displayDate: String(s.display_date || s.date || ''),
+              title: String(s.title || 'Class Attendance'),
+              status: stuRec?.status || (isOpen ? 'open' : 'absent'),
+              checkedInAt: stuRec?.checkedInAt || null,
+            });
+          }
+        });
+
+        const percentage =
+          total === 0 ? 100 : Math.round(((present + excused) / total) * 100);
+
+        return {
+          courseId: cId,
+          courseCode: String(c.code || ''),
+          courseTitle: String(c.title || ''),
+          total,
+          present,
+          excused,
+          absent,
+          percentage,
+          recentCheckIns,
+        };
+      });
+
+      const qSubByQuizId = new Map<
+        string,
+        { score: number; passed: boolean; submitted_at?: string }
+      >();
+      (qSubRes.data || []).forEach((sub) => {
+        const qId = String(sub.quiz_id || '');
+        if (qId && !qSubByQuizId.has(qId)) {
+          qSubByQuizId.set(qId, {
+            score: Number(sub.score || 0),
+            passed: Boolean(sub.passed),
+            submitted_at: sub.submitted_at ? String(sub.submitted_at) : undefined,
+          });
+        }
+      });
+
+      const examsList = (quizRes.data || []).map((q) => {
+        const cInfo = courseMap.get(String(q.course_id));
+        const sub = qSubByQuizId.get(String(q.id));
+        const status: 'Passed' | 'Failed' | 'Not Attempted' = !sub
+          ? 'Not Attempted'
+          : sub.passed
+          ? 'Passed'
+          : 'Failed';
+        return {
+          quizId: String(q.id),
+          examTitle: String(q.title || 'Exam'),
+          courseId: String(q.course_id || ''),
+          courseCode: cInfo?.code || '',
+          courseName: cInfo?.title || '',
+          passingScore: Number(q.passing_score || 70),
+          status,
+          score: sub ? sub.score : null,
+          percentage: sub ? sub.score : null,
+          submittedDate: sub?.submitted_at
+            ? new Date(sub.submitted_at).toLocaleString('en-US', {
+                month: 'short',
+                day: '2-digit',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : null,
+        };
+      });
+
+      const aSubByAsgnId = new Map<
+        string,
+        { grade: number | null; feedback: string | null; submitted_at?: string }
+      >();
+      (aSubRes.data || []).forEach((sub) => {
+        const aId = String(sub.assignment_id || '');
+        if (aId && !aSubByAsgnId.has(aId)) {
+          aSubByAsgnId.set(aId, {
+            grade: typeof sub.grade === 'number' ? sub.grade : null,
+            feedback: sub.feedback ? String(sub.feedback) : null,
+            submitted_at: sub.submitted_at ? String(sub.submitted_at) : undefined,
+          });
+        }
+      });
+
+      const assignmentsList = (asgnRes.data || []).map((a) => {
+        const cInfo = courseMap.get(String(a.course_id));
+        const sub = aSubByAsgnId.get(String(a.id));
+        const status: 'Graded' | 'Submitted' | 'Not Submitted' = !sub
+          ? 'Not Submitted'
+          : sub.grade !== null
+          ? 'Graded'
+          : 'Submitted';
+        return {
+          assignmentId: String(a.id),
+          title: String(a.title || 'Assignment'),
+          courseId: String(a.course_id || ''),
+          courseCode: cInfo?.code || '',
+          courseName: cInfo?.title || '',
+          dueDate: String(a.due_date || ''),
+          totalPoints: Number(a.total_points || 100),
+          status,
+          grade: sub ? sub.grade : null,
+          feedback: sub ? sub.feedback : null,
+          submittedDate: sub?.submitted_at
+            ? new Date(sub.submitted_at).toLocaleString('en-US', {
+                month: 'short',
+                day: '2-digit',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : null,
+        };
+      });
+
+      return {
+        studentId,
+        courses: Array.from(courseMap.values()),
+        attendance: attendanceList,
+        exams: examsList,
+        assignments: assignmentsList,
+      };
+    } catch {
+      return emptyReport;
+    }
   }
 }
