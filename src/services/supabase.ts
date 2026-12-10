@@ -6072,19 +6072,32 @@ export class SupabaseService {
             if (row.message && String(row.message).trim().startsWith('{')) {
               const parsed = JSON.parse(String(row.message)) as PrivateNote;
               if (parsed && parsed.id && parsed.courseId && parsed.studentId) {
-                const referenceMs =
-                  parsed.repliedAtMs ||
-                  parsed.updatedAtMs ||
-                  parsed.createdAtMs ||
-                  (row.created_at ? new Date(String(row.created_at)).getTime() : nowMs);
-                if (
-                  parsed.status !== 'pending' &&
-                  Number.isFinite(referenceMs) &&
-                  nowMs - referenceMs >= SEVEN_DAYS_MS
-                ) {
-                  expiredRepliedIds.push(parsed.id);
-                  continue;
+                const normalizedStatus = parsed.status || 'pending';
+                const isRepliedStatus =
+                  normalizedStatus === 'replied' ||
+                  normalizedStatus === 'approved' ||
+                  normalizedStatus === 'rejected';
+
+                // NEVER auto-delete unreplied ('pending') notes regardless of age
+                if (isRepliedStatus) {
+                  const replyTimestampMs =
+                    Number(parsed.repliedAtMs) ||
+                    Number(parsed.updatedAtMs) ||
+                    Number(parsed.createdAtMs) ||
+                    (row.created_at ? new Date(String(row.created_at)).getTime() : 0);
+
+                  if (
+                    Number.isFinite(replyTimestampMs) &&
+                    replyTimestampMs > 0 &&
+                    nowMs - replyTimestampMs >= SEVEN_DAYS_MS
+                  ) {
+                    expiredRepliedIds.push(parsed.id);
+                    continue;
+                  }
+                } else {
+                  parsed.status = 'pending';
                 }
+
                 notes.push(parsed);
                 continue;
               }
@@ -6103,14 +6116,20 @@ export class SupabaseService {
     });
   }
 
+  private static lastPrivateNoteRpcSweepAt = 0;
+
   /**
    * Silently delete replied/approved/rejected Private Notes older than 7 days from Supabase
    * (`public.notifications` where `user_id = 'SYSTEM_PRIVATE_NOTE'` and `public.private_notes`).
+   * Unreplied (`status === 'pending'`) notes are NEVER deleted.
    * Runs strictly in the background with ZERO toast, alert, notification, or broadcast.
    */
   static async purgeExpiredRepliedPrivateNotes(expiredIds: string[]): Promise<void> {
     const cleanIds = Array.from(new Set((expiredIds || []).filter(Boolean)));
-    if (cleanIds.length === 0) return;
+    const now = Date.now();
+    const shouldRunRpcSweep = now - this.lastPrivateNoteRpcSweepAt >= 3_600_000;
+
+    if (cleanIds.length === 0 && !shouldRunRpcSweep) return;
     try {
       for (const id of cleanIds) {
         this.ignoredRealtimeDeleteIds.add(id);
@@ -6125,7 +6144,23 @@ export class SupabaseService {
             .eq('user_id', PRIVATE_NOTE_SYSTEM_USER_ID)
             .in('id', chunk);
         }
-        await supabase.from('private_notes').delete().in('id', chunk);
+        try {
+          await supabase
+            .from('private_notes')
+            .delete()
+            .neq('status', 'pending')
+            .in('id', chunk);
+        } catch {
+          // ignore if private_notes table is not used
+        }
+      }
+      if (shouldRunRpcSweep) {
+        this.lastPrivateNoteRpcSweepAt = now;
+        try {
+          await supabase.rpc('cleanup_replied_private_notes_7d');
+        } catch {
+          // ignore if SQL RPC is not installed yet
+        }
       }
     } catch {
       // silent background cleanup
@@ -6134,7 +6169,8 @@ export class SupabaseService {
 
   /**
    * Upsert a Private Note / Leave Request to Supabase (`user_id = 'SYSTEM_PRIVATE_NOTE'`).
-   * Never deleted by the 30-minute notification sweep.
+   * - Unreplied (`status === 'pending'`) notes NEVER expire.
+   * - Replied (`status !== 'pending'`) notes expire 7 days after `repliedAtMs`.
    * Also protects against stale 'pending' writes overwriting a colleague's completed reply!
    */
   static async upsertPrivateNote(note: PrivateNote, silent: boolean = false): Promise<boolean> {
@@ -6180,8 +6216,24 @@ export class SupabaseService {
         }
       }
 
-      const createdMs = resolvedNote.createdAtMs || Date.now();
-      const expiresMs = createdMs + PRIVATE_NOTE_TTL_MS;
+      const nowMs = Date.now();
+      const createdMs = resolvedNote.createdAtMs || nowMs;
+      const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+      const TEN_YEARS_MS = 3650 * 24 * 60 * 60 * 1000;
+
+      if (resolvedNote.status !== 'pending') {
+        resolvedNote = {
+          ...resolvedNote,
+          repliedAtMs: resolvedNote.repliedAtMs || resolvedNote.updatedAtMs || nowMs,
+        };
+      }
+
+      // Pending notes keep a 10-year expiry (never auto-deleted); replied notes expire 7 days after repliedAtMs
+      const expiresMs =
+        resolvedNote.status === 'pending'
+          ? createdMs + TEN_YEARS_MS
+          : (resolvedNote.repliedAtMs || nowMs) + SEVEN_DAYS_MS;
+
       const row = {
         id: resolvedNote.id,
         user_id: PRIVATE_NOTE_SYSTEM_USER_ID,

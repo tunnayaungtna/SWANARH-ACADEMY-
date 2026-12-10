@@ -7280,8 +7280,10 @@ export class ClassroomDB {
     const merged = Array.from(noteMap.values())
       .filter((n) => {
         if (!n || !n.id) return false;
-        if (n.status !== 'pending') {
-          const refMs = n.repliedAtMs || n.updatedAtMs || n.createdAtMs || 0;
+        const isRepliedStatus =
+          n.status === 'replied' || n.status === 'approved' || n.status === 'rejected';
+        if (isRepliedStatus) {
+          const refMs = Number(n.repliedAtMs) || Number(n.updatedAtMs) || Number(n.createdAtMs) || 0;
           if (refMs > 0 && nowMs - refMs >= SEVEN_DAYS_MS) {
             expiredIds.push(n.id);
             return false;
@@ -7293,8 +7295,8 @@ export class ClassroomDB {
 
     if (expiredIds.length > 0) {
       this.recordDeletedIds(expiredIds);
-      void SupabaseService.purgeExpiredRepliedPrivateNotes(expiredIds);
     }
+    void SupabaseService.purgeExpiredRepliedPrivateNotes(expiredIds);
 
     if (JSON.stringify(merged) !== prevJson) {
       this.setItem(STORAGE_KEYS.PRIVATE_NOTES, merged);
@@ -12169,7 +12171,11 @@ export class ClassroomDB {
           !note.isReadByStudent
         ) {
           notesMutated = true;
-          const next = { ...note, isReadByStudent: true, updatedAtMs: nowMs };
+          const next = {
+            ...note,
+            isReadByStudent: true,
+            repliedAtMs: note.repliedAtMs || note.updatedAtMs || nowMs,
+          };
           notesToSync.push(next);
           return next;
         }
@@ -12238,8 +12244,10 @@ export class ClassroomDB {
 
       for (const n of existing) {
         if (!n || !n.id) continue;
-        if (n.status !== 'pending') {
-          const refMs = n.repliedAtMs || n.updatedAtMs || n.createdAtMs || 0;
+        const isRepliedStatus =
+          n.status === 'replied' || n.status === 'approved' || n.status === 'rejected';
+        if (isRepliedStatus) {
+          const refMs = Number(n.repliedAtMs) || Number(n.updatedAtMs) || Number(n.createdAtMs) || 0;
           if (refMs > 0 && nowMs - refMs >= SEVEN_DAYS_MS) {
             expiredIds.push(n.id);
             continue;
@@ -12535,7 +12543,11 @@ export class ClassroomDB {
     const nowMs = Date.now();
     const updated = existing.map((n) => {
       if (n.id === noteId && !n.isReadByStudent) {
-        targetNote = { ...n, isReadByStudent: true, updatedAtMs: nowMs };
+        targetNote = {
+          ...n,
+          isReadByStudent: true,
+          repliedAtMs: n.repliedAtMs || n.updatedAtMs || nowMs,
+        };
         return targetNote;
       }
       return n;
@@ -12560,7 +12572,11 @@ export class ClassroomDB {
         !n.isReadByStudent
       ) {
         mutated = true;
-        const next = { ...n, isReadByStudent: true, updatedAtMs: nowMs };
+        const next = {
+          ...n,
+          isReadByStudent: true,
+          repliedAtMs: n.repliedAtMs || n.updatedAtMs || nowMs,
+        };
         studentToSync.push(next);
         return next;
       }
