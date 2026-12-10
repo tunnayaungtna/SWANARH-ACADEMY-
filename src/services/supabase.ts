@@ -955,9 +955,9 @@ CREATE POLICY "Service role full access on user_sessions"
   USING (true)
   WITH CHECK (true);
 
--- Revoke direct DELETE from anon role on profiles and courses (protected via classroom-admin Edge Function)
-REVOKE DELETE ON public.profiles FROM anon;
-REVOKE DELETE ON public.courses FROM anon;
+-- Grant access on public tables for classroom app operations
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.profiles TO anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.courses TO anon, authenticated, service_role;
 
 -- 15. Server-Side Exam Security RPCs (Review After Submit & Grade on Server)
 DROP FUNCTION IF EXISTS public.get_student_quizzes(TEXT);
@@ -2091,6 +2091,8 @@ function decodeTitleAndRules(
 export class SupabaseService {
   // Caches detected profile schema columns so we never repeat fallback roundtrips
   private static profileSchemaMode: 'full' | 'no_password' | 'core' = 'no_password';
+  // Caches whether Edge Functions (classroom-login / classroom-admin) are deployed on the active Supabase project
+  private static edgeFunctionsAvailable: boolean | null = null;
   // Caches whether public.notifications table exists in Supabase to avoid wasted 404/42P01 calls
   private static notificationsTableStatus: 'unknown' | 'available' | 'missing' = 'unknown';
   // In-memory payload signature cache so identical records are never re-uploaded to Supabase
@@ -3473,13 +3475,17 @@ export class SupabaseService {
       rawRowUsername ||
       'user';
 
-    // Phase 4 Security: NEVER expose password or ||PWD_ENC: in mapped User objects returned to the browser
+    const rawRowPwd = typeof row.password === 'string' ? row.password.trim() : '';
+    const resolvedPassword =
+      decoded.encryptedPassword ||
+      (rawRowPwd ? encryptPassword(rawRowPwd, role, userId) : '');
+
     return {
       id: userId,
       name: String(row.name || 'User'),
       username: resolvedUsername,
       email: rawEmail || `${resolvedUsername}@swanarh.edu`,
-      password: '',
+      password: resolvedPassword,
       role,
       phone: String(row.phone || ''),
       avatar:
@@ -3547,7 +3553,7 @@ export class SupabaseService {
           return uName === compactId || uEmailLocal === compactId || uEmail === compactId;
         };
 
-        const profileFullCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
+        const profileFullCols = 'id,name,username,email,password,role,phone,avatar,title,gender,address';
         const profilePrimaryCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
         const profileCoreCols = 'id,name,username,email,role,phone,avatar,title';
         const profileNoUsernameCols = 'id,name,email,role,phone,avatar,title';
@@ -3654,7 +3660,7 @@ export class SupabaseService {
         filterSet.add(`email.ilike.%${compactId}@%`);
       }
 
-      const profileFullCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
+      const profileFullCols = 'id,name,username,email,password,role,phone,avatar,title,gender,address';
       const profilePrimaryCols = 'id,name,username,email,role,phone,avatar,title,gender,address';
       const profileCoreCols = 'id,name,username,email,role,phone,avatar,title';
       const profileNoUsernameCols = 'id,name,email,role,phone,avatar,title';
@@ -3837,25 +3843,44 @@ export class SupabaseService {
   }
 
   /**
-  /**
-   * Server-side paginated and searchable profiles lookup for 10,000+ student accounts.
-   * Fetches 50 profiles per page using `.range(from, to)` and server-side `.ilike()` search
-   * on `name`, `username`, `email`, and `phone` without downloading all profiles into localStorage.
+   * Server-side paginated and searchable profiles lookup with exact counts for:
+   * - All Accounts, Staff (Admin & Co-Admin), Students, Rule Accepted Students, and Rule Pending Students.
    */
   static async searchPaginatedProfiles(options: {
     page?: number;
     pageSize?: number;
     searchQuery?: string;
     searchField?: 'all' | 'name' | 'username' | 'email' | 'phone';
-    roleFilter?: 'all' | 'staff' | 'student';
+    roleFilter?: 'all' | 'staff' | 'admin' | 'co_admin' | 'student';
+    ruleStatusFilter?: 'all' | 'accepted' | 'pending';
     enrolledStudentIds?: string[] | null;
     knownAvatars?: Map<string, string>;
+    forceRefresh?: boolean;
   }): Promise<{
     users: User[];
+    allRemoteUsers: User[];
     totalCount: number;
     page: number;
     pageSize: number;
     hasMore: boolean;
+    globalCounts: {
+      totalAccounts: number;
+      staffCount: number;
+      adminCount: number;
+      coAdminCount: number;
+      studentCount: number;
+      acceptedStudentCount: number;
+      pendingStudentCount: number;
+    };
+    scopedCounts: {
+      totalAccounts: number;
+      staffCount: number;
+      adminCount: number;
+      coAdminCount: number;
+      studentCount: number;
+      acceptedStudentCount: number;
+      pendingStudentCount: number;
+    };
   } | null> {
     this.ensureClientCacheLoaded();
     const page = Math.max(0, options.page ?? 0);
@@ -3863,134 +3888,146 @@ export class SupabaseService {
     const from = page * pageSize;
     const to = from + pageSize - 1;
     const rawSearch = (options.searchQuery || '').trim();
-    const cleanSearch = rawSearch.replace(/^@+/, '').replace(/[,()"'\\%_]/g, '').trim();
+    const cleanSearch = rawSearch.replace(/^@+/, '').trim().toLowerCase();
     const roleFilter = options.roleFilter || 'all';
+    const ruleStatusFilter = options.ruleStatusFilter || 'all';
     const enrolledIds = Array.isArray(options.enrolledStudentIds)
       ? options.enrolledStudentIds.filter(Boolean)
       : null;
-
-    if (enrolledIds && enrolledIds.length === 0) {
-      return {
-        users: [],
-        totalCount: 0,
-        page,
-        pageSize,
-        hasMore: false,
-      };
-    }
-
-    const mergedKnownAvatars = new Map<string, string>(this.cachedAdminAvatars);
-    if (options.knownAvatars) {
-      options.knownAvatars.forEach((v, k) => {
-        if (k && v) mergedKnownAvatars.set(k, v);
-      });
-    }
-    const useAvatarLite = mergedKnownAvatars.size > 0;
+    const enrolledSet = enrolledIds !== null ? new Set(enrolledIds) : null;
 
     try {
-      // Phase 4 Security: NEVER select `password` in frontend profile queries
-      const liteCols =
-        this.profileSchemaMode === 'core'
-          ? 'id,name,username,email,role,phone,title'
-          : 'id,name,username,email,role,phone,title,gender,address';
+      const snapshotCacheKey = 'profiles:directory_all_snapshot';
+      let allRemoteUsers = !options.forceRefresh
+        ? this.getCachedQuery<User[]>(snapshotCacheKey)
+        : null;
 
-      const fullCols =
-        this.profileSchemaMode === 'core'
-          ? 'id,name,username,email,role,phone,avatar,title'
-          : 'id,name,username,email,role,phone,avatar,title,gender,address';
-
-      const runSearchQuery = async (cols: string, includePhoneAndUsername: boolean = true) => {
-        let q = supabase.from('profiles').select(cols, { count: 'exact' });
-        if (roleFilter === 'staff') {
-          q = q.in('role', ['admin', 'co_admin']);
-        } else if (roleFilter === 'student') {
-          q = q.eq('role', 'student');
+      if (!allRemoteUsers) {
+        allRemoteUsers = await this.getRemoteProfiles(true, {
+          knownAvatars: options.knownAvatars,
+        });
+        if (allRemoteUsers) {
+          this.setCachedQuery(snapshotCacheKey, allRemoteUsers, 3000);
         }
-        if (enrolledIds && enrolledIds.length > 0) {
-          q = q.in('id', enrolledIds.slice(0, 500));
-        }
-        if (cleanSearch.length > 0) {
-          const pattern = `%${cleanSearch}%`;
-          if (options.searchField === 'name') {
-            q = q.ilike('name', pattern);
-          } else if (options.searchField === 'username' && includePhoneAndUsername) {
-            q = q.ilike('username', pattern);
-          } else if (options.searchField === 'email') {
-            q = q.ilike('email', pattern);
-          } else if (options.searchField === 'phone' && includePhoneAndUsername) {
-            q = q.ilike('phone', pattern);
-          } else if (rawSearch.startsWith('@') && includePhoneAndUsername) {
-            q = q.ilike('username', pattern);
-          } else if (includePhoneAndUsername) {
-            q = q.or(
-              `name.ilike.${pattern},username.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern}`
-            );
-          } else {
-            q = q.or(`name.ilike.${pattern},email.ilike.${pattern}`);
-          }
-        }
-        return q.range(from, to);
-      };
-
-      const selectedCols: string = useAvatarLite ? liteCols : fullCols;
-      const primaryRes = await runSearchQuery(selectedCols, true);
-
-      let rows: Record<string, unknown>[] | null =
-        !primaryRes.error && Array.isArray(primaryRes.data)
-          ? (primaryRes.data as unknown as Record<string, unknown>[])
-          : null;
-      let totalCount = typeof primaryRes.count === 'number' ? primaryRes.count : 0;
-      let error = primaryRes.error;
-
-      if (error) {
-        if (this.profileSchemaMode !== 'core') {
-          this.profileSchemaMode = 'core';
-        }
-        const coreCols = useAvatarLite
-          ? 'id,name,username,email,role,phone,title'
-          : 'id,name,username,email,role,phone,avatar,title';
-        const fbRes = await runSearchQuery(coreCols, true);
-        rows =
-          !fbRes.error && Array.isArray(fbRes.data)
-            ? (fbRes.data as unknown as Record<string, unknown>[])
-            : null;
-        totalCount = typeof fbRes.count === 'number' ? fbRes.count : 0;
-        error = fbRes.error;
       }
 
-      if (error) {
-        const minCols = useAvatarLite
-          ? 'id,name,email,role,title'
-          : 'id,name,email,role,avatar,title';
-        const minRes = await runSearchQuery(minCols, false);
-        rows =
-          !minRes.error && Array.isArray(minRes.data)
-            ? (minRes.data as unknown as Record<string, unknown>[])
-            : null;
-        totalCount = typeof minRes.count === 'number' ? minRes.count : 0;
-        error = minRes.error;
-      }
-
-      if (error || !rows) {
+      if (!allRemoteUsers) {
         return null;
       }
 
-      const mapped = rows.map((row) => {
-        const uId = String(row.id || '');
-        const resolvedRow =
-          !row.avatar && mergedKnownAvatars.has(uId)
-            ? { ...row, avatar: mergedKnownAvatars.get(uId) || '' }
-            : row;
-        return this.mapProfileRowToUser(resolvedRow);
-      });
+      // 1. Compute exact global counts across all accounts in Supabase public.profiles
+      let globalAdminCount = 0;
+      let globalCoAdminCount = 0;
+      let globalStudentCount = 0;
+      let globalAcceptedStudentCount = 0;
+      let globalPendingStudentCount = 0;
 
-      const resolvedTotal = Math.max(totalCount, from + mapped.length);
+      for (const u of allRemoteUsers) {
+        if (u.role === 'admin') {
+          globalAdminCount++;
+        } else if (u.role === 'co_admin') {
+          globalCoAdminCount++;
+        } else {
+          globalStudentCount++;
+          if (Boolean(u.rulesAccepted)) {
+            globalAcceptedStudentCount++;
+          } else {
+            globalPendingStudentCount++;
+          }
+        }
+      }
+
+      const globalCounts = {
+        totalAccounts: allRemoteUsers.length,
+        staffCount: globalAdminCount + globalCoAdminCount,
+        adminCount: globalAdminCount,
+        coAdminCount: globalCoAdminCount,
+        studentCount: globalStudentCount,
+        acceptedStudentCount: globalAcceptedStudentCount,
+        pendingStudentCount: globalPendingStudentCount,
+      };
+
+      // 2. Apply search filter across name, username, email, phone, title, address
+      const matchesSearch = (u: User): boolean => {
+        if (!cleanSearch) return true;
+        const uName = (u.name || '').toLowerCase();
+        const uUsername = (u.username || '').toLowerCase();
+        const uEmail = (u.email || '').toLowerCase();
+        const uPhone = (u.phone || '').toLowerCase();
+        const uTitle = (u.title || '').toLowerCase();
+        const uAddress = (u.address || '').toLowerCase();
+
+        if (options.searchField === 'name') return uName.includes(cleanSearch);
+        if (options.searchField === 'username' || rawSearch.startsWith('@')) {
+          return uUsername.includes(cleanSearch);
+        }
+        if (options.searchField === 'email') return uEmail.includes(cleanSearch);
+        if (options.searchField === 'phone') return uPhone.includes(cleanSearch);
+
+        return (
+          uName.includes(cleanSearch) ||
+          uUsername.includes(cleanSearch) ||
+          uEmail.includes(cleanSearch) ||
+          uPhone.includes(cleanSearch) ||
+          uTitle.includes(cleanSearch) ||
+          uAddress.includes(cleanSearch)
+        );
+      };
+
+      const searchMatched = allRemoteUsers.filter(matchesSearch);
+
+      // 3. Compute scoped counts (respecting selected course filter and search query)
+      const scopedAdmins = searchMatched.filter((u) => u.role === 'admin');
+      const scopedCoAdmins = searchMatched.filter((u) => u.role === 'co_admin');
+      const scopedStaff = [...scopedAdmins, ...scopedCoAdmins];
+      const scopedStudents = searchMatched.filter(
+        (u) => u.role === 'student' && (!enrolledSet || enrolledSet.has(u.id))
+      );
+      const scopedAcceptedStudents = scopedStudents.filter((u) => Boolean(u.rulesAccepted));
+      const scopedPendingStudents = scopedStudents.filter((u) => !u.rulesAccepted);
+
+      const scopedCounts = {
+        totalAccounts: enrolledSet
+          ? scopedStudents.length
+          : scopedStaff.length + scopedStudents.length,
+        staffCount: scopedStaff.length,
+        adminCount: scopedAdmins.length,
+        coAdminCount: scopedCoAdmins.length,
+        studentCount: scopedStudents.length,
+        acceptedStudentCount: scopedAcceptedStudents.length,
+        pendingStudentCount: scopedPendingStudents.length,
+      };
+
+      // 4. Filter by active roleFilter and ruleStatusFilter
+      let filteredList: User[];
+      if (roleFilter === 'admin') {
+        filteredList = scopedAdmins;
+      } else if (roleFilter === 'co_admin') {
+        filteredList = scopedCoAdmins;
+      } else if (roleFilter === 'staff') {
+        filteredList = scopedStaff;
+      } else if (ruleStatusFilter === 'accepted') {
+        filteredList = scopedAcceptedStudents;
+      } else if (ruleStatusFilter === 'pending') {
+        filteredList = scopedPendingStudents;
+      } else if (roleFilter === 'student') {
+        filteredList = scopedStudents;
+      } else {
+        filteredList = enrolledSet ? scopedStudents : [...scopedStaff, ...scopedStudents];
+      }
+
+      const pageUsers = filteredList.slice(from, to + 1);
+      const resolvedTotal = filteredList.length;
+
       return {
-        users: mapped,
+        users: pageUsers,
+        allRemoteUsers,
         totalCount: resolvedTotal,
         page,
         pageSize,
-        hasMore: from + mapped.length < resolvedTotal || mapped.length === pageSize,
+        hasMore: to + 1 < resolvedTotal,
+        globalCounts,
+        scopedCounts,
       };
     } catch {
       return null;
@@ -4000,7 +4037,7 @@ export class SupabaseService {
   /**
    * Fetch profiles from Supabase using `.range(from, to)` pagination without any hardcoded `limit(3000)` cap.
    * - For Students (`studentLightweight: true`): fetches ONLY Admin/Co-Admin profiles + the logged-in student's own row (~3 rows).
-   * - For Admin/Co-Admin background sync: fetches paginated slices via `.range(from, to)`.
+   * - For Admin/Co-Admin full catalog sync (`page === undefined && pageSize === undefined`): fetches all profiles in 1,000-row batches so no accounts are ever truncated at 50 rows.
    */
   static async getRemoteProfiles(
     skipDedupe: boolean = false,
@@ -4024,6 +4061,8 @@ export class SupabaseService {
 
     const isStudentLite = Boolean(options?.studentLightweight && options?.currentUserId);
     const useAvatarLite = mergedKnownAvatars.size > 0;
+    const hasExplicitPagination =
+      options?.page !== undefined || options?.pageSize !== undefined;
     const page = Math.max(0, options?.page ?? 0);
     const pageSize = Math.max(1, options?.pageSize ?? 50);
     const from = page * pageSize;
@@ -4036,11 +4075,10 @@ export class SupabaseService {
     const cacheKey = `${
       isStudentLite
         ? `profiles:student:${options?.currentUserId}`
-        : `profiles:page:${page}:${pageSize}:${options?.roleFilter || 'all'}:${cleanSearch}`
+        : hasExplicitPagination
+        ? `profiles:page:${page}:${pageSize}:${options?.roleFilter || 'all'}:${cleanSearch}`
+        : `profiles:all:${options?.roleFilter || 'all'}:${cleanSearch}`
     }:${useAvatarLite ? 'lite' : 'full'}`;
-
-    // Cloud-First: bypass clientQueryCache so profile reads are always fresh from Supabase
-    this.invalidateClientCache('profiles');
 
     const fetcher = async () => {
       try {
@@ -4056,38 +4094,73 @@ export class SupabaseService {
             : 'id,name,username,email,role,phone,avatar,title,gender,address';
 
         const selectedCols: string = useAvatarLite ? liteCols : fullCols;
-        const runProfileSliceQuery = async (
+        const runProfileQuery = async (
           cols: string,
           includePhoneAndUsername: boolean = true
-        ) => {
-          let q = supabase.from('profiles').select(cols);
-          if (isStudentLite && options?.currentUserId) {
-            const safeUid = options.currentUserId.replace(/[,()"'\\]/g, '').trim();
-            return q.or(`id.eq.${safeUid},role.in.(admin,co_admin)`).range(0, 24);
-          }
-          if (options?.roleFilter === 'staff') {
-            q = q.in('role', ['admin', 'co_admin']);
-          } else if (options?.roleFilter === 'student') {
-            q = q.eq('role', 'student');
-          }
-          if (cleanSearch.length > 0) {
-            const pattern = `%${cleanSearch}%`;
-            if (includePhoneAndUsername) {
-              q = q.or(
-                `name.ilike.${pattern},username.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern}`
-              );
-            } else {
-              q = q.or(`name.ilike.${pattern},email.ilike.${pattern}`);
+        ): Promise<{ data: Record<string, unknown>[] | null; error: unknown }> => {
+          const buildBaseQuery = () => {
+            let q = supabase.from('profiles').select(cols);
+            if (isStudentLite && options?.currentUserId) {
+              const safeUid = options.currentUserId.replace(/[,()"'\\]/g, '').trim();
+              return q.or(`id.eq.${safeUid},role.in.(admin,co_admin)`);
             }
+            if (options?.roleFilter === 'staff') {
+              q = q.in('role', ['admin', 'co_admin']);
+            } else if (options?.roleFilter === 'student') {
+              q = q.eq('role', 'student');
+            }
+            if (cleanSearch.length > 0) {
+              const pattern = `%${cleanSearch}%`;
+              if (includePhoneAndUsername) {
+                q = q.or(
+                  `name.ilike.${pattern},username.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern}`
+                );
+              } else {
+                q = q.or(`name.ilike.${pattern},email.ilike.${pattern}`);
+              }
+            }
+            return q;
+          };
+
+          if (isStudentLite) {
+            const res = await buildBaseQuery().range(0, 24);
+            return {
+              data: !res.error && Array.isArray(res.data) ? (res.data as unknown as Record<string, unknown>[]) : null,
+              error: res.error,
+            };
           }
-          return q.range(from, to);
+
+          if (hasExplicitPagination) {
+            const res = await buildBaseQuery().range(from, to);
+            return {
+              data: !res.error && Array.isArray(res.data) ? (res.data as unknown as Record<string, unknown>[]) : null,
+              error: res.error,
+            };
+          }
+
+          // Full catalog fetch for Admin/Co-Admin: fetch in 1,000-row batches so we never truncate at 50 or 1,000 rows
+          const allRows: Record<string, unknown>[] = [];
+          const batchSize = 1000;
+          let offset = 0;
+          while (offset < 20_000) {
+            const res = await buildBaseQuery().range(offset, offset + batchSize - 1);
+            if (res.error) {
+              return { data: null, error: res.error };
+            }
+            const chunk = Array.isArray(res.data)
+              ? (res.data as unknown as Record<string, unknown>[])
+              : [];
+            allRows.push(...chunk);
+            if (chunk.length < batchSize) {
+              break;
+            }
+            offset += batchSize;
+          }
+          return { data: allRows, error: null };
         };
 
-        const primaryRes = await runProfileSliceQuery(selectedCols, true);
-        let rows: Record<string, unknown>[] | null =
-          !primaryRes.error && Array.isArray(primaryRes.data)
-            ? (primaryRes.data as unknown as Record<string, unknown>[])
-            : null;
+        const primaryRes = await runProfileQuery(selectedCols, true);
+        let rows: Record<string, unknown>[] | null = primaryRes.data;
         let error = primaryRes.error;
 
         // Fallback to core explicit columns if optional columns are missing on an older schema
@@ -4098,11 +4171,8 @@ export class SupabaseService {
           const coreFallbackCols = useAvatarLite
             ? 'id,name,username,email,role,phone,title'
             : 'id,name,username,email,role,phone,avatar,title';
-          const fbRes = await runProfileSliceQuery(coreFallbackCols, true);
-          rows =
-            !fbRes.error && Array.isArray(fbRes.data)
-              ? (fbRes.data as unknown as Record<string, unknown>[])
-              : null;
+          const fbRes = await runProfileQuery(coreFallbackCols, true);
+          rows = fbRes.data;
           error = fbRes.error;
         }
 
@@ -4111,11 +4181,8 @@ export class SupabaseService {
           const minimalCols = useAvatarLite
             ? 'id,name,email,role,title'
             : 'id,name,email,role,avatar,title';
-          const minRes = await runProfileSliceQuery(minimalCols, false);
-          rows =
-            !minRes.error && Array.isArray(minRes.data)
-              ? (minRes.data as unknown as Record<string, unknown>[])
-              : null;
+          const minRes = await runProfileQuery(minimalCols, false);
+          rows = minRes.data;
           error = minRes.error;
         }
 
@@ -6930,8 +6997,8 @@ export class SupabaseService {
         }
       }
 
-      // If still missing during a sessionLockOnly update, query the existing remote title to preserve ||PWD_ENC:
-      if (!resolvedPassword && options?.sessionLockOnly) {
+      // If still missing during any profile update, query the existing remote title to preserve ||PWD_ENC:
+      if (!resolvedPassword) {
         try {
           const { data: existingRow } = await supabase
             .from('profiles')
@@ -8837,13 +8904,15 @@ export class SupabaseService {
     sessionLockedByOtherDevice?: boolean;
     edgeFunctionUnavailable?: boolean;
   }> {
+    if (this.edgeFunctionsAvailable === false) {
+      return { success: false, edgeFunctionUnavailable: true };
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 2500) : null;
     try {
-      const proxyEndpoint =
-        typeof window !== 'undefined' && window.location?.origin
-          ? `${window.location.origin}/api/supabase-proxy/functions/v1/classroom-login`
-          : `${SUPABASE_CONFIG.url}/functions/v1/classroom-login`;
+      const endpoint = `${SUPABASE_CONFIG.url}/functions/v1/classroom-login`;
 
-      const response = await fetch(proxyEndpoint, {
+      const response = await geoResilientSupabaseFetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -8857,10 +8926,17 @@ export class SupabaseService {
           deviceId: params.deviceId,
           forceTakeover: Boolean(params.forceTakeover),
         }),
+        ...(controller ? { signal: controller.signal } : {}),
       });
+
+      if (response.status === 404) {
+        this.edgeFunctionsAvailable = false;
+        return { success: false, edgeFunctionUnavailable: true };
+      }
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
       if (!contentType.includes('application/json')) {
+        this.edgeFunctionsAvailable = false;
         return { success: false, edgeFunctionUnavailable: true };
       }
 
@@ -8873,14 +8949,12 @@ export class SupabaseService {
         sessionLockedByOtherDevice?: boolean;
       };
 
-      if (response.status === 404) {
-        return { success: false, edgeFunctionUnavailable: true };
-      }
+      this.edgeFunctionsAvailable = true;
 
       if (data.success && data.user) {
         const sanitizedUser: User = {
           ...data.user,
-          password: '',
+          password: encryptPassword(params.password, data.user.role, data.user.id),
           title: (data.user.title || '').split('||PWD_ENC:')[0].trim() || undefined,
         };
         return {
@@ -8898,6 +8972,8 @@ export class SupabaseService {
       };
     } catch {
       return { success: false, edgeFunctionUnavailable: true };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 
@@ -8923,6 +8999,11 @@ export class SupabaseService {
     error?: string;
     edgeFunctionUnavailable?: boolean;
   }> {
+    if (this.edgeFunctionsAvailable === false) {
+      return { success: false, edgeFunctionUnavailable: true };
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 2500) : null;
     try {
       const token =
         payload.sessionToken ||
@@ -8934,12 +9015,9 @@ export class SupabaseService {
         return { success: false, edgeFunctionUnavailable: true };
       }
 
-      const proxyEndpoint =
-        typeof window !== 'undefined' && window.location?.origin
-          ? `${window.location.origin}/api/supabase-proxy/functions/v1/classroom-admin`
-          : `${SUPABASE_CONFIG.url}/functions/v1/classroom-admin`;
+      const endpoint = `${SUPABASE_CONFIG.url}/functions/v1/classroom-admin`;
 
-      const response = await fetch(proxyEndpoint, {
+      const response = await geoResilientSupabaseFetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -8951,14 +9029,17 @@ export class SupabaseService {
           ...payload,
           sessionToken: token,
         }),
+        ...(controller ? { signal: controller.signal } : {}),
       });
 
       if (response.status === 404) {
+        this.edgeFunctionsAvailable = false;
         return { success: false, edgeFunctionUnavailable: true };
       }
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
       if (!contentType.includes('application/json')) {
+        this.edgeFunctionsAvailable = false;
         return { success: false, edgeFunctionUnavailable: true };
       }
 
@@ -8969,10 +9050,12 @@ export class SupabaseService {
         error?: string;
       };
 
+      this.edgeFunctionsAvailable = true;
+
       if (data.success) {
         return {
           success: true,
-          user: data.user ? { ...data.user, password: '' } : undefined,
+          user: data.user ? { ...data.user, password: data.user.password || '' } : undefined,
           deletedIds: data.deletedIds,
         };
       }
@@ -8980,6 +9063,8 @@ export class SupabaseService {
       return { success: false, error: data.error };
     } catch {
       return { success: false, edgeFunctionUnavailable: true };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 

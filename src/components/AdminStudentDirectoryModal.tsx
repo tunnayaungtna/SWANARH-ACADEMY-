@@ -53,12 +53,12 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
   isOpen,
   onClose,
   courses,
-  onRefresh,
+  onRefresh: parentOnRefresh,
 }) => {
   const DIRECTORY_PAGE_SIZE = 50;
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'staff' | 'student'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'staff' | 'admin' | 'co_admin' | 'student'>('all');
   const [ruleStatusFilter, setRuleStatusFilter] = useState<'all' | 'accepted' | 'pending'>('all');
   const [courseFilterId, setCourseFilterId] = useState<string>('all');
   const [visibleLimit, setVisibleLimit] = useState<number>(50);
@@ -66,8 +66,30 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
   const [serverPaginatedUsers, setServerPaginatedUsers] = useState<User[] | null>(null);
   const [serverTotalCount, setServerTotalCount] = useState<number>(0);
   const [serverHasMore, setServerHasMore] = useState<boolean>(false);
+  const [serverGlobalCounts, setServerGlobalCounts] = useState<{
+    totalAccounts: number;
+    staffCount: number;
+    adminCount: number;
+    coAdminCount: number;
+    studentCount: number;
+    acceptedStudentCount: number;
+    pendingStudentCount: number;
+  } | null>(null);
+  const [serverScopedCounts, setServerScopedCounts] = useState<{
+    totalAccounts: number;
+    staffCount: number;
+    adminCount: number;
+    coAdminCount: number;
+    studentCount: number;
+    acceptedStudentCount: number;
+    pendingStudentCount: number;
+  } | null>(null);
   const [isLoadingServerPage, setIsLoadingServerPage] = useState<boolean>(false);
   const [directoryRefreshTick, setDirectoryRefreshTick] = useState<number>(0);
+  const onRefresh = () => {
+    setDirectoryRefreshTick((t) => t + 1);
+    parentOnRefresh();
+  };
   const [showNewForm, setShowNewForm] = useState(false);
   const [showReportsDrawer, setShowReportsDrawer] = useState(false);
   const [selectedRole, setSelectedRole] = useState<UserRole>('student');
@@ -224,7 +246,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
 
-  // Fetch 50 profiles per page directly from Supabase using .range(from, to) & server-side .ilike()
+  // Fetch 50 profiles per page directly from Supabase with exact counts and server-side filtering
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
@@ -237,15 +259,20 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
       pageSize: DIRECTORY_PAGE_SIZE,
       searchQuery: debouncedSearchQuery,
       roleFilter,
+      ruleStatusFilter,
       enrolledStudentIds: activeCourse ? activeCourse.enrolledStudentIds : null,
     })
       .then((res) => {
         if (cancelled) return;
         if (res) {
-          ClassroomDB.mergePaginatedUsersInMemory(res.users);
+          ClassroomDB.mergePaginatedUsersInMemory(
+            res.allRemoteUsers && res.allRemoteUsers.length > 0 ? res.allRemoteUsers : res.users
+          );
           setServerPaginatedUsers(res.users);
           setServerTotalCount(res.totalCount);
           setServerHasMore(res.hasMore);
+          setServerGlobalCounts(res.globalCounts);
+          setServerScopedCounts(res.scopedCounts);
         } else {
           setServerPaginatedUsers(null);
         }
@@ -269,6 +296,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
     currentPage,
     debouncedSearchQuery,
     roleFilter,
+    ruleStatusFilter,
     courseFilterId,
     courses,
     directoryRefreshTick,
@@ -280,16 +308,88 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
   const isCoAdminSession = currentLoggedUser?.role === 'co_admin';
 
   const allUsers = ClassroomDB.getAllUsers();
+  const adminUsers = allUsers.filter((u) => u.role === 'admin');
+  const coAdminUsers = allUsers.filter((u) => u.role === 'co_admin');
   const staffUsers = allUsers.filter((u) => u.role === 'admin' || u.role === 'co_admin');
   const studentUsers = allUsers.filter((u) => u.role === 'student');
-  const acceptedStudentsCount = studentUsers.filter((s) => Boolean(s.rulesAccepted)).length;
-  const pendingStudentsCount = studentUsers.length - acceptedStudentsCount;
+  const localAcceptedStudentsCount = studentUsers.filter((s) => Boolean(s.rulesAccepted)).length;
+  const localPendingStudentsCount = studentUsers.length - localAcceptedStudentsCount;
+
+  // Authoritative global counts (from Supabase when connected, with local fallback)
+  const totalAllAccountsCount = serverGlobalCounts
+    ? Math.max(serverGlobalCounts.totalAccounts, allUsers.length)
+    : allUsers.length;
+  const totalAdminCount = serverGlobalCounts ? serverGlobalCounts.adminCount : adminUsers.length;
+  const totalCoAdminCount = serverGlobalCounts
+    ? serverGlobalCounts.coAdminCount
+    : coAdminUsers.length;
+  const totalStaffCount = serverGlobalCounts ? serverGlobalCounts.staffCount : staffUsers.length;
+  const totalStudentCount = serverGlobalCounts
+    ? serverGlobalCounts.studentCount
+    : studentUsers.length;
+  const acceptedStudentsCount = serverGlobalCounts
+    ? serverGlobalCounts.acceptedStudentCount
+    : localAcceptedStudentsCount;
+  const pendingStudentsCount = serverGlobalCounts
+    ? serverGlobalCounts.pendingStudentCount
+    : localPendingStudentsCount;
 
   const selectedFilterCourse =
     courseFilterId !== 'all' ? courses.find((c) => c.id === courseFilterId) : null;
 
+  // Compute local scoped counts (used as fallback if offline)
+  const searchNormalized = searchQuery.trim().replace(/^@+/, '').toLowerCase();
+  const matchesLocalSearch = (s: User) => {
+    if (!searchNormalized) return true;
+    return (
+      s.name.toLowerCase().includes(searchNormalized) ||
+      s.email.toLowerCase().includes(searchNormalized) ||
+      s.username.toLowerCase().includes(searchNormalized) ||
+      Boolean(s.phone && s.phone.toLowerCase().includes(searchNormalized)) ||
+      Boolean(s.title && s.title.toLowerCase().includes(searchNormalized)) ||
+      Boolean(s.address && s.address.toLowerCase().includes(searchNormalized))
+    );
+  };
+  const localSearchMatched = allUsers.filter(matchesLocalSearch);
+  const localScopedAdmins = localSearchMatched.filter((u) => u.role === 'admin');
+  const localScopedCoAdmins = localSearchMatched.filter((u) => u.role === 'co_admin');
+  const localScopedStaff = [...localScopedAdmins, ...localScopedCoAdmins];
+  const localScopedStudents = localSearchMatched.filter(
+    (u) =>
+      u.role === 'student' &&
+      (!selectedFilterCourse || selectedFilterCourse.enrolledStudentIds.includes(u.id))
+  );
+  const localScopedAcceptedStudents = localScopedStudents.filter((u) => Boolean(u.rulesAccepted));
+  const localScopedPendingStudents = localScopedStudents.filter((u) => !u.rulesAccepted);
+
+  const scopedTotalAccountsCount = serverScopedCounts
+    ? serverScopedCounts.totalAccounts
+    : selectedFilterCourse
+    ? localScopedStudents.length
+    : localScopedStaff.length + localScopedStudents.length;
+  const scopedStaffCount = serverScopedCounts
+    ? serverScopedCounts.staffCount
+    : localScopedStaff.length;
+  const scopedAdminCount = serverScopedCounts
+    ? serverScopedCounts.adminCount
+    : localScopedAdmins.length;
+  const scopedCoAdminCount = serverScopedCounts
+    ? serverScopedCounts.coAdminCount
+    : localScopedCoAdmins.length;
+  const scopedStudentCount = serverScopedCounts
+    ? serverScopedCounts.studentCount
+    : localScopedStudents.length;
+  const scopedAcceptedStudentsCount = serverScopedCounts
+    ? serverScopedCounts.acceptedStudentCount
+    : localScopedAcceptedStudents.length;
+  const scopedPendingStudentsCount = serverScopedCounts
+    ? serverScopedCounts.pendingStudentCount
+    : localScopedPendingStudents.length;
+
   const localFilteredUsers = allUsers
     .filter((u) => {
+      if (roleFilter === 'admin') return u.role === 'admin';
+      if (roleFilter === 'co_admin') return u.role === 'co_admin';
       if (roleFilter === 'staff') return u.role === 'admin' || u.role === 'co_admin';
       if (roleFilter === 'student') return u.role === 'student';
       return true;
@@ -304,19 +404,18 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
       return true;
     })
     .filter((u) => {
-      if (!selectedFilterCourse) return true;
+      if (
+        !selectedFilterCourse ||
+        roleFilter === 'staff' ||
+        roleFilter === 'admin' ||
+        roleFilter === 'co_admin'
+      ) {
+        return true;
+      }
       if (u.role !== 'student') return false;
       return selectedFilterCourse.enrolledStudentIds.includes(u.id);
     })
-    .filter(
-      (s) =>
-        s.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (s.phone && s.phone.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (s.title && s.title.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (s.address && s.address.toLowerCase().includes(searchQuery.toLowerCase()))
-    );
+    .filter(matchesLocalSearch);
 
   // Merge server-paginated slice with latest in-memory user state (for instant UI updates on edit/enroll)
   const memoryUserById = new Map<string, User>(allUsers.map((u) => [u.id, u]));
@@ -325,12 +424,16 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
       ? serverPaginatedUsers
           .map((su) => memoryUserById.get(su.id) || su)
           .filter((u) => {
+            if (roleFilter === 'admin') return u.role === 'admin';
+            if (roleFilter === 'co_admin') return u.role === 'co_admin';
+            if (roleFilter === 'staff') return u.role === 'admin' || u.role === 'co_admin';
             if (ruleStatusFilter === 'accepted') {
               return u.role === 'student' && Boolean(u.rulesAccepted);
             }
             if (ruleStatusFilter === 'pending') {
               return u.role === 'student' && !u.rulesAccepted;
             }
+            if (roleFilter === 'student') return u.role === 'student';
             return true;
           })
       : localFilteredUsers.slice(
@@ -340,9 +443,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
 
   const filteredUsers = serverPaginatedUsers !== null ? activePageUsers : localFilteredUsers;
   const totalDirectoryMatchingCount =
-    serverPaginatedUsers !== null
-      ? Math.max(serverTotalCount, activePageUsers.length)
-      : localFilteredUsers.length;
+    serverPaginatedUsers !== null ? serverTotalCount : localFilteredUsers.length;
   const totalDirectoryPages = Math.max(
     1,
     Math.ceil(totalDirectoryMatchingCount / DIRECTORY_PAGE_SIZE)
@@ -2174,16 +2275,28 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                       Manage Users & Class Enrollments
                     </h2>
                     <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                      {allUsers.length} Accounts
+                      {totalAllAccountsCount} Accounts
                     </span>
                   </div>
                   <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex-wrap">
-                    <span>🛡️ Staff: <strong>{staffUsers.length}</strong></span>
+                    <span>
+                      👑 Admin: <strong>{totalAdminCount}</strong>
+                    </span>
                     <span>·</span>
-                    <span>🎓 Students: <strong>{studentUsers.length}</strong></span>
+                    <span>
+                      👥 Co-Admin: <strong>{totalCoAdminCount}</strong>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      🎓 Students: <strong>{totalStudentCount}</strong>
+                    </span>
                     <span>·</span>
                     <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                      ✓ Rules Accepted: {acceptedStudentsCount}/{studentUsers.length}
+                      ✓ Rules Accepted: {acceptedStudentsCount}/{totalStudentCount}
+                    </span>
+                    <span>·</span>
+                    <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                      ⏳ Pending: {pendingStudentsCount}
                     </span>
                   </div>
                 </div>
@@ -2628,7 +2741,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                     </div>
                     <div className="min-w-0">
                       <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                        Export Rules Acceptance Audit ({acceptedStudentsCount}/{studentUsers.length} Accepted)
+                        Export Rules Acceptance Audit ({acceptedStudentsCount}/{totalStudentCount} Accepted)
                       </h4>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
                         စည်းကမ်းချက် ၁၄ ချက်ကို &ldquo;သိရှိ လိုက်နာပါမည်&rdquo; အတည်ပြုပြီးသူများ စာရင်းထုတ်ယူရန်
@@ -2642,7 +2755,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                       className="flex-1 min-w-0 w-full max-w-full truncate px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 rounded-lg text-slate-900 dark:text-white"
                     >
                       <option value="accepted_only">Accepted Only ({acceptedStudentsCount} ဦး)</option>
-                      <option value="all">All Students ({studentUsers.length} ဦး — {pendingStudentsCount} pending)</option>
+                      <option value="all">All Students ({totalStudentCount} ဦး — {pendingStudentsCount} pending)</option>
                     </select>
                     <button
                       type="button"
@@ -3709,7 +3822,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                         : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    အားလုံး ({Math.max(allUsers.length, serverTotalCount)})
+                    အားလုံး ({scopedTotalAccountsCount})
                   </button>
 
                   <button
@@ -3725,8 +3838,43 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                         ? 'bg-purple-600 text-white shadow-2xs'
                         : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
+                    title={`Admin (${scopedAdminCount}) + Co-Admin (${scopedCoAdminCount})`}
                   >
-                    🛡️ Admin & Co-Admin ({staffUsers.length})
+                    🛡️ Admin & Co-Admin ({scopedStaffCount})
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoleFilter(roleFilter === 'admin' ? 'all' : 'admin');
+                      setRuleStatusFilter('all');
+                      setCourseFilterId('all');
+                      setCurrentPage(0);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      roleFilter === 'admin'
+                        ? 'bg-indigo-700 text-white shadow-2xs'
+                        : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60'
+                    }`}
+                  >
+                    👑 Admin ({scopedAdminCount})
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoleFilter(roleFilter === 'co_admin' ? 'all' : 'co_admin');
+                      setRuleStatusFilter('all');
+                      setCourseFilterId('all');
+                      setCurrentPage(0);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      roleFilter === 'co_admin'
+                        ? 'bg-purple-700 text-white shadow-2xs'
+                        : 'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60'
+                    }`}
+                  >
+                    👥 Co-Admin ({scopedCoAdminCount})
                   </button>
 
                   <button
@@ -3742,40 +3890,50 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                         : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    🎓 ကျောင်းသားများ ({roleFilter === 'student' && serverPaginatedUsers ? serverTotalCount : studentUsers.length})
+                    🎓 ကျောင်းသားများ ({scopedStudentCount})
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
-                      setRoleFilter('student');
-                      setRuleStatusFilter(ruleStatusFilter === 'accepted' ? 'all' : 'accepted');
+                      if (ruleStatusFilter === 'accepted') {
+                        setRuleStatusFilter('all');
+                        setRoleFilter('student');
+                      } else {
+                        setRoleFilter('student');
+                        setRuleStatusFilter('accepted');
+                      }
                       setCurrentPage(0);
                     }}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
                       ruleStatusFilter === 'accepted'
-                        ? 'bg-emerald-700 text-white'
+                        ? 'bg-emerald-700 text-white shadow-2xs'
                         : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60'
                     }`}
                   >
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Rule Accepted ({acceptedStudentsCount})</span>
+                    <span>Rule Accepted ({scopedAcceptedStudentsCount})</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
-                      setRoleFilter('student');
-                      setRuleStatusFilter(ruleStatusFilter === 'pending' ? 'all' : 'pending');
+                      if (ruleStatusFilter === 'pending') {
+                        setRuleStatusFilter('all');
+                        setRoleFilter('student');
+                      } else {
+                        setRoleFilter('student');
+                        setRuleStatusFilter('pending');
+                      }
                       setCurrentPage(0);
                     }}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
                       ruleStatusFilter === 'pending'
-                        ? 'bg-amber-600 text-white'
+                        ? 'bg-amber-600 text-white shadow-2xs'
                         : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60'
                     }`}
                   >
-                    <span>⏳ Pending ({pendingStudentsCount})</span>
+                    <span>⏳ Pending ({scopedPendingStudentsCount})</span>
                   </button>
                 </div>
 
@@ -3788,8 +3946,17 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                   )}
                   <span>
                     Page <strong>{currentPage + 1}</strong> of <strong>{totalDirectoryPages}</strong> — Total{' '}
-                    <strong>{totalDirectoryMatchingCount}</strong> students (ပြသထားသည်:{' '}
-                    <strong>{activePageUsers.length}</strong> / 50 per page)
+                    <strong>{totalDirectoryMatchingCount}</strong>{' '}
+                    {roleFilter === 'admin'
+                      ? 'admins'
+                      : roleFilter === 'co_admin'
+                      ? 'co-admins'
+                      : roleFilter === 'staff'
+                      ? 'staff'
+                      : roleFilter === 'student' || ruleStatusFilter !== 'all'
+                      ? 'students'
+                      : 'accounts'}{' '}
+                    (ပြသထားသည်: <strong>{activePageUsers.length}</strong> / 50 per page)
                   </span>
                 </div>
               </div>

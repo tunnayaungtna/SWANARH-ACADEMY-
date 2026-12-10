@@ -914,10 +914,10 @@ export class ClassroomDB {
   private static selfHealFalselyDeletedNewAccounts(): void {
     if (typeof window === 'undefined') return;
     try {
-      if (localStorage.getItem('classroom_self_heal_new_accounts_v2') === 'true') {
+      if (localStorage.getItem('classroom_self_heal_new_accounts_v3') === 'true') {
         return;
       }
-      localStorage.setItem('classroom_self_heal_new_accounts_v2', 'true');
+      localStorage.setItem('classroom_self_heal_new_accounts_v3', 'true');
       localStorage.removeItem('classroom_deleted_users_meta_v1');
 
       const auditLogs = this.getItem<AuditLogEntry[]>(STORAGE_KEYS.AUDIT_LOGS, []);
@@ -1052,8 +1052,8 @@ export class ClassroomDB {
       this.LIVE_CLOUD_ONLY_KEYS.forEach((liveKey) => {
         localStorage.removeItem(liveKey);
       });
-      if (localStorage.getItem('classroom_os_full_cloud_restore_v6') !== 'true') {
-        localStorage.setItem('classroom_os_full_cloud_restore_v6', 'true');
+      if (localStorage.getItem('classroom_os_full_cloud_restore_v7') !== 'true') {
+        localStorage.setItem('classroom_os_full_cloud_restore_v7', 'true');
         localStorage.removeItem(STORAGE_KEYS.DELETED_IDS);
         localStorage.removeItem(STORAGE_KEYS.DELETED_USERS_META);
         localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIRMED_ATTENDANCE);
@@ -2453,6 +2453,13 @@ export class ClassroomDB {
    */
   static mergePaginatedUsersInMemory(remoteUsers: User[]): void {
     if (!Array.isArray(remoteUsers) || remoteUsers.length === 0) return;
+    // Unmark any account that exists in Supabase and was not just deleted in the last 30 seconds
+    remoteUsers.forEach((ru) => {
+      if (ru && ru.id && !this.isRecentLocalWrite(`del:${ru.id}`, 30_000)) {
+        this.unmarkDeletedId(ru.id);
+        this.unmarkDeletedUserMeta(ru.username, ru.email);
+      }
+    });
     const deletedSet = new Set(this.getDeletedIds());
     const deletedMeta = this.getDeletedUsersMeta();
     const currentUsers = this.getItem<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS);
@@ -3443,7 +3450,10 @@ export class ClassroomDB {
       targetUName ? [targetUName] : [],
       targetEmail ? [targetEmail] : []
     );
-    allDeletedUserIds.forEach((id) => this.clearLocalWrite(id));
+    allDeletedUserIds.forEach((id) => {
+      this.clearLocalWrite(id);
+      this.markLocalWrite(`del:${id}`);
+    });
 
     const updatedUsers = rawUsers.filter((u) => !matchingUserIds.has(u.id));
     this.setItem(STORAGE_KEYS.USERS, updatedUsers);
@@ -5260,10 +5270,12 @@ export class ClassroomDB {
                     (loggedEmailOnly &&
                       (ru.email || '').trim().toLowerCase() === loggedEmailOnly))));
             if (!isLoggedAccountMatch && this.isUserDeleted(ru, deletedSet, deletedMeta)) {
-              if (loggedUser && (loggedUser.role === 'admin' || loggedUser.role === 'co_admin')) {
-                SupabaseService.deleteProfile(ru.id, ru.username, ru.email).catch(() => {});
+              if (this.isRecentLocalWrite(`del:${ru.id}`, 30_000)) {
+                return;
               }
-              return;
+              this.unmarkDeletedId(ru.id);
+              this.unmarkDeletedUserMeta(ru.username, ru.email);
+              deletedSet.delete(ru.id);
             }
             const existing =
               userMap.get(ru.id) || (isLoggedAccountMatch && loggedUser ? userMap.get(loggedUser.id) : undefined);
@@ -5672,12 +5684,13 @@ export class ClassroomDB {
                     (ru.username || '').trim().replace(/^@+/, '').toLowerCase() === loggedUName) ||
                     (loggedEmail && (ru.email || '').trim().toLowerCase() === loggedEmail))));
 
-            // Never auto-resurrect a deleted profile! If a deleted account still exists in Supabase, trigger a background cleanup delete.
             if (!isLoggedAccountMatch && this.isUserDeleted(ru, deletedSet, deletedMeta)) {
-              if (loggedUser && (loggedUser.role === 'admin' || loggedUser.role === 'co_admin')) {
-                SupabaseService.deleteProfile(ru.id, ru.username, ru.email).catch(() => {});
+              if (this.isRecentLocalWrite(`del:${ru.id}`, 30_000)) {
+                return;
               }
-              return;
+              this.unmarkDeletedId(ru.id);
+              this.unmarkDeletedUserMeta(ru.username, ru.email);
+              deletedSet.delete(ru.id);
             }
             const existing =
               userMap.get(ru.id) ||
@@ -9820,7 +9833,8 @@ export class ClassroomDB {
 
   static async syncQuizzesFromCloud(
     forceRefresh: boolean = false,
-    quizId?: string
+    quizId?: string,
+    courseId?: string
   ): Promise<boolean> {
     try {
       const loggedUser = this.getCurrentUser();
@@ -9828,7 +9842,10 @@ export class ClassroomDB {
         loggedUser && loggedUser.role === 'student' ? loggedUser.id : undefined;
 
       const [remoteQuizzes, remoteSubs] = await Promise.all([
-        SupabaseService.getRemoteQuizzes(forceRefresh),
+        SupabaseService.getRemoteQuizzes(forceRefresh, {
+          courseId,
+          isStudent: Boolean(studentFilterId),
+        }),
         SupabaseService.getRemoteQuizSubmissions({
           quizId,
           studentId: studentFilterId,
