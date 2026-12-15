@@ -335,8 +335,12 @@ export interface BookDeliveryRecord {
   phone: string;
   note?: string;
   status: BookDeliveryStatus;
+  batchNumber?: number;
+  shippingNote?: string;
   shippedAt?: string;
+  shippedAtMs?: number;
   receivedAt?: string;
+  receivedAtMs?: number;
   updatedByRole: UserRole;
   createdAt: string;
   createdAtMs: number;

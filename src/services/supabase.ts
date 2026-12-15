@@ -718,11 +718,23 @@ CREATE TABLE IF NOT EXISTS public.book_deliveries (
   phone TEXT NOT NULL,
   address TEXT NOT NULL,
   township_or_city TEXT,
-  status TEXT DEFAULT 'submitted',
+  status TEXT DEFAULT 'pending',
+  batch_number INTEGER,
+  shipped_at TIMESTAMPTZ,
+  received_at TIMESTAMPTZ,
+  shipping_note TEXT,
   tracking_note TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending';
+ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS batch_number INTEGER;
+ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMPTZ;
+ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ;
+ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS shipping_note TEXT;
+CREATE INDEX IF NOT EXISTS idx_book_deliveries_course_status ON public.book_deliveries (course_id, status);
+CREATE INDEX IF NOT EXISTS idx_book_deliveries_student_status ON public.book_deliveries (student_id, status);
 
 ALTER TABLE public.private_notes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.book_deliveries ENABLE ROW LEVEL SECURITY;
@@ -6415,7 +6427,7 @@ export class SupabaseService {
         title: `Roll (${record.rollNo || '-'}) ${record.studentName}`,
         message: JSON.stringify(record),
         type: 'private_note',
-        is_read: record.status === 'shipped',
+        is_read: record.status === 'shipped' || record.status === 'received',
         created_at: new Date(createdMs).toISOString(),
         expires_at: new Date(expiresMs).toISOString(),
       };
@@ -6431,6 +6443,58 @@ export class SupabaseService {
       if (!silent) {
         this.notifyRealtimePeers('book_delivery');
       }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Bulk-upsert multiple Book Delivery records atomically to Supabase (`user_id = 'SYSTEM_BOOK_DELIVERY'`)
+   * so batch shipping updates (e.g., Batch #1 with 40+ students) persist in a single request.
+   */
+  static async upsertBookDeliveriesBatch(records: BookDeliveryRecord[]): Promise<boolean> {
+    if (this.notificationsTableStatus === 'missing' || !records || records.length === 0) {
+      return false;
+    }
+    try {
+      this.invalidateClientCache('book_deliveries');
+      for (const k of Array.from(this.inflightGetRequests.keys())) {
+        if (k.startsWith('book_deliveries:')) {
+          this.inflightGetRequests.delete(k);
+        }
+      }
+
+      const rows = records.map((record) => {
+        const createdMs = record.createdAtMs || Date.now();
+        const expiresMs = createdMs + BOOK_DELIVERY_TTL_MS;
+        return {
+          id: record.id,
+          user_id: BOOK_DELIVERY_SYSTEM_USER_ID,
+          course_id: record.courseId,
+          course_code: record.courseCode || null,
+          course_title: record.courseTitle || '',
+          post_id: record.studentId || record.id,
+          author_name: record.studentName,
+          author_role: record.updatedByRole || 'admin',
+          title: `Roll (${record.rollNo || '-'}) ${record.studentName}`,
+          message: JSON.stringify(record),
+          type: 'private_note',
+          is_read: record.status === 'shipped' || record.status === 'received',
+          created_at: new Date(createdMs).toISOString(),
+          expires_at: new Date(expiresMs).toISOString(),
+        };
+      });
+
+      const { error } = await supabase.from('notifications').upsert(rows, { onConflict: 'id' });
+      if (error) {
+        if (error.code === '42P01' || error.message?.includes('notifications')) {
+          this.notificationsTableStatus = 'missing';
+        }
+        return false;
+      }
+      this.notificationsTableStatus = 'available';
+      this.notifyRealtimePeers('book_delivery');
       return true;
     } catch {
       return false;

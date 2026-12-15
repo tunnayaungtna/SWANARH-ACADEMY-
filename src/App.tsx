@@ -11,6 +11,7 @@ import { CourseDetail } from './components/CourseDetail';
 import { AcademyRulesModal } from './components/AcademyRulesModal';
 import { FirstLoginPasswordChangeModal } from './components/FirstLoginPasswordChangeModal';
 import { SelectionDictionaryTrigger } from './components/SelectionDictionaryTrigger';
+import { StudentBookDeliveryReminderBanner } from './components/BookDeliveryReminderBanner';
 
 const CertificateModal = React.lazy(() =>
   import('./components/CertificateModal').then((m) => ({ default: m.CertificateModal }))
@@ -152,6 +153,7 @@ export default function App() {
   const [selectedCourseInitialTab, setSelectedCourseInitialTab] = useState<
     'stream' | 'attendance' | 'quizzes' | 'book_delivery' | 'library' | 'private_notes' | 'people'
   >('stream');
+  const [bookDeliveryRefreshTick, setBookDeliveryRefreshTick] = useState(0);
 
   // Mobile Back Key step-by-step navigation handlers (outer to inner)
   useBackHandler(!!selectedCourse, () => setSelectedCourse(null));
@@ -200,6 +202,7 @@ export default function App() {
     const user = ClassroomDB.getCurrentUser();
     setCurrentUser(user);
     setAllUsers(ClassroomDB.getAllUsers());
+    setBookDeliveryRefreshTick((t) => t + 1);
 
     if (!user) {
       setCourses([]);
@@ -276,6 +279,7 @@ export default function App() {
             ClassroomDB.syncAttendanceFromCloud(true),
             ClassroomDB.syncQuizzesFromCloud(true),
             ClassroomDB.syncPrivateNotesFromCloud(true),
+            ClassroomDB.syncBookDeliveriesFromCloud(true),
           ]).then(() => {
             refreshData();
           });
@@ -720,13 +724,15 @@ export default function App() {
             ClassroomDB.syncAttendanceFromCloud(true),
             ClassroomDB.syncQuizzesFromCloud(true),
             ClassroomDB.syncPrivateNotesFromCloud(true),
+            ClassroomDB.syncBookDeliveriesFromCloud(true),
             ClassroomDB.pullFromSupabase({ force: true }),
           ])
-            .then(([attUpdated, quizUpdated, notesUpdated, fullUpdated]) => {
+            .then(([attUpdated, quizUpdated, notesUpdated, bookUpdated, fullUpdated]) => {
               if (
                 attUpdated ||
                 quizUpdated ||
                 notesUpdated ||
+                bookUpdated ||
                 fullUpdated ||
                 !ClassroomDB.getCurrentUser()
               ) {
@@ -818,13 +824,15 @@ export default function App() {
           ClassroomDB.syncAttendanceFromCloud(true),
           ClassroomDB.syncQuizzesFromCloud(true),
           ClassroomDB.syncPrivateNotesFromCloud(true),
+          ClassroomDB.syncBookDeliveriesFromCloud(true),
           ClassroomDB.pullFromSupabase({ force: true }),
         ])
-          .then(([attUpdated, quizUpdated, notesUpdated, updated]) => {
+          .then(([attUpdated, quizUpdated, notesUpdated, bookUpdated, updated]) => {
             if (
               attUpdated ||
               quizUpdated ||
               notesUpdated ||
+              bookUpdated ||
               updated ||
               !ClassroomDB.getCurrentUser()
             ) {
@@ -891,6 +899,7 @@ export default function App() {
       ClassroomDB.syncAttendanceFromCloud(true),
       ClassroomDB.syncQuizzesFromCloud(true),
       ClassroomDB.syncPrivateNotesFromCloud(true),
+      ClassroomDB.syncBookDeliveriesFromCloud(true),
     ]).then(() => {
       refreshData();
     });
@@ -1198,6 +1207,17 @@ export default function App() {
               </div>
             );
           })()}
+
+        {/* Persistent Non-Dismissible Student Book Receipt Reminder Banner (Dashboard + >3 Days Once-Per-Session Modal) */}
+        {currentUser.role === 'student' && !selectedCourse && (
+          <StudentBookDeliveryReminderBanner
+            currentUser={currentUser}
+            refreshKey={bookDeliveryRefreshTick}
+            enableOverdueSessionModal={true}
+            onConfirmed={() => refreshData()}
+            onOpenBookDeliveryTab={(courseId) => handleOpenCourseById(courseId, 'book_delivery')}
+          />
+        )}
 
         {appBannerError && (
           <div className="mb-5 p-4 rounded-2xl neu-inset text-rose-800 dark:text-rose-200 text-xs flex items-center justify-between gap-3">

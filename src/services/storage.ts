@@ -12720,6 +12720,31 @@ export class ClassroomDB {
     return records.find((r) => r.studentId === studentId) || null;
   }
 
+  static getStudentShippedBookDeliveries(studentId: string): BookDeliveryRecord[] {
+    if (!studentId) return [];
+    const deletedSet = new Set(this.getDeletedIds());
+    const all = this.getItem<BookDeliveryRecord[]>(STORAGE_KEYS.BOOK_DELIVERIES, []).filter(
+      (r) =>
+        r &&
+        r.id &&
+        !deletedSet.has(r.id) &&
+        r.studentId === studentId &&
+        r.status === 'shipped'
+    );
+    return [...all].sort((a, b) => (b.shippedAtMs || b.updatedAtMs || 0) - (a.shippedAtMs || a.updatedAtMs || 0));
+  }
+
+  static getNextBookDeliveryBatchNumber(courseId: string): number {
+    const records = this.getBookDeliveries(courseId);
+    let maxBatch = 0;
+    for (const r of records) {
+      if (typeof r.batchNumber === 'number' && Number.isFinite(r.batchNumber) && r.batchNumber > maxBatch) {
+        maxBatch = r.batchNumber;
+      }
+    }
+    return maxBatch + 1;
+  }
+
   static saveBookDelivery(
     input: {
       id?: string;
@@ -12731,6 +12756,8 @@ export class ClassroomDB {
       phone: string;
       note?: string;
       status?: BookDeliveryStatus;
+      batchNumber?: number;
+      shippingNote?: string;
     },
     actor: User
   ): BookDeliveryRecord {
@@ -12761,6 +12788,12 @@ export class ClassroomDB {
     );
 
     const prev = matchIndex >= 0 ? existing[matchIndex] : undefined;
+
+    // Address Lock After Shipping: Once shipped or received, students cannot modify their address (Admin/Co-Admin can still edit or revert)
+    if (!isStaff && prev && (prev.status === 'shipped' || prev.status === 'received')) {
+      return prev;
+    }
+
     const recordId =
       prev?.id ||
       (isStaff && input.id ? input.id : undefined) ||
@@ -12770,6 +12803,19 @@ export class ClassroomDB {
     const nextStatus: BookDeliveryStatus = isStaff
       ? input.status || prev?.status || 'pending'
       : prev?.status || 'pending';
+
+    const isDispatched = nextStatus === 'shipped' || nextStatus === 'received';
+    const nextBatchNumber = isDispatched
+      ? isStaff && input.batchNumber !== undefined
+        ? input.batchNumber
+        : prev?.batchNumber
+      : undefined;
+    const nextShippingNote = isDispatched
+      ? isStaff && input.shippingNote !== undefined
+        ? input.shippingNote.trim() || undefined
+        : prev?.shippingNote
+      : undefined;
+
     const record: BookDeliveryRecord = {
       id: recordId,
       courseId: input.course.id,
@@ -12782,14 +12828,12 @@ export class ClassroomDB {
       phone: (input.phone || '').trim(),
       note: input.note?.trim() || undefined,
       status: nextStatus,
-      shippedAt:
-        nextStatus === 'shipped' || nextStatus === 'received'
-          ? prev?.shippedAt || timeLabel
-          : undefined,
-      receivedAt:
-        nextStatus === 'received'
-          ? prev?.receivedAt || timeLabel
-          : undefined,
+      batchNumber: nextBatchNumber,
+      shippingNote: nextShippingNote,
+      shippedAt: isDispatched ? prev?.shippedAt || timeLabel : undefined,
+      shippedAtMs: isDispatched ? prev?.shippedAtMs || nowMs : undefined,
+      receivedAt: nextStatus === 'received' ? prev?.receivedAt || timeLabel : undefined,
+      receivedAtMs: nextStatus === 'received' ? prev?.receivedAtMs || nowMs : undefined,
       updatedByRole: actor.role,
       createdAt: prev?.createdAt || timeLabel,
       createdAtMs: prev?.createdAtMs || nowMs,
@@ -12864,18 +12908,68 @@ export class ClassroomDB {
 
     if (savedRecords.length > 0) {
       this.setItem(STORAGE_KEYS.BOOK_DELIVERIES, existing);
-      savedRecords.forEach((rec) => {
-        SupabaseService.upsertBookDelivery(rec, true).catch(() => {});
-      });
+      SupabaseService.upsertBookDeliveriesBatch(savedRecords).catch(() => {});
     }
 
     return savedRecords;
   }
 
+  static markBookDeliveryBatchShipped(
+    courseId: string,
+    recordIds: string[],
+    actor: User,
+    options?: { batchNumber?: number; shippingNote?: string }
+  ): { count: number; batchNumber: number } {
+    if (actor.role !== 'admin' && actor.role !== 'co_admin') {
+      return { count: 0, batchNumber: 0 };
+    }
+    if (!recordIds || recordIds.length === 0) {
+      return { count: 0, batchNumber: 0 };
+    }
+    const batchNumber =
+      options?.batchNumber && options.batchNumber > 0
+        ? options.batchNumber
+        : this.getNextBookDeliveryBatchNumber(courseId);
+    const cleanNote = (options?.shippingNote || '').trim() || undefined;
+
+    const idSet = new Set(recordIds);
+    const existing = this.getItem<BookDeliveryRecord[]>(STORAGE_KEYS.BOOK_DELIVERIES, []);
+    const nowMs = Date.now();
+    const timeLabel = this.formatMyanmarDateTime(nowMs);
+    const updatedToSync: BookDeliveryRecord[] = [];
+
+    const nextList = existing.map((r) => {
+      if (!idSet.has(r.id)) return r;
+      const updated: BookDeliveryRecord = {
+        ...r,
+        status: 'shipped',
+        batchNumber,
+        shippingNote: cleanNote,
+        shippedAt: timeLabel,
+        shippedAtMs: nowMs,
+        receivedAt: undefined,
+        receivedAtMs: undefined,
+        updatedByRole: actor.role,
+        updatedAtMs: nowMs,
+      };
+      updatedToSync.push(updated);
+      this.markLocalWrite(updated.id);
+      return updated;
+    });
+
+    if (updatedToSync.length > 0) {
+      this.setItem(STORAGE_KEYS.BOOK_DELIVERIES, nextList);
+      SupabaseService.upsertBookDeliveriesBatch(updatedToSync).catch(() => {});
+    }
+
+    return { count: updatedToSync.length, batchNumber };
+  }
+
   static updateBookDeliveryStatus(
     recordIds: string[],
     status: BookDeliveryStatus,
-    actor: User
+    actor: User,
+    options?: { batchNumber?: number; shippingNote?: string }
   ): number {
     if (actor.role !== 'admin' && actor.role !== 'co_admin') return 0;
     if (!recordIds || recordIds.length === 0) return 0;
@@ -12887,16 +12981,32 @@ export class ClassroomDB {
 
     const nextList = existing.map((r) => {
       if (!idSet.has(r.id)) return r;
+      const isDispatched = status === 'shipped' || status === 'received';
       const updated: BookDeliveryRecord = {
         ...r,
         status,
+        batchNumber: isDispatched
+          ? options?.batchNumber ?? r.batchNumber
+          : undefined,
+        shippingNote: isDispatched
+          ? options?.shippingNote !== undefined
+            ? options.shippingNote.trim() || undefined
+            : r.shippingNote
+          : undefined,
         shippedAt:
           status === 'shipped'
-            ? timeLabel
+            ? r.shippedAt || timeLabel
             : status === 'received'
             ? r.shippedAt || timeLabel
             : undefined,
-        receivedAt: status === 'received' ? timeLabel : undefined,
+        shippedAtMs:
+          status === 'shipped'
+            ? r.shippedAtMs || nowMs
+            : status === 'received'
+            ? r.shippedAtMs || nowMs
+            : undefined,
+        receivedAt: status === 'received' ? r.receivedAt || timeLabel : undefined,
+        receivedAtMs: status === 'received' ? r.receivedAtMs || nowMs : undefined,
         updatedByRole: actor.role,
         updatedAtMs: nowMs,
       };
@@ -12907,9 +13017,7 @@ export class ClassroomDB {
 
     if (updatedToSync.length > 0) {
       this.setItem(STORAGE_KEYS.BOOK_DELIVERIES, nextList);
-      updatedToSync.forEach((rec, i) => {
-        SupabaseService.upsertBookDelivery(rec, i > 0).catch(() => {});
-      });
+      SupabaseService.upsertBookDeliveriesBatch(updatedToSync).catch(() => {});
     }
     return updatedToSync.length;
   }
@@ -12927,7 +13035,7 @@ export class ClassroomDB {
     const timeLabel = this.formatMyanmarDateTime(nowMs);
     const nextStatus: BookDeliveryStatus = received
       ? 'received'
-      : target.shippedAt
+      : target.shippedAt || target.shippedAtMs
       ? 'shipped'
       : 'pending';
 
@@ -12935,6 +13043,7 @@ export class ClassroomDB {
       ...target,
       status: nextStatus,
       receivedAt: received ? timeLabel : undefined,
+      receivedAtMs: received ? nowMs : undefined,
       updatedByRole: student.role,
       updatedAtMs: nowMs,
     };
