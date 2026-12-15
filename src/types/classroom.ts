@@ -87,6 +87,13 @@ export interface CoursePost {
   status?: 'published' | 'scheduled';
   scheduledFor?: string; // ISO string when post will be published
   scheduledForDisplay?: string; // Friendly text (e.g. "Oct 18, 2026 · 10:00 AM")
+  autoAttendance?: {
+    enabled: boolean;
+    opensAt: string; // ISO-8601 UTC TIMESTAMPTZ
+    closesAt: string; // ISO-8601 UTC TIMESTAMPTZ
+    durationMinutes: number;
+    linkedSessionId?: string;
+  };
 }
 
 export interface QuizQuestion {
@@ -254,6 +261,12 @@ export interface AttendanceSession {
   createdAt: string;
   statusUpdatedAtMs?: number; // Epoch ms when isOpen was last opened/closed by Admin/Co-Admin
   records: Record<string, AttendanceRecord>; // keyed by studentId
+  // Optional Auto-Managed Attendance Schedule fields (nullable / backward-compatible)
+  linkedPostId?: string | null;
+  opensAt?: string | null; // ISO-8601 UTC TIMESTAMPTZ
+  closesAt?: string | null; // ISO-8601 UTC TIMESTAMPTZ
+  autoManaged?: boolean;
+  manuallyClosed?: boolean;
 }
 
 export interface CertificateData {

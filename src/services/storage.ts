@@ -44,6 +44,13 @@ import {
   resolveCommentTimestampMs,
   isCommentExpired,
 } from './supabase';
+import {
+  computeAttendanceLifecycle,
+  getServerSyncedNowMs,
+  utcIsoToMmtParts,
+  addMinutesToUtcIso,
+  DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES,
+} from '../utils/attendanceSchedule';
 import { resolveAvatarUrl, toCloudAvatarKeyOrUrl, DEFAULT_AVATAR_SVG } from '../data/presetAvatars';
 import {
   encryptPassword,
@@ -6418,7 +6425,9 @@ export class ClassroomDB {
     ).filter((att) => !deletedSet.has(att.id) && !deletedSet.has(att.courseId));
     const prevJson = JSON.stringify(localAttendance);
     const prevOpenCourseIds = new Set(
-      localAttendance.filter((a) => Boolean(a.isOpen)).map((a) => a.courseId)
+      localAttendance
+        .filter((a) => computeAttendanceLifecycle(a).isEffectivelyOpen)
+        .map((a) => a.courseId)
     );
     const attMap = new Map<string, AttendanceSession>();
     const attToPushToCloud: AttendanceSession[] = [];
@@ -6482,11 +6491,30 @@ export class ClassroomDB {
       // - Otherwise, `Boolean(ratt.isOpen)` from Supabase wins!
       let resolvedIsOpen = Boolean(ratt.isOpen);
       let resolvedStatusMs = Math.max(remoteStatusMs, localStatusMs) || undefined;
+      let resolvedAutoManaged =
+        ratt.autoManaged !== undefined ? Boolean(ratt.autoManaged) : existing?.autoManaged;
+      let resolvedManuallyClosed =
+        ratt.manuallyClosed !== undefined ? Boolean(ratt.manuallyClosed) : existing?.manuallyClosed;
+      let resolvedOpensAt = ratt.opensAt !== undefined ? ratt.opensAt : existing?.opensAt;
+      let resolvedClosesAt = ratt.closesAt !== undefined ? ratt.closesAt : existing?.closesAt;
+      let resolvedLinkedPostId =
+        ratt.linkedPostId !== undefined ? ratt.linkedPostId : existing?.linkedPostId;
 
       if (existing && isRecentOpenToggle && localStatusMs >= remoteStatusMs) {
         resolvedIsOpen = Boolean(existing.isOpen);
         resolvedStatusMs = Math.max(localStatusMs, remoteStatusMs);
-        if (isInstructorForAtt && Boolean(existing.isOpen) !== Boolean(ratt.isOpen)) {
+        resolvedAutoManaged = existing.autoManaged;
+        resolvedManuallyClosed = existing.manuallyClosed;
+        resolvedOpensAt = existing.opensAt;
+        resolvedClosesAt = existing.closesAt;
+        resolvedLinkedPostId = existing.linkedPostId;
+        if (
+          isInstructorForAtt &&
+          (Boolean(existing.isOpen) !== Boolean(ratt.isOpen) ||
+            Boolean(existing.manuallyClosed) !== Boolean(ratt.manuallyClosed) ||
+            existing.closesAt !== ratt.closesAt ||
+            existing.opensAt !== ratt.opensAt)
+        ) {
           attToPushToCloud.push({
             ...existing,
             isOpen: resolvedIsOpen,
@@ -6495,6 +6523,18 @@ export class ClassroomDB {
         }
       }
 
+      const candidateForLifecycle: AttendanceSession = {
+        ...existing,
+        ...ratt,
+        isOpen: resolvedIsOpen,
+        autoManaged: resolvedAutoManaged,
+        manuallyClosed: resolvedManuallyClosed,
+        opensAt: resolvedOpensAt,
+        closesAt: resolvedClosesAt,
+        linkedPostId: resolvedLinkedPostId,
+      };
+      const effectiveIsOpen = computeAttendanceLifecycle(candidateForLifecycle).isEffectivelyOpen;
+
       // Reconcile student check-in records:
       // Start with authoritative remote records and union any known valid student check-ins so concurrent writes NEVER drop a student!
       const mergedRecords: Record<string, AttendanceRecord> = {
@@ -6502,7 +6542,7 @@ export class ClassroomDB {
       };
 
       const loggedUser = this.getCurrentUser();
-      if (!resolvedIsOpen) {
+      if (!effectiveIsOpen) {
         // Session is CLOSED: if a student had already checked in before close, preserve their check-in record
         // unless an instructor explicitly marked them or the student had cleared it.
         if (loggedUser && loggedUser.role === 'student') {
@@ -6596,6 +6636,13 @@ export class ClassroomDB {
         isOpen: resolvedIsOpen,
         statusUpdatedAtMs: resolvedStatusMs,
         records: mergedRecords,
+        ...(resolvedLinkedPostId !== undefined ? { linkedPostId: resolvedLinkedPostId } : {}),
+        ...(resolvedOpensAt !== undefined ? { opensAt: resolvedOpensAt } : {}),
+        ...(resolvedClosesAt !== undefined ? { closesAt: resolvedClosesAt } : {}),
+        ...(resolvedAutoManaged !== undefined ? { autoManaged: resolvedAutoManaged } : {}),
+        ...(resolvedManuallyClosed !== undefined
+          ? { manuallyClosed: resolvedManuallyClosed }
+          : {}),
       });
     });
 
@@ -6603,12 +6650,10 @@ export class ClassroomDB {
       this.recordDeletedIds(newlyDiscoveredRemoteDeletions);
     }
 
-    // Enforce Single Open Session Per Course Rule:
-    // If a course has multiple sessions marked isOpen === true (e.g., 13th newly opened on phone while 12th was still cached on computer),
-    // ONLY the newest session (by date & statusUpdatedAtMs) stays open, and all older sessions in that course are forced closed!
+    // Enforce Single Open Session Per Course Rule (for MANUAL sessions only — auto-managed sessions use strict opensAt..closesAt windows):
     const openByCourse = new Map<string, AttendanceSession[]>();
     for (const sess of attMap.values()) {
-      if (sess.isOpen) {
+      if (!sess.autoManaged && sess.isOpen) {
         const list = openByCourse.get(sess.courseId) || [];
         list.push(sess);
         openByCourse.set(sess.courseId, list);
@@ -6650,7 +6695,7 @@ export class ClassroomDB {
       uniqueToPush.forEach((sess) => {
         SupabaseService.upsertAttendanceSession(sess, {
           force: true,
-          onlyUpdateOpenState: Boolean(sess.isOpen),
+          onlyUpdateOpenState: Boolean(sess.isOpen) && !sess.autoManaged,
         })
           .then((ok) => {
             if (ok) this.markAttendanceCloudConfirmed(sess.id);
@@ -6663,7 +6708,9 @@ export class ClassroomDB {
       this.setItem(STORAGE_KEYS.ATTENDANCE, merged);
       if (typeof window !== 'undefined') {
         const nextOpenCourseIds = new Set(
-          merged.filter((a) => Boolean(a.isOpen)).map((a) => a.courseId)
+          merged
+            .filter((a) => computeAttendanceLifecycle(a).isEffectivelyOpen)
+            .map((a) => a.courseId)
         );
         for (const oldCourseId of prevOpenCourseIds) {
           if (!nextOpenCourseIds.has(oldCourseId)) {
@@ -10312,22 +10359,362 @@ export class ClassroomDB {
     const loggedUser = this.getCurrentUser();
     const isStudent = loggedUser?.role === 'student';
     const deletedSet = new Set(this.getDeletedIds());
+    const nowMs = getServerSyncedNowMs();
     const sessions = this.getItem<AttendanceSession[]>(
       STORAGE_KEYS.ATTENDANCE,
       INITIAL_ATTENDANCE_SESSIONS
     ).filter(
       (s) =>
-        (isStudent && s.isOpen) ||
+        (isStudent && computeAttendanceLifecycle(s, nowMs).isEffectivelyOpen) ||
         (!deletedSet.has(s.id) && !deletedSet.has(s.courseId))
     );
     const filtered = courseId ? sessions.filter((s) => s.courseId === courseId) : sessions;
+    const rankOf = (s: AttendanceSession) => {
+      const lc = computeAttendanceLifecycle(s, nowMs);
+      if (lc.isEffectivelyOpen) return 2;
+      if (lc.isScheduled) return 1;
+      return 0;
+    };
     return filtered.sort(
       (a, b) =>
-        Number(Boolean(b.isOpen)) - Number(Boolean(a.isOpen)) ||
+        rankOf(b) - rankOf(a) ||
         b.date.localeCompare(a.date) ||
         (b.statusUpdatedAtMs || 0) - (a.statusUpdatedAtMs || 0) ||
         b.id.localeCompare(a.id)
     );
+  }
+
+  static getAttendanceSessionByPostId(postId: string): AttendanceSession | undefined {
+    if (!postId) return undefined;
+    const deletedSet = new Set(this.getDeletedIds());
+    const sessions = this.getItem<AttendanceSession[]>(
+      STORAGE_KEYS.ATTENDANCE,
+      INITIAL_ATTENDANCE_SESSIONS
+    );
+    return sessions.find(
+      (s) =>
+        s.linkedPostId === postId &&
+        !deletedSet.has(s.id) &&
+        !deletedSet.has(s.courseId)
+    );
+  }
+
+  /**
+   * Creates or updates (in-place, zero duplicates) the auto-managed MMT attendance session
+   * linked to a Classroom Post / Zoom announcement.
+   */
+  static syncAutoAttendanceForPost(
+    post: CoursePost,
+    config: {
+      enabled: boolean;
+      opensAtIso?: string;
+      durationMinutes?: number;
+    },
+    actorUser: User
+  ): AttendanceSession | null {
+    if (actorUser.role !== 'admin' && actorUser.role !== 'co_admin') {
+      return null;
+    }
+
+    const sessions = this.getItem<AttendanceSession[]>(
+      STORAGE_KEYS.ATTENDANCE,
+      INITIAL_ATTENDANCE_SESSIONS
+    );
+    const existing = sessions.find((s) => s.linkedPostId === post.id);
+    const maxExistingStatusMs = sessions.reduce(
+      (max, s) => Math.max(max, s.statusUpdatedAtMs || 0),
+      0
+    );
+    const nowMs = Math.max(Date.now(), maxExistingStatusMs + 1000);
+
+    if (!config.enabled) {
+      // Never delete historical attendance records; if a linked auto session exists, simply mark it manuallyClosed
+      if (!existing) return null;
+      const closedExisting: AttendanceSession = {
+        ...existing,
+        isOpen: false,
+        manuallyClosed: true,
+        statusUpdatedAtMs: nowMs,
+      };
+      const nextSessions = sessions.map((s) => (s.id === existing.id ? closedExisting : s));
+      this.markLocalWrite(closedExisting.id);
+      this.markLocalWrite(`att-open:${closedExisting.id}`);
+      this.setItem(STORAGE_KEYS.ATTENDANCE, nextSessions);
+      this.attendanceStatsCache.clear();
+      try {
+        SupabaseService.notifyRealtimePeers('attendance', {
+          attendancePatches: [
+            {
+              type: 'session_upsert',
+              sessionId: closedExisting.id,
+              courseId: closedExisting.courseId,
+              session: closedExisting,
+              statusUpdatedAtMs: nowMs,
+            },
+          ],
+        });
+        SupabaseService.upsertAttendanceSession(closedExisting, { force: true }).catch(() => {});
+      } catch {
+        // ignore
+      }
+      return closedExisting;
+    }
+
+    const opensAtIso = config.opensAtIso;
+    if (!opensAtIso) return null;
+    const durationMinutes = Math.max(
+      15,
+      Math.round(config.durationMinutes || DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES)
+    );
+    const closesAtIso = addMinutesToUtcIso(opensAtIso, durationMinutes);
+    const mmtParts = utcIsoToMmtParts(opensAtIso);
+    if (!closesAtIso || !mmtParts) return null;
+
+    const cleanTitle = (post.title || '').trim() || `Class Attendance (${mmtParts.displayDate})`;
+
+    let targetSession: AttendanceSession;
+    let nextSessions: AttendanceSession[];
+
+    if (existing) {
+      // Update existing linked session IN PLACE (prevents duplicate attendance sessions on post edit)
+      const { records: mergedRecords } = this.buildAutoExcusedRecordsForDate(
+        post.courseId,
+        mmtParts.date,
+        existing.records || {}
+      );
+      targetSession = {
+        ...existing,
+        courseId: post.courseId,
+        date: mmtParts.date,
+        displayDate: mmtParts.displayDate,
+        title: cleanTitle,
+        linkedPostId: post.id,
+        opensAt: opensAtIso,
+        closesAt: closesAtIso,
+        autoManaged: true,
+        manuallyClosed: false,
+        isOpen: false,
+        statusUpdatedAtMs: nowMs,
+        records: mergedRecords,
+      };
+      nextSessions = sessions.map((s) => (s.id === existing.id ? targetSession : s));
+    } else {
+      const { records: autoExcusedRecords } = this.buildAutoExcusedRecordsForDate(
+        post.courseId,
+        mmtParts.date,
+        {}
+      );
+      targetSession = {
+        id: `att-auto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        courseId: post.courseId,
+        date: mmtParts.date,
+        displayDate: mmtParts.displayDate,
+        title: cleanTitle,
+        isOpen: false,
+        openedBy: actorUser.name,
+        createdAt: mmtParts.displayTime + ' MMT',
+        statusUpdatedAtMs: nowMs,
+        records: autoExcusedRecords,
+        linkedPostId: post.id,
+        opensAt: opensAtIso,
+        closesAt: closesAtIso,
+        autoManaged: true,
+        manuallyClosed: false,
+      };
+      nextSessions = [targetSession, ...sessions];
+    }
+
+    this.markLocalWrite(targetSession.id);
+    this.markLocalWrite(`att-open:${targetSession.id}`);
+    this.setItem(STORAGE_KEYS.ATTENDANCE, nextSessions);
+    this.attendanceStatsCache.clear();
+
+    try {
+      SupabaseService.notifyRealtimePeers('attendance', {
+        attendancePatches: [
+          {
+            type: 'session_upsert',
+            sessionId: targetSession.id,
+            courseId: targetSession.courseId,
+            session: targetSession,
+            statusUpdatedAtMs: nowMs,
+          },
+        ],
+      });
+      SupabaseService.upsertAttendanceSession(targetSession, { force: true })
+        .then((ok) => {
+          if (ok) {
+            this.markAttendanceCloudConfirmed(targetSession.id);
+          } else {
+            this.notifyCloudSyncError('Auto-Attendance အချိန်ဇယား သိမ်းဆည်းခြင်း');
+          }
+        })
+        .catch((err) => {
+          this.notifyCloudSyncError('Auto-Attendance အချိန်ဇယား သိမ်းဆည်းခြင်း', err);
+        });
+    } catch (err) {
+      this.notifyCloudSyncError('Auto-Attendance အချိန်ဇယား သိမ်းဆည်းခြင်း', err);
+    }
+
+    return targetSession;
+  }
+
+  /**
+   * 1-click Admin/Co-Admin manual override: immediately closes an auto-managed attendance session.
+   */
+  static closeAutoAttendanceNow(
+    sessionId: string,
+    actorUser?: User
+  ): AttendanceSession | null {
+    const currentLogged = actorUser || this.getCurrentUser();
+    if (!currentLogged || (currentLogged.role !== 'admin' && currentLogged.role !== 'co_admin')) {
+      return null;
+    }
+
+    const sessions = this.getItem<AttendanceSession[]>(
+      STORAGE_KEYS.ATTENDANCE,
+      INITIAL_ATTENDANCE_SESSIONS
+    );
+    const maxExistingStatusMs = sessions.reduce(
+      (max, s) => Math.max(max, s.statusUpdatedAtMs || 0),
+      0
+    );
+    const nowMs = Math.max(Date.now(), maxExistingStatusMs + 1000);
+    let updatedSession: AttendanceSession | null = null;
+
+    const updated = sessions.map((s) => {
+      if (s.id === sessionId) {
+        const { records: mergedRecords } = this.buildAutoExcusedRecordsForDate(
+          s.courseId,
+          s.date,
+          s.records || {}
+        );
+        updatedSession = {
+          ...s,
+          isOpen: false,
+          manuallyClosed: true,
+          statusUpdatedAtMs: nowMs,
+          records: mergedRecords,
+        };
+        return updatedSession;
+      }
+      return s;
+    });
+
+    if (!updatedSession) return null;
+
+    const closedTarget = updatedSession as AttendanceSession;
+    this.markLocalWrite(closedTarget.id);
+    this.markLocalWrite(`att-open:${closedTarget.id}`);
+    this.setItem(STORAGE_KEYS.ATTENDANCE, updated);
+    this.attendanceStatsCache.clear();
+
+    try {
+      SupabaseService.notifyRealtimePeers('attendance', {
+        attendancePatches: [
+          {
+            type: 'session_upsert',
+            sessionId: closedTarget.id,
+            courseId: closedTarget.courseId,
+            session: closedTarget,
+            statusUpdatedAtMs: nowMs,
+          },
+        ],
+      });
+      SupabaseService.upsertAttendanceSession(closedTarget, { force: true })
+        .then((ok) => {
+          if (ok) this.markAttendanceCloudConfirmed(closedTarget.id);
+        })
+        .catch(() => {});
+    } catch {
+      // ignore
+    }
+
+    return closedTarget;
+  }
+
+  /**
+   * 1-click Admin/Co-Admin manual override: extends an auto-managed attendance session by +N minutes (default +30m).
+   * If the session had already auto-closed or been closed manually, extends from current server time and reopens smoothly.
+   */
+  static extendAutoAttendance(
+    sessionId: string,
+    extraMinutes: number = 30,
+    actorUser?: User
+  ): AttendanceSession | null {
+    const currentLogged = actorUser || this.getCurrentUser();
+    if (!currentLogged || (currentLogged.role !== 'admin' && currentLogged.role !== 'co_admin')) {
+      return null;
+    }
+
+    const sessions = this.getItem<AttendanceSession[]>(
+      STORAGE_KEYS.ATTENDANCE,
+      INITIAL_ATTENDANCE_SESSIONS
+    );
+    const maxExistingStatusMs = sessions.reduce(
+      (max, s) => Math.max(max, s.statusUpdatedAtMs || 0),
+      0
+    );
+    const nowMs = Math.max(Date.now(), maxExistingStatusMs + 1000);
+    const serverNowMs = getServerSyncedNowMs();
+    let updatedSession: AttendanceSession | null = null;
+
+    const updated = sessions.map((s) => {
+      if (s.id === sessionId) {
+        const existingCloseMs = s.closesAt ? Date.parse(s.closesAt) : NaN;
+        const baseMs =
+          Number.isFinite(existingCloseMs) && existingCloseMs > serverNowMs
+            ? existingCloseMs
+            : serverNowMs;
+        const nextClosesAtIso = new Date(baseMs + Math.max(5, extraMinutes) * 60_000).toISOString();
+        const existingOpenMs = s.opensAt ? Date.parse(s.opensAt) : NaN;
+        const nextOpensAtIso =
+          Number.isFinite(existingOpenMs) ? s.opensAt! : new Date(serverNowMs).toISOString();
+
+        updatedSession = {
+          ...s,
+          autoManaged: true,
+          opensAt: nextOpensAtIso,
+          closesAt: nextClosesAtIso,
+          manuallyClosed: false,
+          isOpen: false,
+          statusUpdatedAtMs: nowMs,
+        };
+        return updatedSession;
+      }
+      return s;
+    });
+
+    if (!updatedSession) return null;
+
+    const extendedTarget = updatedSession as AttendanceSession;
+    this.markLocalWrite(extendedTarget.id);
+    this.markLocalWrite(`att-open:${extendedTarget.id}`);
+    this.setItem(STORAGE_KEYS.ATTENDANCE, updated);
+    this.attendanceStatsCache.clear();
+
+    try {
+      SupabaseService.notifyRealtimePeers('attendance', {
+        attendancePatches: [
+          {
+            type: 'session_upsert',
+            sessionId: extendedTarget.id,
+            courseId: extendedTarget.courseId,
+            session: extendedTarget,
+            statusUpdatedAtMs: nowMs,
+          },
+        ],
+      });
+      SupabaseService.upsertAttendanceSession(extendedTarget, { force: true })
+        .then((ok) => {
+          if (ok) this.markAttendanceCloudConfirmed(extendedTarget.id);
+        })
+        .catch(() => {});
+    } catch {
+      // ignore
+    }
+
+    return extendedTarget;
   }
 
   /**
@@ -10496,7 +10883,7 @@ export class ClassroomDB {
     const sessions = this.getItem<AttendanceSession[]>(
       STORAGE_KEYS.ATTENDANCE,
       INITIAL_ATTENDANCE_SESSIONS
-    ).filter((s) => s.courseId === courseId && s.isOpen);
+    ).filter((s) => s.courseId === courseId && computeAttendanceLifecycle(s).isEffectivelyOpen);
 
     const pendingMap = new Map<string, PrivateNote>();
     for (const sess of sessions) {
@@ -10561,11 +10948,11 @@ export class ClassroomDB {
       records: autoExcusedRecords,
     };
 
-    // If creating a new OPEN session for this course, automatically close any previous open sessions for the same course
-    // so students and admins never have stale open sessions from earlier days left open!
+    // If creating a new OPEN manual session for this course, automatically close any previous open MANUAL sessions
+    // (leave scheduled/auto-managed Zoom attendance sessions untouched!)
     const autoClosedSessions: AttendanceSession[] = [];
     const updatedExisting = sessions.map((s) => {
-      if (isOpen && s.courseId === courseId && s.isOpen) {
+      if (isOpen && s.courseId === courseId && s.isOpen && !s.autoManaged) {
         const closedOld: AttendanceSession = {
           ...s,
           isOpen: false,
@@ -10708,9 +11095,9 @@ export class ClassroomDB {
         };
         return updatedSession;
       }
-      // When opening a session for a course, or when closing attendance for a course,
-      // also close any other lingering open sessions in the same course so no stale session remains open
-      if (targetCourseId && s.courseId === targetCourseId && s.isOpen) {
+      // When opening/closing a MANUAL session, close any other lingering open MANUAL sessions in the same course
+      // (do NOT interfere with auto-managed scheduled sessions)
+      if (targetCourseId && s.courseId === targetCourseId && s.isOpen && !s.autoManaged) {
         const closedOther: AttendanceSession = {
           ...s,
           isOpen: false,
@@ -10826,7 +11213,7 @@ export class ClassroomDB {
     const nowMs = Math.max(Date.now(), maxExistingStatusMs + 1000);
     const closedList: AttendanceSession[] = [];
     const updated = sessions.map((s) => {
-      if (s.courseId === courseId && s.isOpen) {
+      if (s.courseId === courseId && computeAttendanceLifecycle(s).isEffectivelyOpen) {
         const { records: mergedRecords } = this.buildAutoExcusedRecordsForDate(
           s.courseId,
           s.date,
@@ -10835,6 +11222,7 @@ export class ClassroomDB {
         const nextSess: AttendanceSession = {
           ...s,
           isOpen: false,
+          ...(s.autoManaged ? { manuallyClosed: true } : {}),
           statusUpdatedAtMs: nowMs,
           records: mergedRecords,
         };
@@ -11015,10 +11403,19 @@ export class ClassroomDB {
     if (!target) {
       return { success: false, error: 'Attendance session မတွေ့ရှိပါ။' };
     }
-    if (!target.isOpen) {
+    const targetLifecycle = computeAttendanceLifecycle(target, getServerSyncedNowMs());
+    if (targetLifecycle.isScheduled) {
       return {
         success: false,
-        error: '🔒 ဤအတန်းချိန်အတွက် Attendance ပိတ်သွားပြီဖြစ်သောကြောင့် နှိပ်၍ မရနိုင်တော့ပါ။ (Admin / Co-Admin ဖွင့်ပေးထားချိန်မှသာ နှိပ်နိုင်ပါသည်)',
+        error: `⏳ ${targetLifecycle.opensAtMmt || ''} တွင် Attendance အလိုအလျောက် ဖွင့်ပါမည်။ ဖွင့်ချိန်ရောက်မှသာ နှိပ်နိုင်ပါသည်။`,
+      };
+    }
+    if (!targetLifecycle.isEffectivelyOpen) {
+      return {
+        success: false,
+        error: targetLifecycle.isAutoManaged
+          ? '🔒 Attendance အလိုအလျောက် ပိတ်သွားပါပြီ။'
+          : '🔒 ဤအတန်းချိန်အတွက် Attendance ပိတ်သွားပြီဖြစ်သောကြောင့် နှိပ်၍ မရနိုင်တော့ပါ။ (Admin / Co-Admin ဖွင့်ပေးထားချိန်မှသာ နှိပ်နိုင်ပါသည်)',
       };
     }
 
@@ -11158,9 +11555,9 @@ export class ClassroomDB {
           fallbackSess
         )
           .then((res) => {
-            if (res.closedRemotely) {
+            if (res.closedRemotely || res.notYetOpen) {
               this.studentCheckInSyncStateMap.delete(sessionId);
-              // Session was already closed by Admin/Co-Admin in Supabase! Revert local check-in and mark session closed
+              // Session was closed (or not yet open per Supabase NOW())! Revert local optimistic check-in
               this.clearLocalWrite(`att-rec:${sessionId}:${student.id}`);
               this.clearLocalWrite(`att-clear:${sessionId}:${student.id}`);
               if (!previousRecordForStudent) {
@@ -11187,6 +11584,7 @@ export class ClassroomDB {
                   return {
                     ...cs,
                     isOpen: false,
+                    ...(cs.autoManaged && res.closedRemotely ? { manuallyClosed: cs.manuallyClosed } : {}),
                     statusUpdatedAtMs: res.remoteStatusUpdatedAtMs || Date.now(),
                     records: revertedRecords,
                   };
@@ -11197,12 +11595,16 @@ export class ClassroomDB {
               if (typeof window !== 'undefined') {
                 window.dispatchEvent(
                   new CustomEvent('attendance-checkin-sync-state', {
-                    detail: { sessionId, status: 'closed' },
+                    detail: { sessionId, status: res.notYetOpen ? 'scheduled' : 'closed' },
                   })
                 );
                 window.dispatchEvent(
                   new CustomEvent('attendance-closed-remotely', {
-                    detail: { sessionId, courseId: target.courseId },
+                    detail: {
+                      sessionId,
+                      courseId: target.courseId,
+                      notYetOpen: Boolean(res.notYetOpen),
+                    },
                   })
                 );
                 window.dispatchEvent(new Event('storage'));
@@ -11523,8 +11925,10 @@ export class ClassroomDB {
     let weightedAttended = 0;
     let pendingOpenCount = 0;
 
+    const nowMs = getServerSyncedNowMs();
     sessions.forEach((sess) => {
       const rec = this.getStudentAttendanceRecord(sess, studentId);
+      const lifecycle = computeAttendanceLifecycle(sess, nowMs);
       if (rec?.status === 'present') {
         presentCount++;
         weightedAttended += 1;
@@ -11534,8 +11938,8 @@ export class ClassroomDB {
       } else if (rec?.status === 'excused') {
         excusedCount++;
         weightedAttended += 1; // Excused leave does not penalize percentage
-      } else if (sess.isOpen) {
-        // Never count a currently open session as absent prematurely while check-in is still open
+      } else if (lifecycle.isEffectivelyOpen || lifecycle.isScheduled) {
+        // Never count a currently open or upcoming scheduled session as absent prematurely
         pendingOpenCount++;
       } else {
         absentCount++;

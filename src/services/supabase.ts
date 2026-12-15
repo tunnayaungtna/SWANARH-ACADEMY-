@@ -35,6 +35,10 @@ import {
   resolveCourseBannerUrl,
   toCloudBannerKeyOrUrl,
 } from '../components/CourseBannerModal';
+import {
+  computeAttendanceLifecycle,
+  setServerClockOffsetFromIso,
+} from '../utils/attendanceSchedule';
 
 export const NOTIFICATION_TTL_MS = 30 * 60 * 1000; // 30 minutes auto-delete window
 export const AUDIT_LOG_TTL_MS = 2 * 24 * 60 * 60 * 1000; // 2 days (48 hours) security audit auto-delete window
@@ -680,9 +684,24 @@ CREATE TABLE IF NOT EXISTS public.attendance_sessions (
   is_open BOOLEAN DEFAULT FALSE,
   opened_by TEXT NOT NULL,
   records JSONB DEFAULT '{}'::jsonb,
+  linked_post_id TEXT,
+  opens_at TIMESTAMPTZ,
+  closes_at TIMESTAMPTZ,
+  auto_managed BOOLEAN DEFAULT FALSE,
+  manually_closed BOOLEAN DEFAULT FALSE,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 ALTER TABLE public.attendance_sessions ALTER COLUMN is_open SET DEFAULT FALSE;
+ALTER TABLE public.attendance_sessions ADD COLUMN IF NOT EXISTS linked_post_id TEXT;
+ALTER TABLE public.attendance_sessions ADD COLUMN IF NOT EXISTS opens_at TIMESTAMPTZ;
+ALTER TABLE public.attendance_sessions ADD COLUMN IF NOT EXISTS closes_at TIMESTAMPTZ;
+ALTER TABLE public.attendance_sessions ADD COLUMN IF NOT EXISTS auto_managed BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.attendance_sessions ADD COLUMN IF NOT EXISTS manually_closed BOOLEAN DEFAULT FALSE;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_linked_post_id
+  ON public.attendance_sessions (linked_post_id)
+  WHERE linked_post_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_attendance_auto_window
+  ON public.attendance_sessions (course_id, auto_managed, opens_at, closes_at);
 
 ALTER TABLE public.attendance_sessions ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Attendance sessions full access" ON public.attendance_sessions;
@@ -823,8 +842,131 @@ CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON public.notifications (us
 CREATE INDEX IF NOT EXISTS idx_notifications_expires_at ON public.notifications (expires_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_post_id ON public.notifications (post_id);
 
--- 12. Atomic Attendance Check-In RPC (100% Zero Dropped Records for 500+ Concurrent Students)
+-- 12. Server-Time Verified Auto/Manual Attendance Check-In RPC (100% Zero Dropped Records + Strict PostgreSQL NOW())
 ALTER TABLE public.attendance_sessions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+CREATE OR REPLACE FUNCTION public.get_server_now()
+RETURNS TIMESTAMPTZ
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT NOW();
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_server_now() TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.check_in_attendance(
+  p_session_id TEXT,
+  p_student_id TEXT,
+  p_record JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_now TIMESTAMPTZ := NOW();
+  v_is_open BOOLEAN;
+  v_opened_by TEXT;
+  v_auto_managed BOOLEAN;
+  v_manually_closed BOOLEAN;
+  v_opens_at TIMESTAMPTZ;
+  v_closes_at TIMESTAMPTZ;
+  v_records JSONB;
+BEGIN
+  SELECT is_open,
+         opened_by,
+         COALESCE(auto_managed, false),
+         COALESCE(manually_closed, false),
+         opens_at,
+         closes_at,
+         COALESCE(records, '{}'::jsonb)
+    INTO v_is_open,
+         v_opened_by,
+         v_auto_managed,
+         v_manually_closed,
+         v_opens_at,
+         v_closes_at,
+         v_records
+    FROM public.attendance_sessions
+   WHERE id = p_session_id
+     FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'not_found', true,
+      'server_now', v_now
+    );
+  END IF;
+
+  IF v_auto_managed AND v_opens_at IS NOT NULL AND v_closes_at IS NOT NULL THEN
+    IF v_manually_closed OR v_now > v_closes_at THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'closed_remotely', true,
+        'state', 'closed',
+        'is_open', false,
+        'opens_at', v_opens_at,
+        'closes_at', v_closes_at,
+        'server_now', v_now,
+        'records', v_records
+      );
+    END IF;
+
+    IF v_now < v_opens_at THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'not_yet_open', true,
+        'state', 'scheduled',
+        'is_open', false,
+        'opens_at', v_opens_at,
+        'closes_at', v_closes_at,
+        'server_now', v_now,
+        'records', v_records
+      );
+    END IF;
+  ELSE
+    IF NOT COALESCE(v_is_open, false)
+       OR (v_opened_by IS NOT NULL AND v_opened_by LIKE '%||ATT_STATE:0||%') THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'closed_remotely', true,
+        'state', 'closed',
+        'is_open', false,
+        'server_now', v_now,
+        'records', v_records
+      );
+    END IF;
+  END IF;
+
+  IF p_record IS NULL THEN
+    UPDATE public.attendance_sessions
+       SET records = COALESCE(records, '{}'::jsonb) - p_student_id
+     WHERE id = p_session_id
+    RETURNING COALESCE(records, '{}'::jsonb) INTO v_records;
+  ELSE
+    UPDATE public.attendance_sessions
+       SET records = jsonb_set(COALESCE(records, '{}'::jsonb), ARRAY[p_student_id], p_record, true)
+     WHERE id = p_session_id
+    RETURNING COALESCE(records, '{}'::jsonb) INTO v_records;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'state', 'open',
+    'is_open', true,
+    'opens_at', v_opens_at,
+    'closes_at', v_closes_at,
+    'server_now', v_now,
+    'records', v_records
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.check_in_attendance(TEXT, TEXT, JSONB) TO anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.atomic_student_checkin(
   p_session_id TEXT,
@@ -836,49 +978,8 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
-DECLARE
-  v_is_open BOOLEAN;
-  v_records JSONB;
 BEGIN
-  IF p_record IS NULL THEN
-    UPDATE public.attendance_sessions
-       SET records = COALESCE(records, '{}'::jsonb) - p_student_id
-     WHERE id = p_session_id
-       AND is_open = true
-       AND (opened_by IS NULL OR opened_by NOT LIKE '%||ATT_STATE:0||%')
-    RETURNING is_open, records INTO v_is_open, v_records;
-  ELSE
-    UPDATE public.attendance_sessions
-       SET records = jsonb_set(COALESCE(records, '{}'::jsonb), ARRAY[p_student_id], p_record, true)
-     WHERE id = p_session_id
-       AND is_open = true
-       AND (opened_by IS NULL OR opened_by NOT LIKE '%||ATT_STATE:0||%')
-    RETURNING is_open, records INTO v_is_open, v_records;
-  END IF;
-
-  IF FOUND AND COALESCE(v_is_open, false) THEN
-    RETURN jsonb_build_object(
-      'success', true,
-      'is_open', v_is_open,
-      'records', v_records
-    );
-  END IF;
-
-  SELECT is_open, COALESCE(records, '{}'::jsonb)
-    INTO v_is_open, v_records
-    FROM public.attendance_sessions
-   WHERE id = p_session_id;
-
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('success', false, 'not_found', true);
-  END IF;
-
-  RETURN jsonb_build_object(
-    'success', false,
-    'closed_remotely', true,
-    'is_open', false,
-    'records', v_records
-  );
+  RETURN public.check_in_attendance(p_session_id, p_student_id, p_record);
 END;
 $$;
 
@@ -1915,6 +2016,90 @@ function decodeAttendanceOpenedBy(
   };
 }
 
+interface StoredAutoAttendanceMeta {
+  linkedPostId?: string | null;
+  opensAt?: string | null;
+  closesAt?: string | null;
+  autoManaged?: boolean;
+  manuallyClosed?: boolean;
+}
+
+function extractAttendanceRowMetaAndRecords(row: Record<string, unknown>): {
+  cleanRecords: Record<string, AttendanceRecord>;
+  linkedPostId?: string | null;
+  opensAt?: string | null;
+  closesAt?: string | null;
+  autoManaged?: boolean;
+  manuallyClosed?: boolean;
+} {
+  const cleanRecords: Record<string, AttendanceRecord> = {};
+  let fallbackMeta: StoredAutoAttendanceMeta | null = null;
+
+  if (row.records && typeof row.records === 'object') {
+    const rawRecords = row.records as Record<string, unknown>;
+    for (const [k, v] of Object.entries(rawRecords)) {
+      if (k === '__session_meta__' && v && typeof v === 'object') {
+        fallbackMeta = v as StoredAutoAttendanceMeta;
+      } else if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
+        cleanRecords[k] = v as AttendanceRecord;
+      }
+    }
+  }
+
+  const linkedPostId =
+    row.linked_post_id !== undefined
+      ? (row.linked_post_id ? String(row.linked_post_id) : null)
+      : fallbackMeta?.linkedPostId ?? undefined;
+  const opensAt =
+    row.opens_at !== undefined
+      ? (row.opens_at ? String(row.opens_at) : null)
+      : fallbackMeta?.opensAt ?? undefined;
+  const closesAt =
+    row.closes_at !== undefined
+      ? (row.closes_at ? String(row.closes_at) : null)
+      : fallbackMeta?.closesAt ?? undefined;
+  const autoManaged =
+    row.auto_managed !== undefined
+      ? Boolean(row.auto_managed)
+      : fallbackMeta?.autoManaged !== undefined
+      ? Boolean(fallbackMeta.autoManaged)
+      : undefined;
+  const manuallyClosed =
+    row.manually_closed !== undefined
+      ? Boolean(row.manually_closed)
+      : fallbackMeta?.manuallyClosed !== undefined
+      ? Boolean(fallbackMeta.manuallyClosed)
+      : undefined;
+
+  return {
+    cleanRecords,
+    ...(linkedPostId !== undefined ? { linkedPostId } : {}),
+    ...(opensAt !== undefined ? { opensAt } : {}),
+    ...(closesAt !== undefined ? { closesAt } : {}),
+    ...(autoManaged !== undefined ? { autoManaged } : {}),
+    ...(manuallyClosed !== undefined ? { manuallyClosed } : {}),
+  };
+}
+
+function buildAttendanceRecordsPayload(
+  session: AttendanceSession,
+  cleanRecords: Record<string, AttendanceRecord>
+): Record<string, unknown> {
+  if (!session.autoManaged && !session.linkedPostId) {
+    return cleanRecords;
+  }
+  return {
+    ...cleanRecords,
+    __session_meta__: {
+      linkedPostId: session.linkedPostId || null,
+      opensAt: session.opensAt || null,
+      closesAt: session.closesAt || null,
+      autoManaged: Boolean(session.autoManaged),
+      manuallyClosed: Boolean(session.manuallyClosed),
+    },
+  };
+}
+
 function computeFastStringHash(str: string): string {
   let hash = 5381;
   for (let i = 0; i < str.length; i++) {
@@ -2413,15 +2598,7 @@ export class SupabaseService {
                 row.is_open
               );
               const resolvedOpenState = Boolean(row.is_open) && decodedState.isOpen;
-              const cleanRecords: Record<string, AttendanceRecord> = {};
-              if (row.records && typeof row.records === 'object') {
-                const rawRecords = row.records as Record<string, AttendanceRecord>;
-                for (const [k, v] of Object.entries(rawRecords)) {
-                  if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
-                    cleanRecords[k] = v;
-                  }
-                }
-              }
+              const extracted = extractAttendanceRowMetaAndRecords(row);
 
               // For 500+ students: if this is an UPDATE caused by another student checking in
               // (where open/close state did not change), only keep the current student's record
@@ -2436,7 +2613,18 @@ export class SupabaseService {
                 openedBy: decodedState.openedBy,
                 createdAt: String(row.created_at || new Date().toISOString()),
                 statusUpdatedAtMs: decodedState.statusUpdatedAtMs || Date.now(),
-                records: cleanRecords,
+                records: extracted.cleanRecords,
+                ...(extracted.linkedPostId !== undefined
+                  ? { linkedPostId: extracted.linkedPostId }
+                  : {}),
+                ...(extracted.opensAt !== undefined ? { opensAt: extracted.opensAt } : {}),
+                ...(extracted.closesAt !== undefined ? { closesAt: extracted.closesAt } : {}),
+                ...(extracted.autoManaged !== undefined
+                  ? { autoManaged: extracted.autoManaged }
+                  : {}),
+                ...(extracted.manuallyClosed !== undefined
+                  ? { manuallyClosed: extracted.manuallyClosed }
+                  : {}),
               };
 
               this.triggerRealtimeListeners({
@@ -5526,45 +5714,54 @@ export class SupabaseService {
 
     return this.dedupeGet(cacheKey, async () => {
       try {
-        const selectCols =
+        const baseCols =
           'id,course_id,date,display_date,title,is_open,opened_by,records,created_at';
+        const fullCols = `${baseCols},linked_post_id,opens_at,closes_at,auto_managed,manually_closed`;
 
-        // Order by is_open DESC first so any currently OPEN attendance session is guaranteed to be at the top,
-        // followed by date DESC and created_at DESC!
-        let query = supabase
-          .from('attendance_sessions')
-          .select(selectCols)
-          .order('is_open', { ascending: false })
-          .order('date', { ascending: false })
-          .order('created_at', { ascending: false })
-          .limit(50);
+        const buildQuery = (cols: string) => {
+          let q = supabase
+            .from('attendance_sessions')
+            .select(cols)
+            .order('is_open', { ascending: false })
+            .order('date', { ascending: false })
+            .order('created_at', { ascending: false })
+            .limit(80);
+          if (courseIds && courseIds.length > 0 && courseIds.length <= 25) {
+            q = q.in('course_id', courseIds);
+          }
+          return q;
+        };
 
-        if (courseIds && courseIds.length > 0 && courseIds.length <= 25) {
-          query = query.in('course_id', courseIds);
+        let { data, error } = await buildQuery(
+          this.attendanceAutoColsMissing ? baseCols : fullCols
+        );
+
+        if (
+          error &&
+          !this.attendanceAutoColsMissing &&
+          (String(error.code || '') === '42703' ||
+            String(error.message || '').includes('linked_post_id') ||
+            String(error.message || '').includes('opens_at') ||
+            String(error.message || '').includes('auto_managed'))
+        ) {
+          this.attendanceAutoColsMissing = true;
+          const retryRes = await buildQuery(baseCols);
+          data = retryRes.data;
+          error = retryRes.error;
         }
 
-        const { data, error } = await query;
         if (error || !data) return null;
 
         const rows = data as unknown as Record<string, unknown>[];
 
-        const mappedSessions = rows.map((row) => {
+        const mappedSessions: AttendanceSession[] = rows.map((row) => {
           const sId = String(row.id || '');
           const decodedState = decodeAttendanceOpenedBy(
             row.opened_by as string | null,
             row.is_open
           );
           const resolvedOpenState = Boolean(row.is_open) && decodedState.isOpen;
-
-          const cleanRecords: Record<string, AttendanceRecord> = {};
-          if (row.records && typeof row.records === 'object') {
-            const rawRecords = row.records as Record<string, AttendanceRecord>;
-            for (const [k, v] of Object.entries(rawRecords)) {
-              if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
-                cleanRecords[k] = v;
-              }
-            }
-          }
+          const extracted = extractAttendanceRowMetaAndRecords(row);
 
           return {
             id: sId,
@@ -5576,7 +5773,18 @@ export class SupabaseService {
             openedBy: decodedState.openedBy,
             createdAt: String(row.created_at || new Date().toISOString()),
             statusUpdatedAtMs: decodedState.statusUpdatedAtMs,
-            records: cleanRecords,
+            records: extracted.cleanRecords,
+            ...(extracted.linkedPostId !== undefined
+              ? { linkedPostId: extracted.linkedPostId }
+              : {}),
+            ...(extracted.opensAt !== undefined ? { opensAt: extracted.opensAt } : {}),
+            ...(extracted.closesAt !== undefined ? { closesAt: extracted.closesAt } : {}),
+            ...(extracted.autoManaged !== undefined
+              ? { autoManaged: extracted.autoManaged }
+              : {}),
+            ...(extracted.manuallyClosed !== undefined
+              ? { manuallyClosed: extracted.manuallyClosed }
+              : {}),
           };
         });
         return mappedSessions;
@@ -8025,9 +8233,40 @@ export class SupabaseService {
     }
   }
 
+  private static attendanceAutoColsMissing = false;
+  private static serverNowRpcMissing = false;
+  private static lastServerClockSyncMs = 0;
+
+  /**
+   * Synchronizes the lightweight client server-clock offset against Supabase PostgreSQL NOW()
+   * so scheduled auto-attendance banners tick accurately even on devices with skewed clocks.
+   */
+  static async syncServerClockFromCloud(force: boolean = false): Promise<string | null> {
+    if (this.serverNowRpcMissing) return null;
+    if (!force && Date.now() - this.lastServerClockSyncMs < 60_000) return null;
+    this.lastServerClockSyncMs = Date.now();
+    try {
+      const { data, error } = await supabase.rpc('get_server_now');
+      if (error) {
+        const code = String(error.code || '');
+        if (code === '42883' || code === 'PGRST202') {
+          this.serverNowRpcMissing = true;
+        }
+        return null;
+      }
+      if (typeof data === 'string' && data) {
+        setServerClockOffsetFromIso(data);
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Upsert an attendance session to Supabase SQL database with conflict-free record merging
-   * and authoritative open/close state synchronization across all Admin, Co-Admin, and Student devices.
+   * and authoritative open/close + auto-schedule state synchronization across all devices.
    */
   static async upsertAttendanceSession(
     session: AttendanceSession,
@@ -8057,7 +8296,12 @@ export class SupabaseService {
         title: session.title,
         is_open: resolvedIsOpen,
         opened_by: encodeAttendanceOpenedBy(candidateSession),
-        records: mergedRecords,
+        records: buildAttendanceRecordsPayload(candidateSession, mergedRecords),
+        linked_post_id: session.linkedPostId ?? null,
+        opens_at: session.opensAt ?? null,
+        closes_at: session.closesAt ?? null,
+        auto_managed: Boolean(session.autoManaged),
+        manually_closed: Boolean(session.manuallyClosed),
       };
 
       // Deduplicate identical attendance session upserts before making network calls
@@ -8073,16 +8317,10 @@ export class SupabaseService {
         .maybeSingle();
 
       if (existingRow) {
-        const remoteRecords =
-          existingRow.records && typeof existingRow.records === 'object'
-            ? (existingRow.records as Record<string, AttendanceRecord>)
-            : {};
-        const cleanRemoteRecords: Record<string, AttendanceRecord> = {};
-        for (const [k, v] of Object.entries(remoteRecords)) {
-          if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
-            cleanRemoteRecords[k] = v;
-          }
-        }
+        const extractedRemote = extractAttendanceRowMetaAndRecords(
+          existingRow as Record<string, unknown>
+        );
+        const cleanRemoteRecords = extractedRemote.cleanRecords;
 
         // Merge remote student check-ins with local records so toggling open/close or marking a student never drops other students' check-ins
         mergedRecords = {
@@ -8115,6 +8353,7 @@ export class SupabaseService {
           !options?.force &&
           Boolean(existingRow.is_open) === resolvedIsOpen &&
           decodedExisting.isOpen === resolvedIsOpen &&
+          !session.autoManaged &&
           JSON.stringify(cleanRemoteRecords) === JSON.stringify(mergedRecords)
         ) {
           this.recordSignature(sigKey, initialRow);
@@ -8129,7 +8368,8 @@ export class SupabaseService {
         records: mergedRecords,
       };
 
-      const row = {
+      const encodedRecords = buildAttendanceRecordsPayload(sessionToEncode, mergedRecords);
+      const baseRow = {
         id: session.id,
         course_id: session.courseId,
         date: session.date,
@@ -8137,7 +8377,15 @@ export class SupabaseService {
         title: session.title,
         is_open: resolvedIsOpen,
         opened_by: encodeAttendanceOpenedBy(sessionToEncode),
-        records: mergedRecords,
+        records: encodedRecords,
+      };
+      const fullRow = {
+        ...baseRow,
+        linked_post_id: session.linkedPostId ?? null,
+        opens_at: session.opensAt ?? null,
+        closes_at: session.closesAt ?? null,
+        auto_managed: Boolean(session.autoManaged),
+        manually_closed: Boolean(session.manuallyClosed),
       };
 
       // Clear any cached or in-flight attendance GET deduplication so subsequent reads immediately fetch the new state
@@ -8163,21 +8411,57 @@ export class SupabaseService {
 
       let writeOk = false;
       for (let attempt = 0; attempt < 2; attempt++) {
+        const payload = this.attendanceAutoColsMissing ? baseRow : fullRow;
         const { error } = await supabase
           .from('attendance_sessions')
-          .upsert(row, { onConflict: 'id' });
+          .upsert(payload, { onConflict: 'id' });
         if (!error) {
           writeOk = true;
           break;
+        }
+        const errCode = String(error.code || '');
+        const errMsg = String(error.message || '');
+        if (
+          !this.attendanceAutoColsMissing &&
+          (errCode === '42703' ||
+            errMsg.includes('linked_post_id') ||
+            errMsg.includes('opens_at') ||
+            errMsg.includes('auto_managed'))
+        ) {
+          this.attendanceAutoColsMissing = true;
+          const { error: retryErr } = await supabase
+            .from('attendance_sessions')
+            .upsert(baseRow, { onConflict: 'id' });
+          if (!retryErr) {
+            writeOk = true;
+            break;
+          }
         } else if (existingRow) {
-          // If only updating an existing row, try targeted .update() as fallback
+          const updatePayload = this.attendanceAutoColsMissing
+            ? {
+                date: session.date,
+                display_date: session.displayDate,
+                title: session.title,
+                is_open: resolvedIsOpen,
+                opened_by: encodeAttendanceOpenedBy(sessionToEncode),
+                records: encodedRecords,
+              }
+            : {
+                date: session.date,
+                display_date: session.displayDate,
+                title: session.title,
+                is_open: resolvedIsOpen,
+                opened_by: encodeAttendanceOpenedBy(sessionToEncode),
+                records: encodedRecords,
+                linked_post_id: session.linkedPostId ?? null,
+                opens_at: session.opensAt ?? null,
+                closes_at: session.closesAt ?? null,
+                auto_managed: Boolean(session.autoManaged),
+                manually_closed: Boolean(session.manuallyClosed),
+              };
           const { error: updErr } = await supabase
             .from('attendance_sessions')
-            .update({
-              is_open: resolvedIsOpen,
-              opened_by: encodeAttendanceOpenedBy(sessionToEncode),
-              records: mergedRecords,
-            })
+            .update(updatePayload)
             .eq('id', session.id);
           if (!updErr) {
             writeOk = true;
@@ -8189,11 +8473,15 @@ export class SupabaseService {
         }
       }
 
-      // Whenever an Admin/Co-Admin OPENS a session for a course (resolvedIsOpen === true),
-      // guarantee that NO OLDER session in the same course remains is_open = true in Supabase SQL!
-      // CRITICAL: Never run `.neq('id', session.id)` when `!resolvedIsOpen` (closing an older session),
-      // because that would clobber a newly opened session (e.g., 13th) when auto-closing an older session (e.g., 12th)!
-      if (writeOk && options?.onlyUpdateOpenState && session.courseId && resolvedIsOpen) {
+      // Whenever an Admin/Co-Admin OPENS a MANUAL session for a course (resolvedIsOpen === true && !session.autoManaged),
+      // guarantee that NO OLDER MANUAL session in the same course remains is_open = true in Supabase SQL!
+      if (
+        writeOk &&
+        options?.onlyUpdateOpenState &&
+        session.courseId &&
+        resolvedIsOpen &&
+        !session.autoManaged
+      ) {
         const { data: otherOpenRows } = await supabase
           .from('attendance_sessions')
           .select('id,opened_by,records')
@@ -8203,14 +8491,14 @@ export class SupabaseService {
 
         if (Array.isArray(otherOpenRows) && otherOpenRows.length > 0) {
           for (const otherRow of otherOpenRows) {
+            const otherExtracted = extractAttendanceRowMetaAndRecords(
+              otherRow as Record<string, unknown>
+            );
+            if (otherExtracted.autoManaged) continue;
             const decodedOther = decodeAttendanceOpenedBy(
               otherRow.opened_by as string | null,
               false
             );
-            const otherRecs =
-              otherRow.records && typeof otherRow.records === 'object'
-                ? (otherRow.records as Record<string, AttendanceRecord>)
-                : {};
             const closedOtherEncoded = encodeAttendanceOpenedBy({
               id: String(otherRow.id),
               courseId: session.courseId,
@@ -8221,7 +8509,7 @@ export class SupabaseService {
               openedBy: decodedOther.openedBy,
               createdAt: '',
               statusUpdatedAtMs: resolvedStatusMs,
-              records: otherRecs,
+              records: otherExtracted.cleanRecords,
             });
             await supabase
               .from('attendance_sessions')
@@ -8235,7 +8523,7 @@ export class SupabaseService {
       }
 
       if (writeOk) {
-        this.recordSignature(sigKey, row);
+        this.recordSignature(sigKey, fullRow);
         this.notifyRealtimePeers('attendance', {
           attendancePatches: [
             {
@@ -8257,12 +8545,13 @@ export class SupabaseService {
   }
 
   /**
-   * Atomic Student Check-In Sync (100% Zero Dropped Records for 500+ Concurrent Students):
-   * - Calls PostgreSQL RPC `atomic_student_checkin(p_session_id, p_student_id, p_record)` with up to 4 automatic retries.
-   * - Inside PostgreSQL, `FOR UPDATE` row-level locking and `jsonb_set(COALESCE(records, '{}'::jsonb), ARRAY[p_student_id], p_record, true)`
-   *   atomically updates ONLY that single student's key without ever reading/overwriting any other student's check-in!
-   * - Gracefully falls back to row merge update if the user hasn't executed the new RPC SQL yet.
+   * Server-Time Verified & Atomic Student Check-In Sync (100% Zero Dropped Records):
+   * - Calls PostgreSQL SECURITY DEFINER RPC `check_in_attendance(p_session_id, p_student_id, p_record)` first,
+   *   which strictly verifies `NOW() >= opens_at AND NOW() <= closes_at` for auto-managed sessions and `is_open = true`
+   *   for manual sessions, returning `server_now` to keep the client clock aligned.
+   * - Gracefully falls back to `atomic_student_checkin` or direct row merge update if the new RPC SQL is not yet deployed.
    */
+  private static checkInAttendanceRpcMissing = false;
   private static atomicCheckinRpcSchemaIncompatible = false;
 
   static async syncStudentCheckInToCloud(
@@ -8273,6 +8562,8 @@ export class SupabaseService {
   ): Promise<{
     success: boolean;
     closedRemotely?: boolean;
+    notYetOpen?: boolean;
+    serverNow?: string;
     remoteIsOpen?: boolean;
     remoteStatusUpdatedAtMs?: number;
     mergedRecords?: Record<string, AttendanceRecord>;
@@ -8316,15 +8607,110 @@ export class SupabaseService {
       }
 
       const maxAttempts = 4;
+      const rpcParams = {
+        p_session_id: String(sessionId),
+        p_student_id: String(studentId),
+        p_record: sanitizedRecord ? JSON.parse(JSON.stringify(sanitizedRecord)) : null,
+      };
 
-      // 1. Primary path: PostgreSQL atomic_student_checkin RPC (skipped automatically if remote RPC has a 42703/42883 schema mismatch)
-      if (!this.atomicCheckinRpcSchemaIncompatible) {
+      // 0. Primary Server-Time Path: PostgreSQL SECURITY DEFINER `check_in_attendance` RPC
+      if (!this.checkInAttendanceRpcMissing) {
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
-          const rpcParams = {
-            p_session_id: String(sessionId),
-            p_student_id: String(studentId),
-            p_record: sanitizedRecord ? JSON.parse(JSON.stringify(sanitizedRecord)) : null,
-          };
+          const { data: rpcData, error: rpcErr } = await supabase.rpc(
+            'check_in_attendance',
+            rpcParams
+          );
+
+          if (!rpcErr && rpcData && typeof rpcData === 'object') {
+            const resultObj = rpcData as {
+              success?: boolean;
+              closed_remotely?: boolean;
+              not_yet_open?: boolean;
+              not_found?: boolean;
+              is_open?: boolean;
+              server_now?: string;
+              records?: Record<string, AttendanceRecord>;
+            };
+
+            if (resultObj.server_now) {
+              setServerClockOffsetFromIso(resultObj.server_now);
+            }
+
+            const cleanRemoteRecords: Record<string, AttendanceRecord> = {};
+            if (resultObj.records && typeof resultObj.records === 'object') {
+              for (const [k, v] of Object.entries(resultObj.records)) {
+                if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
+                  cleanRemoteRecords[k] = v;
+                }
+              }
+            }
+
+            if (resultObj.not_yet_open) {
+              return {
+                success: false,
+                notYetOpen: true,
+                serverNow: resultObj.server_now,
+                remoteIsOpen: false,
+                remoteStatusUpdatedAtMs: Date.now(),
+                mergedRecords: cleanRemoteRecords,
+              };
+            }
+
+            if (resultObj.closed_remotely) {
+              return {
+                success: false,
+                closedRemotely: true,
+                serverNow: resultObj.server_now,
+                remoteIsOpen: false,
+                remoteStatusUpdatedAtMs: Date.now(),
+                mergedRecords: cleanRemoteRecords,
+              };
+            }
+
+            if (resultObj.success) {
+              this.invalidateClientCache('attendance');
+              return {
+                success: true,
+                serverNow: resultObj.server_now,
+                remoteIsOpen: true,
+                remoteStatusUpdatedAtMs: fallbackSession?.statusUpdatedAtMs || Date.now(),
+                mergedRecords:
+                  Object.keys(cleanRemoteRecords).length > 0
+                    ? cleanRemoteRecords
+                    : accumulatedRecords,
+              };
+            }
+
+            if (resultObj.not_found) {
+              break;
+            }
+          }
+
+          if (rpcErr) {
+            const errCode = String(rpcErr.code || '');
+            const errMsg = String(rpcErr.message || '');
+            if (
+              errCode === '42703' ||
+              errCode === '42883' ||
+              errCode === '42P01' ||
+              errCode === 'PGRST202' ||
+              errMsg.includes('check_in_attendance')
+            ) {
+              this.checkInAttendanceRpcMissing = true;
+              break;
+            }
+          }
+
+          if (attempt < maxAttempts - 1) {
+            const backoffMs = 250 * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
+            await new Promise((r) => setTimeout(r, backoffMs));
+          }
+        }
+      }
+
+      // 1. Secondary path: legacy `atomic_student_checkin` RPC (only for manual sessions if new RPC isn't deployed yet)
+      if (!fallbackSession?.autoManaged && !this.atomicCheckinRpcSchemaIncompatible) {
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
           const { data: rpcData, error: rpcErr } = await supabase.rpc(
             'atomic_student_checkin',
             rpcParams
@@ -8353,10 +8739,16 @@ export class SupabaseService {
             const resultObj = rpcData as {
               success?: boolean;
               closed_remotely?: boolean;
+              not_yet_open?: boolean;
               not_found?: boolean;
               is_open?: boolean;
+              server_now?: string;
               records?: Record<string, AttendanceRecord>;
             };
+
+            if (resultObj.server_now) {
+              setServerClockOffsetFromIso(resultObj.server_now);
+            }
 
             const cleanRemoteRecords: Record<string, AttendanceRecord> = {};
             if (resultObj.records && typeof resultObj.records === 'object') {
@@ -8367,10 +8759,22 @@ export class SupabaseService {
               }
             }
 
+            if (resultObj.not_yet_open) {
+              return {
+                success: false,
+                notYetOpen: true,
+                serverNow: resultObj.server_now,
+                remoteIsOpen: false,
+                remoteStatusUpdatedAtMs: Date.now(),
+                mergedRecords: cleanRemoteRecords,
+              };
+            }
+
             if (resultObj.closed_remotely) {
               return {
                 success: false,
                 closedRemotely: true,
+                serverNow: resultObj.server_now,
                 remoteIsOpen: false,
                 remoteStatusUpdatedAtMs: Date.now(),
                 mergedRecords: cleanRemoteRecords,
@@ -8381,6 +8785,7 @@ export class SupabaseService {
               this.invalidateClientCache('attendance');
               return {
                 success: true,
+                serverNow: resultObj.server_now,
                 remoteIsOpen: true,
                 remoteStatusUpdatedAtMs: fallbackSession?.statusUpdatedAtMs || Date.now(),
                 mergedRecords:
@@ -8396,26 +8801,12 @@ export class SupabaseService {
           }
 
           if (!rpcErr && rpcData === null) {
-            // 0 rows matched in boolean SQL variant (e.g., session not yet in DB or closed) -> fall through to direct row check/upsert
             break;
           }
 
           if (rpcErr) {
             const errCode = String(rpcErr.code || '');
             const errMsg = String(rpcErr.message || '');
-            console.warn(
-              '[SupabaseService.syncStudentCheckInToCloud] atomic_student_checkin RPC fallback triggered:',
-              {
-                attempt: attempt + 1,
-                errorMessage: rpcErr.message,
-                errorCode: rpcErr.code,
-                errorDetails: rpcErr.details,
-                errorHint: rpcErr.hint,
-                data: rpcData,
-                params: rpcParams,
-              }
-            );
-            // Immediately switch to direct row merge update if RPC is missing or references a non-existent column like updated_at (42703)
             if (
               errCode === '42703' ||
               errCode === '42883' ||
@@ -8436,42 +8827,69 @@ export class SupabaseService {
         }
       }
 
-      // 2. Fallback: Direct attendance_sessions check / merge update / upsert if RPC is missing, returned not_found/null, or errored
+      // 2. Fallback: Direct attendance_sessions check / merge update / upsert if RPCs are not deployed yet
       const fallbackAttempts = maxAttempts;
       for (let attempt = 0; attempt < fallbackAttempts; attempt++) {
-        const { data: existingRow, error: fetchErr } = await supabase
+        const selectCols: string = this.attendanceAutoColsMissing
+          ? 'id,is_open,opened_by,records'
+          : 'id,is_open,opened_by,records,linked_post_id,opens_at,closes_at,auto_managed,manually_closed';
+        const initialRes = await supabase
           .from('attendance_sessions')
-          .select('id,is_open,opened_by,records')
+          .select(selectCols)
           .eq('id', sessionId)
           .maybeSingle();
+        let existingRow = initialRes.data as Record<string, unknown> | null;
+        let fetchErr = initialRes.error;
 
-        if (fetchErr) {
-          console.error('[SupabaseService.syncStudentCheckInToCloud] Fallback SELECT error:', {
-            attempt: attempt + 1,
-            errorMessage: fetchErr.message,
-            errorCode: fetchErr.code,
-            errorDetails: fetchErr.details,
-            sessionId,
-          });
+        if (fetchErr && !this.attendanceAutoColsMissing && String(fetchErr.code || '') === '42703') {
+          this.attendanceAutoColsMissing = true;
+          const retry = await supabase
+            .from('attendance_sessions')
+            .select('id,is_open,opened_by,records')
+            .eq('id', sessionId)
+            .maybeSingle();
+          existingRow = retry.data as Record<string, unknown> | null;
+          fetchErr = retry.error;
         }
 
         if (!fetchErr && existingRow) {
+          const rowObj = existingRow;
           const decodedRemote = decodeAttendanceOpenedBy(
-            existingRow.opened_by as string | null,
-            existingRow.is_open
+            rowObj.opened_by as string | null,
+            rowObj.is_open
           );
-          const remoteRecords =
-            existingRow.records && typeof existingRow.records === 'object'
-              ? (existingRow.records as Record<string, AttendanceRecord>)
-              : {};
-          const cleanRemoteRecords: Record<string, AttendanceRecord> = {};
-          for (const [k, v] of Object.entries(remoteRecords)) {
-            if (k !== '__session_meta__' && v && typeof v === 'object' && 'status' in v) {
-              cleanRemoteRecords[k] = v;
-            }
-          }
+          const extracted = extractAttendanceRowMetaAndRecords(rowObj);
+          const cleanRemoteRecords = extracted.cleanRecords;
 
-          if (!existingRow.is_open || !decodedRemote.isOpen) {
+          const evaluatedRemoteSession: AttendanceSession = {
+            ...fallbackSession,
+            isOpen: Boolean(rowObj.is_open) && decodedRemote.isOpen,
+            openedBy: decodedRemote.openedBy,
+            records: cleanRemoteRecords,
+            ...(extracted.linkedPostId !== undefined
+              ? { linkedPostId: extracted.linkedPostId }
+              : {}),
+            ...(extracted.opensAt !== undefined ? { opensAt: extracted.opensAt } : {}),
+            ...(extracted.closesAt !== undefined ? { closesAt: extracted.closesAt } : {}),
+            ...(extracted.autoManaged !== undefined
+              ? { autoManaged: extracted.autoManaged }
+              : {}),
+            ...(extracted.manuallyClosed !== undefined
+              ? { manuallyClosed: extracted.manuallyClosed }
+              : {}),
+          };
+
+          const lifecycle = computeAttendanceLifecycle(evaluatedRemoteSession);
+          if (lifecycle.isScheduled) {
+            return {
+              success: false,
+              notYetOpen: true,
+              remoteIsOpen: false,
+              remoteStatusUpdatedAtMs: decodedRemote.statusUpdatedAtMs || Date.now(),
+              mergedRecords: cleanRemoteRecords,
+            };
+          }
+          if (!lifecycle.isEffectivelyOpen) {
             return {
               success: false,
               closedRemotely: true,
@@ -8495,22 +8913,30 @@ export class SupabaseService {
           const nextRecords: Record<string, AttendanceRecord> = { ...accumulatedRecords };
           const preservedStatusMs =
             decodedRemote.statusUpdatedAtMs || fallbackSession.statusUpdatedAtMs || Date.now();
+          const encodedRecordsPayload = buildAttendanceRecordsPayload(
+            evaluatedRemoteSession,
+            nextRecords
+          );
           const encodedMarker = encodeAttendanceOpenedBy({
-            ...fallbackSession,
+            ...evaluatedRemoteSession,
             openedBy: decodedRemote.openedBy,
-            isOpen: true,
+            isOpen: evaluatedRemoteSession.autoManaged ? Boolean(rowObj.is_open) : true,
             statusUpdatedAtMs: preservedStatusMs,
             records: nextRecords,
           });
 
-          const { error: updateErr } = await supabase
+          let updQuery = supabase
             .from('attendance_sessions')
             .update({
-              records: nextRecords,
+              records: encodedRecordsPayload,
               opened_by: encodedMarker,
             })
-            .eq('id', sessionId)
-            .eq('is_open', true);
+            .eq('id', sessionId);
+          if (!evaluatedRemoteSession.autoManaged) {
+            updQuery = updQuery.eq('is_open', true);
+          }
+
+          const { error: updateErr } = await updQuery;
 
           if (!updateErr) {
             this.invalidateClientCache('attendance');
@@ -8520,21 +8946,14 @@ export class SupabaseService {
               remoteStatusUpdatedAtMs: preservedStatusMs,
               mergedRecords: nextRecords,
             };
-          } else {
-            console.error('[SupabaseService.syncStudentCheckInToCloud] Fallback UPDATE error:', {
-              attempt: attempt + 1,
-              errorMessage: updateErr.message,
-              errorCode: updateErr.code,
-              errorDetails: updateErr.details,
-              sessionId,
-            });
           }
         }
 
-        if (!fetchErr && !existingRow && fallbackSession && fallbackSession.isOpen) {
+        const fallbackLifecycle = computeAttendanceLifecycle(fallbackSession);
+        if (!fetchErr && !existingRow && fallbackSession && fallbackLifecycle.isEffectivelyOpen) {
           const sessionToCreate: AttendanceSession = {
             ...fallbackSession,
-            isOpen: true,
+            isOpen: fallbackSession.autoManaged ? Boolean(fallbackSession.isOpen) : true,
             records: accumulatedRecords,
           };
           const createdOk = await this.upsertAttendanceSession(sessionToCreate, {
@@ -8971,7 +9390,16 @@ export class SupabaseService {
         title: session.title,
         is_open: Boolean(session.isOpen),
         opened_by: encodeAttendanceOpenedBy(session),
-        records: session.records || {},
+        records: buildAttendanceRecordsPayload(session, session.records || {}),
+        ...(this.attendanceAutoColsMissing
+          ? {}
+          : {
+              linked_post_id: session.linkedPostId ?? null,
+              opens_at: session.opensAt ?? null,
+              closes_at: session.closesAt ?? null,
+              auto_managed: Boolean(session.autoManaged),
+              manually_closed: Boolean(session.manuallyClosed),
+            }),
       }));
       for (const batch of this.chunkArray(formattedAtt, 150)) {
         batchTasks.push(supabase.from('attendance_sessions').upsert(batch, { onConflict: 'id' }));
@@ -9436,12 +9864,27 @@ export class SupabaseService {
             s.opened_by as string | null,
             s.is_open
           );
-          const isOpen = Boolean(s.is_open) && decoded.isOpen;
-          const recs =
-            s.records && typeof s.records === 'object'
-              ? (s.records as Record<string, AttendanceRecord>)
-              : {};
-          const stuRec = recs[studentId];
+          const extracted = extractAttendanceRowMetaAndRecords(s as Record<string, unknown>);
+          const evalSess: AttendanceSession = {
+            id: String(s.id),
+            courseId: String(s.course_id || cId),
+            date: String(s.date || ''),
+            displayDate: String(s.display_date || s.date || ''),
+            title: String(s.title || 'Class Attendance'),
+            isOpen: Boolean(s.is_open) && decoded.isOpen,
+            openedBy: decoded.openedBy,
+            createdAt: String(s.created_at || ''),
+            records: extracted.cleanRecords,
+            ...(extracted.linkedPostId !== undefined ? { linkedPostId: extracted.linkedPostId } : {}),
+            ...(extracted.opensAt !== undefined ? { opensAt: extracted.opensAt } : {}),
+            ...(extracted.closesAt !== undefined ? { closesAt: extracted.closesAt } : {}),
+            ...(extracted.autoManaged !== undefined ? { autoManaged: extracted.autoManaged } : {}),
+            ...(extracted.manuallyClosed !== undefined
+              ? { manuallyClosed: extracted.manuallyClosed }
+              : {}),
+          };
+          const lifecycle = computeAttendanceLifecycle(evalSess);
+          const stuRec = extracted.cleanRecords[studentId];
 
           if (stuRec?.status === 'present' || stuRec?.status === 'late') {
             total++;
@@ -9452,7 +9895,7 @@ export class SupabaseService {
           } else if (stuRec?.status === 'absent') {
             total++;
             absent++;
-          } else if (!isOpen) {
+          } else if (!lifecycle.isEffectivelyOpen && !lifecycle.isScheduled) {
             total++;
             absent++;
           }
@@ -9463,7 +9906,9 @@ export class SupabaseService {
               date: String(s.date || ''),
               displayDate: String(s.display_date || s.date || ''),
               title: String(s.title || 'Class Attendance'),
-              status: stuRec?.status || (isOpen ? 'open' : 'absent'),
+              status:
+                stuRec?.status ||
+                (lifecycle.isScheduled ? 'scheduled' : lifecycle.isEffectivelyOpen ? 'open' : 'absent'),
               checkedInAt: stuRec?.checkedInAt || null,
             });
           }

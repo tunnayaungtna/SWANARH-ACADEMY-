@@ -2,6 +2,15 @@ import React, { useState, useEffect, useRef } from 'react';
 import { CoursePost, User, Attachment } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
 import { formatFileSize, getFileTypeCategory } from '../utils/fileHelpers';
+import { AutoAttendanceSchedulePanel } from './AutoAttendanceSchedulePanel';
+import {
+  DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES,
+  addMinutesToUtcIso,
+  getDefaultMmtStartInputs,
+  getDurationMinutesBetween,
+  mmtDateTimeToUtcIso,
+  utcIsoToMmtParts,
+} from '../utils/attendanceSchedule';
 import {
   X,
   Pin,
@@ -46,6 +55,15 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<'title' | 'content' | null>(null);
 
+  // Optional Auto-Attendance (MMT) scheduling state
+  const [autoAttEnabled, setAutoAttEnabled] = useState(false);
+  const [autoAttDateMmt, setAutoAttDateMmt] = useState('');
+  const [autoAttTimeMmt, setAutoAttTimeMmt] = useState('');
+  const [autoAttDurationMinutes, setAutoAttDurationMinutes] = useState<number>(
+    DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES
+  );
+  const [hasLinkedSession, setHasLinkedSession] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const contentTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -74,6 +92,37 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
       }
       setAttachments(post.attachments || []);
       setErrorMsg(null);
+
+      // Prefill linked Auto-Attendance session (if any) in strict MMT
+      const linked = ClassroomDB.getAttendanceSessionByPostId(post.id);
+      if (linked && linked.autoManaged && linked.opensAt) {
+        const parts = utcIsoToMmtParts(linked.opensAt);
+        const defaults = getDefaultMmtStartInputs();
+        setHasLinkedSession(true);
+        setAutoAttEnabled(!linked.manuallyClosed);
+        setAutoAttDateMmt(parts?.date || defaults.date);
+        setAutoAttTimeMmt(parts?.time || defaults.time);
+        setAutoAttDurationMinutes(
+          getDurationMinutesBetween(linked.opensAt, linked.closesAt || undefined)
+        );
+      } else if (post.autoAttendance?.enabled && post.autoAttendance.opensAt) {
+        const parts = utcIsoToMmtParts(post.autoAttendance.opensAt);
+        const defaults = getDefaultMmtStartInputs();
+        setHasLinkedSession(Boolean(linked));
+        setAutoAttEnabled(true);
+        setAutoAttDateMmt(parts?.date || defaults.date);
+        setAutoAttTimeMmt(parts?.time || defaults.time);
+        setAutoAttDurationMinutes(
+          post.autoAttendance.durationMinutes || DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES
+        );
+      } else {
+        const defaults = getDefaultMmtStartInputs();
+        setHasLinkedSession(Boolean(linked));
+        setAutoAttEnabled(false);
+        setAutoAttDateMmt(defaults.date);
+        setAutoAttTimeMmt(defaults.time);
+        setAutoAttDurationMinutes(DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES);
+      }
     }
   }, [post, isOpen]);
 
@@ -141,6 +190,19 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
       return;
     }
 
+    let autoOpensAtIso: string | undefined;
+    let autoClosesAtIso: string | undefined;
+    if (autoAttEnabled) {
+      const parsedOpens = mmtDateTimeToUtcIso(autoAttDateMmt, autoAttTimeMmt);
+      if (!parsedOpens) {
+        setErrorMsg('ကျေးဇူးပြု၍ Auto-Attendance စတင်မည့် MMT နေ့စွဲနှင့် အချိန်ကို မှန်ကန်စွာ ရွေးချယ်ပေးပါ။');
+        return;
+      }
+      autoOpensAtIso = parsedOpens;
+      autoClosesAtIso =
+        addMinutesToUtcIso(parsedOpens, autoAttDurationMinutes) || undefined;
+    }
+
     const updates: Partial<CoursePost> = {
       title: title.trim(),
       content: content.trim(),
@@ -148,6 +210,15 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
       isPinned,
       attachments: attachments.length > 0 ? attachments : undefined,
       zoomMeeting: undefined,
+      autoAttendance:
+        autoAttEnabled && autoOpensAtIso && autoClosesAtIso
+          ? {
+              enabled: true,
+              opensAt: autoOpensAtIso,
+              closesAt: autoClosesAtIso,
+              durationMinutes: autoAttDurationMinutes,
+            }
+          : undefined,
     };
 
     // If pin status changed
@@ -183,6 +254,19 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
     if (res.error) {
       setErrorMsg(res.error);
       return;
+    }
+
+    // Sync linked auto-attendance session IN PLACE (updates existing row, zero duplicates)
+    if (res.post && (autoAttEnabled || hasLinkedSession)) {
+      ClassroomDB.syncAutoAttendanceForPost(
+        res.post,
+        {
+          enabled: autoAttEnabled,
+          opensAtIso: autoOpensAtIso,
+          durationMinutes: autoAttDurationMinutes,
+        },
+        currentUser
+      );
     }
 
     onSaved();
@@ -402,6 +486,20 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
               required
             />
           </div>
+
+          {/* Optional MMT Auto-Open Attendance (Zoom / Class Schedule) */}
+          <AutoAttendanceSchedulePanel
+            enabled={autoAttEnabled}
+            onToggle={setAutoAttEnabled}
+            startDateMmt={autoAttDateMmt}
+            onChangeStartDateMmt={setAutoAttDateMmt}
+            startTimeMmt={autoAttTimeMmt}
+            onChangeStartTimeMmt={setAutoAttTimeMmt}
+            durationMinutes={autoAttDurationMinutes}
+            onChangeDurationMinutes={setAutoAttDurationMinutes}
+            postTextForZoomDetection={`${title}\n${content}`}
+            isEditingLinkedSession={hasLinkedSession}
+          />
 
           {/* Pin Post Control (Up to 3 pinned posts) */}
           <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 flex items-center justify-between gap-3">

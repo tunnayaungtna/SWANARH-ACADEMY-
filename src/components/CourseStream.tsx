@@ -12,6 +12,17 @@ import { useBackHandler } from '../utils/backNavigation';
 import { formatFileSize, getFileTypeCategory } from '../utils/fileHelpers';
 import { renderTextWithLinks } from '../utils/linkify';
 import { ClassroomDB } from '../services/storage';
+import { SupabaseService } from '../services/supabase';
+import { AutoAttendanceSchedulePanel } from './AutoAttendanceSchedulePanel';
+import { AutoAttendanceStatusBar } from './AutoAttendanceStatusBar';
+import {
+  DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES,
+  addMinutesToUtcIso,
+  computeAttendanceLifecycle,
+  getDefaultMmtStartInputs,
+  getServerSyncedNowMs,
+  mmtDateTimeToUtcIso,
+} from '../utils/attendanceSchedule';
 import { resolveAvatarUrl, DEFAULT_AVATAR_SVG } from '../data/presetAvatars';
 import {
   MessageSquare,
@@ -84,6 +95,14 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
   const [scheduledDateTime, setScheduledDateTime] = useState('');
   const [pinUponPublish, setPinUponPublish] = useState(false);
   const [isSubmittingPost, setIsSubmittingPost] = useState(false);
+
+  // Optional Auto-Attendance (MMT) scheduling state — OFF by default so regular posts are unaffected
+  const [autoAttEnabled, setAutoAttEnabled] = useState(false);
+  const [autoAttDateMmt, setAutoAttDateMmt] = useState(() => getDefaultMmtStartInputs().date);
+  const [autoAttTimeMmt, setAutoAttTimeMmt] = useState(() => getDefaultMmtStartInputs().time);
+  const [autoAttDurationMinutes, setAutoAttDurationMinutes] = useState<number>(
+    DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES
+  );
 
   // Any-file upload attachments state
   const [attachedFiles, setAttachedFiles] = useState<Attachment[]>([]);
@@ -173,24 +192,65 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
     [posts]
   );
   const [streamAttTick, setStreamAttTick] = useState(0);
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => getServerSyncedNowMs());
+
+  // Sync server clock once and tick every 15 seconds so Scheduled -> Open -> Auto-Closed transitions happen live
+  useEffect(() => {
+    let active = true;
+    SupabaseService.syncServerClockFromCloud().then(() => {
+      if (active) setLiveNowMs(getServerSyncedNowMs());
+    });
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setLiveNowMs(getServerSyncedNowMs());
+      }
+    }, 15_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [course.id]);
+
+  const allCourseAttendanceSessions = useMemo(
+    () => ClassroomDB.getAttendanceSessions(course.id),
+    [course.id, posts.length, streamAttTick, liveNowMs]
+  );
+
+  const attendanceByPostIdMap = useMemo(() => {
+    const map = new Map<string, (typeof allCourseAttendanceSessions)[number]>();
+    allCourseAttendanceSessions.forEach((s) => {
+      if (s.linkedPostId) {
+        map.set(s.linkedPostId, s);
+      }
+    });
+    return map;
+  }, [allCourseAttendanceSessions]);
+
   const openAttendanceSessions = useMemo(
     () =>
-      ClassroomDB.getAttendanceSessions(course.id).filter((s) => Boolean(s.isOpen)),
-    [course.id, posts.length, streamAttTick]
+      allCourseAttendanceSessions.filter(
+        (s) => computeAttendanceLifecycle(s, liveNowMs).isEffectivelyOpen
+      ),
+    [allCourseAttendanceSessions, liveNowMs]
   );
   const [editingStreamAttIds, setEditingStreamAttIds] = useState<Record<string, boolean>>({});
 
   // Immediately update student check-in UI & notify student when Admin/Co-Admin opens or closes attendance remotely
   useEffect(() => {
     const handleRemoteAttendanceClosed = (ev: Event) => {
-      const detail = (ev as CustomEvent)?.detail as { courseId?: string } | undefined;
+      const detail = (ev as CustomEvent)?.detail as
+        | { courseId?: string; notYetOpen?: boolean }
+        | undefined;
       if (detail?.courseId && detail.courseId !== course.id) return;
       setEditingStreamAttIds({});
       setSuccessToast(null);
       setRateLimitError(
-        '🔒 ဆရာ (Admin / Co-Admin) မှ Attendance ပိတ်လိုက်ပြီဖြစ်သောကြောင့် နှိပ်၍ မရနိုင်တော့ပါ။'
+        detail?.notYetOpen
+          ? '⏳ Attendance ဖွင့်ချိန် မရောက်သေးပါ။ သတ်မှတ်ထားသော MMT ဖွင့်ချိန်ရောက်မှသာ နှိပ်နိုင်ပါသည်။'
+          : '🔒 Attendance ပိတ်သွားပြီဖြစ်သောကြောင့် နှိပ်၍ မရနိုင်တော့ပါ။'
       );
       setTimeout(() => setRateLimitError(null), 4500);
+      setLiveNowMs(getServerSyncedNowMs());
       setStreamAttTick((t) => t + 1);
       onRefresh();
     };
@@ -243,6 +303,28 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
         '🔒 Attendance ပိတ်လိုက်ပါပြီ! ကျောင်းသားအကောင့်များ အားလုံးတွင် Attendance နှိပ်၍ မရတော့ပါ။'
       );
       setTimeout(() => setSuccessToast(null), 3500);
+      setStreamAttTick((t) => t + 1);
+      onRefresh();
+    }
+  };
+
+  const handleCloseAutoSessionNow = (sess: { id: string; title: string }) => {
+    const res = ClassroomDB.closeAutoAttendanceNow(sess.id, currentUser);
+    if (res) {
+      setSuccessToast(`🔒 "${sess.title}" အတွက် Attendance ကို ချက်ချင်းပိတ်သိမ်းပြီးပါပြီ။`);
+      setTimeout(() => setSuccessToast(null), 3500);
+      setStreamAttTick((t) => t + 1);
+      onRefresh();
+    }
+  };
+
+  const handleExtendAutoSession30m = (sess: { id: string; title: string }) => {
+    const res = ClassroomDB.extendAutoAttendance(sess.id, 30, currentUser);
+    if (res) {
+      setSuccessToast(`⏱️ "${sess.title}" Attendance ပိတ်ချိန်ကို +30 မိနစ် ထပ်တိုးပေးပြီးပါပြီ!`);
+      setTimeout(() => setSuccessToast(null), 3500);
+      setLiveNowMs(getServerSyncedNowMs());
+      setStreamAttTick((t) => t + 1);
       onRefresh();
     }
   };
@@ -399,6 +481,21 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
       return;
     }
 
+    let autoOpensAtIso: string | undefined;
+    let autoClosesAtIso: string | undefined;
+    if (isInstructor && autoAttEnabled) {
+      const parsedOpens = mmtDateTimeToUtcIso(autoAttDateMmt, autoAttTimeMmt);
+      if (!parsedOpens) {
+        setRateLimitError(
+          'ကျေးဇူးပြု၍ Auto-Attendance စတင်မည့် Myanmar Time (MMT) နေ့စွဲနှင့် အချိန်ကို မှန်ကန်စွာ ရွေးချယ်ပေးပါ။'
+        );
+        setTimeout(() => setRateLimitError(null), 4000);
+        return;
+      }
+      autoOpensAtIso = parsedOpens;
+      autoClosesAtIso = addMinutesToUtcIso(parsedOpens, autoAttDurationMinutes) || undefined;
+    }
+
     setIsSubmittingPost(true);
     try {
       let scheduledFor: string | undefined = undefined;
@@ -433,6 +530,16 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
           isPinned: pinUponPublish,
           pinOrder: pinUponPublish ? currentPinnedCount + 1 : undefined,
           pinnedAt: pinUponPublish ? new Date().toISOString() : undefined,
+          ...(isInstructor && autoAttEnabled && autoOpensAtIso && autoClosesAtIso
+            ? {
+                autoAttendance: {
+                  enabled: true,
+                  opensAt: autoOpensAtIso,
+                  closesAt: autoClosesAtIso,
+                  durationMinutes: autoAttDurationMinutes,
+                },
+              }
+            : {}),
         },
         currentUser
       );
@@ -443,23 +550,43 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
         return;
       }
 
+      // If Auto-Open Attendance was enabled, create the linked MMT auto-managed session
+      if (res.post && isInstructor && autoAttEnabled && autoOpensAtIso) {
+        ClassroomDB.syncAutoAttendanceForPost(
+          res.post,
+          {
+            enabled: true,
+            opensAtIso: autoOpensAtIso,
+            durationMinutes: autoAttDurationMinutes,
+          },
+          currentUser
+        );
+      }
+
       // Reset composer
+      const nextDefaults = getDefaultMmtStartInputs();
       setPostTitle('');
       setPostContent('');
       setAttachedFiles([]);
       setPublishMode('now');
       setScheduledDateTime('');
       setPinUponPublish(false);
+      setAutoAttEnabled(false);
+      setAutoAttDateMmt(nextDefaults.date);
+      setAutoAttTimeMmt(nextDefaults.time);
+      setAutoAttDurationMinutes(DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES);
       setIsComposing(false);
 
       const notifiedCount = res.notifiedCount ?? course.enrolledStudentIds.length;
       setSuccessToast(
         publishMode === 'schedule'
           ? `Post အား ${scheduledForDisplay} တွင် တင်ရန် အချိန်သတ်မှတ်ပြီးပါပြီ! (သတ်မှတ်ချိန်ရောက်ပါက ကျောင်းသား ${course.enrolledStudentIds.length} ဦးထံ Notification ပို့ပေးပါမည်)`
+          : autoAttEnabled
+          ? `🔔 Post တင်ပြီး Auto-Open Attendance (MMT) ချိတ်ဆက်သတ်မှတ်ပြီးပါပြီ!`
           : `🔔 Post အား Stream ထိပ်ဆုံးသို့ တင်ပြီး "${course.code}" အတန်းရှိ ကျောင်းသား (${notifiedCount}) ဦးအားလုံးထံ Notification ပေးပို့ပြီးပါပြီ!`
       );
       setTimeout(() => setSuccessToast(null), 4200);
-
+      setStreamAttTick((t) => t + 1);
       onRefresh();
     } finally {
       setTimeout(() => setIsSubmittingPost(false), 400);
@@ -1469,6 +1596,21 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
                 />
               </div>
 
+              {/* Optional MMT Auto-Open Attendance Toggle (Admin & Co-Admin, OFF by default) */}
+              {isInstructor && (
+                <AutoAttendanceSchedulePanel
+                  enabled={autoAttEnabled}
+                  onToggle={setAutoAttEnabled}
+                  startDateMmt={autoAttDateMmt}
+                  onChangeStartDateMmt={setAutoAttDateMmt}
+                  startTimeMmt={autoAttTimeMmt}
+                  onChangeStartTimeMmt={setAutoAttTimeMmt}
+                  durationMinutes={autoAttDurationMinutes}
+                  onChangeDurationMinutes={setAutoAttDurationMinutes}
+                  postTextForZoomDetection={`${postTitle}\n${postContent}`}
+                />
+              )}
+
               {/* Google Classroom Attachment Toolbar with Add File Symbol */}
               <div
                 onDragOver={handleDragOver}
@@ -2021,6 +2163,28 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
                         />
                       </div>
                     )}
+                    {/* Linked Auto-Open Attendance Live Status Strip (Zoom link above remains clickable always) */}
+                    {(() => {
+                      const linkedSession = attendanceByPostIdMap.get(post.id);
+                      if (!linkedSession || !linkedSession.autoManaged) return null;
+                      return (
+                        <div className="mt-3">
+                          <AutoAttendanceStatusBar
+                            session={linkedSession}
+                            currentUser={currentUser}
+                            isInstructor={isInstructor}
+                            nowMs={liveNowMs}
+                            enrolledCount={course.enrolledStudentIds.length}
+                            onStudentCheckIn={(sessId, status) =>
+                              handleStreamStudentAttendance(sessId, status)
+                            }
+                            onCloseNow={handleCloseAutoSessionNow}
+                            onExtend30m={handleExtendAutoSession30m}
+                            onOpenAttendanceTab={onOpenAttendance}
+                          />
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

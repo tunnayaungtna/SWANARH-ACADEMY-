@@ -9,6 +9,11 @@ import {
 } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
 import { SupabaseService } from '../services/supabase';
+import { AutoAttendanceStatusBar } from './AutoAttendanceStatusBar';
+import {
+  computeAttendanceLifecycle,
+  getServerSyncedNowMs,
+} from '../utils/attendanceSchedule';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -88,6 +93,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
 
   const [, setAttendanceTick] = useState(0);
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => getServerSyncedNowMs());
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [lastSyncedLabel, setLastSyncedLabel] = useState<string>(() =>
     new Date().toLocaleTimeString('en-US', {
@@ -154,12 +160,17 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     };
     const handleRemoteClosed = (ev: Event) => {
       if (!mounted) return;
-      const detail = (ev as CustomEvent)?.detail as { courseId?: string } | undefined;
+      const detail = (ev as CustomEvent)?.detail as
+        | { courseId?: string; notYetOpen?: boolean }
+        | undefined;
       if (detail?.courseId && detail.courseId !== course.id) return;
       setEditingStudentSessionIds({});
       updateSyncedTimestamp();
+      setLiveNowMs(getServerSyncedNowMs());
       showToast(
-        '🔒 ဆရာ (Admin / Co-Admin) မှ Attendance ပိတ်လိုက်ပြီဖြစ်သောကြောင့် နှိပ်၍ မရနိုင်တော့ပါ။'
+        detail?.notYetOpen
+          ? '⏳ Attendance ဖွင့်ချိန် မရောက်သေးပါ။ သတ်မှတ်ထားသော MMT ဖွင့်ချိန်ရောက်မှသာ နှိပ်နိုင်ပါသည်။'
+          : '🔒 Attendance ပိတ်သွားပြီဖြစ်သောကြောင့် နှိပ်၍ မရနိုင်တော့ပါ။'
       );
       setAttendanceTick((t) => t + 1);
       onRefresh();
@@ -178,6 +189,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     const handleRealtimeAttendanceUpdate = () => {
       if (!mounted) return;
       updateSyncedTimestamp();
+      setLiveNowMs(getServerSyncedNowMs());
       setAttendanceTick((t) => t + 1);
       onRefresh();
     };
@@ -193,14 +205,25 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     };
     const handleCheckInSyncState = () => {
       if (!mounted) return;
+      setLiveNowMs(getServerSyncedNowMs());
       setAttendanceTick((t) => t + 1);
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
+        setLiveNowMs(getServerSyncedNowMs());
         syncNow(true);
       }
     };
     syncNow(true);
+    SupabaseService.syncServerClockFromCloud().then(() => {
+      if (mounted) setLiveNowMs(getServerSyncedNowMs());
+    });
+    // Live 15-second tick so Scheduled -> Open -> Auto-Closed transitions automatically in real time
+    const liveClockTimer = setInterval(() => {
+      if (mounted && document.visibilityState === 'visible') {
+        setLiveNowMs(getServerSyncedNowMs());
+      }
+    }, 15_000);
     // Gentle staggered auto-refresh every 45–60 seconds (with random 1–5s jitter) ONLY while inside the Attendance tab
     let staggeredTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleNextAttendanceRefresh = () => {
@@ -225,6 +248,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       mounted = false;
+      clearInterval(liveClockTimer);
       if (staggeredTimer) clearTimeout(staggeredTimer);
       window.removeEventListener('attendance-closed-remotely', handleRemoteClosed);
       window.removeEventListener('attendance-opened-remotely', handleRemoteOpened);
@@ -236,8 +260,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     };
   }, [course.id, isInstructor]);
 
-  // Open sessions where student can self check-in
-  const openSessions = sessions.filter((s) => s.isOpen);
+  // Open & Scheduled sessions evaluated with server-synced clock (supports both Manual & Auto-Managed MMT sessions)
+  const openSessions = sessions.filter(
+    (s) => computeAttendanceLifecycle(s, liveNowMs).isEffectivelyOpen
+  );
+  const scheduledAutoSessions = sessions.filter(
+    (s) => computeAttendanceLifecycle(s, liveNowMs).isScheduled
+  );
 
   // Automatically switch selectedSessionId to the active open session (e.g., 13th opened on another device)
   // or to the newest session when remote sessions arrive from Supabase
@@ -254,7 +283,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   // Prioritize any currently OPEN session if selectedSessionId is not set or no longer exists
   const activeSession: AttendanceSession | undefined =
     sessions.find((s) => s.id === selectedSessionId) ||
-    sessions.find((s) => s.isOpen) ||
+    openSessions[0] ||
     sessions[0];
 
   // Enrolled students list (includes any student who checked into a session for this course)
@@ -335,6 +364,37 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       showToast(
         '🔒 ဖွင့်ထားသော Attendance အားလုံးကို ပိတ်လိုက်ပါပြီ! ကျောင်းသားအကောင့်များ အားလုံးတွင် နှိပ်၍ မရတော့ပါ။'
       );
+      setAttendanceTick((t) => t + 1);
+      onRefresh();
+    }
+  };
+
+  const handleCloseAutoSessionNow = (session: AttendanceSession) => {
+    const check = ClassroomDB.checkCanToggleAttendanceSession(session.id);
+    if (!check.allowed) {
+      const msg =
+        check.error ||
+        '⚠️ ဤနေ့အတွက် ကျောင်းသားခွင့်တိုင်စာကို Approve သို့မဟုတ် Reject မလုပ်ရသေးသောကြောင့် Attendance ပိတ်ခွင့် မရသေးပါ။';
+      setBlockedLeaveAlert(msg);
+      showToast(msg);
+      return;
+    }
+    setBlockedLeaveAlert(null);
+    const updated = ClassroomDB.closeAutoAttendanceNow(session.id, currentUser);
+    if (updated) {
+      showToast(`🔒 "${session.title}" Attendance ကို ချက်ချင်းပိတ်သိမ်းပြီးပါပြီ။`);
+      setLiveNowMs(getServerSyncedNowMs());
+      setAttendanceTick((t) => t + 1);
+      onRefresh();
+    }
+  };
+
+  const handleExtendAutoSession30m = (session: AttendanceSession) => {
+    const updated = ClassroomDB.extendAutoAttendance(session.id, 30, currentUser);
+    if (updated) {
+      showToast(`⏱️ "${session.title}" Attendance ပိတ်ချိန်ကို +30 မိနစ် ထပ်တိုးပေးပြီးပါပြီ!`);
+      setLiveNowMs(getServerSyncedNowMs());
+      setAttendanceTick((t) => t + 1);
       onRefresh();
     }
   };
@@ -582,7 +642,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     onRefresh();
   };
 
-  const renderStatusBadge = (status?: AttendanceStatus, isOpenSession?: boolean) => {
+  const renderStatusBadge = (
+    status?: AttendanceStatus,
+    isOpenSession?: boolean,
+    isScheduledSession?: boolean
+  ) => {
     switch (status) {
       case 'present':
         return (
@@ -606,6 +670,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           </span>
         );
       default:
+        if (isScheduledSession) {
+          return (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
+              <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+              Scheduled (မဖွင့်သေး)
+            </span>
+          );
+        }
         if (isOpenSession) {
           return (
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
@@ -824,7 +896,21 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             )}
                           </div>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                            ဆရာ {sess.openedBy} မှ Attendance ဖွင့်ပေးထားပါသည်။ ခွင့်တိုင်လိုပါက <strong>"သီးသန့်စာ"</strong> Tab မှ ခွင့်တိုင်ကြားပြီး ဆရာ Approve ပေးသည့်အခါ အလိုအလျောက် Excused (ခွင့်) ဖြစ်သွားပါမည်။
+                            {(() => {
+                              const lc = computeAttendanceLifecycle(sess, liveNowMs);
+                              if (lc.isAutoManaged) {
+                                return (
+                                  <span className="font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                                    🟢 Attendance ဖွင့်ထားသည် (ပိတ်ချိန်: {lc.closesAtMmt})
+                                  </span>
+                                );
+                              }
+                              return (
+                                <>
+                                  ဆရာ {sess.openedBy} မှ Attendance ဖွင့်ပေးထားပါသည်။ ခွင့်တိုင်လိုပါက <strong>"သီးသန့်စာ"</strong> Tab မှ ခွင့်တိုင်ကြားပြီး ဆရာ Approve ပေးသည့်အခါ အလိုအလျောက် Excused (ခွင့်) ဖြစ်သွားပါမည်။
+                                </>
+                              );
+                            })()}
                           </p>
                           {myPendingLeave && (
                             <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-100/90 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300">
@@ -982,6 +1068,25 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </div>
           )}
 
+          {/* Upcoming Scheduled Auto-Attendance Sessions (MMT) */}
+          {scheduledAutoSessions.length > 0 && (
+            <div className="space-y-2.5">
+              {scheduledAutoSessions.map((schedSess) => (
+                <div key={schedSess.id} className="space-y-1">
+                  <div className="px-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    {schedSess.title}
+                  </div>
+                  <AutoAttendanceStatusBar
+                    session={schedSess}
+                    currentUser={currentUser}
+                    isInstructor={false}
+                    nowMs={liveNowMs}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Student Session-by-Session History */}
           <div className="neu-card rounded-3xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200/50 dark:border-slate-800 flex items-center justify-between">
@@ -1003,43 +1108,61 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   const myRec = ClassroomDB.getStudentAttendanceRecord(sess, currentUser);
                   const isInstructorApprovedExcused =
                     myRec?.status === 'excused' && myRec?.checkedInBy === 'instructor';
+                  const lc = computeAttendanceLifecycle(sess, liveNowMs);
                   return (
                     <div
                       key={sess.id}
                       className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                     >
-                      <div>
+                      <div className="space-y-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-xs font-mono font-semibold text-indigo-600 dark:text-indigo-400">
                             {sess.displayDate}
                           </span>
-                          {sess.isOpen ? (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                              🟢 Open Now
+                          {lc.state === 'open' ? (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 tabular-nums">
+                              {lc.isAutoManaged
+                                ? `🟢 ဖွင့်ထားသည် (ပိတ်ချိန်: ${lc.closesAtMmt})`
+                                : '🟢 Open Now'}
+                            </span>
+                          ) : lc.state === 'scheduled' ? (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 tabular-nums">
+                              ⏳ {lc.opensAtMmt} တွင် ဖွင့်ပါမည်
                             </span>
                           ) : (
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                              🔒 ပိတ်ထားပြီ (Closed)
+                              {lc.isAutoManaged && !lc.isManuallyClosed
+                                ? '🔒 Attendance အလိုအလျောက် ပိတ်သွားပါပြီ'
+                                : '🔒 ပိတ်ထားပြီ (Closed)'}
                             </span>
                           )}
                           <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
                             {sess.title}
                           </span>
                         </div>
+                        {lc.isAutoManaged && lc.opensAtMmt && lc.closesAtMmt && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {lc.state === 'scheduled'
+                              ? `⏳ ${lc.opensAtMmt} တွင် Attendance အလိုအလျောက် ဖွင့်ပါမည်`
+                              : lc.state === 'open'
+                              ? `🟢 Attendance ဖွင့်ထားသည် (ပိတ်ချိန်: ${lc.closesAtMmt})`
+                              : `🔒 ${lc.opensShortMmt} → ${lc.closesShortMmt}`}
+                          </div>
+                        )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-                        {sess.isOpen && !myRec && (
+                      <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+                        {lc.isEffectivelyOpen && !myRec && (
                           <button
                             type="button"
                             onClick={() => handleStudentCheckIn(sess.id, 'present')}
                             className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5"
                           >
                             <Hand className="w-3.5 h-3.5" />
-                            <span>Present (တက်ရောက်သည်)</span>
+                            <span>Attendance မှတ်မည် (Check In)</span>
                           </button>
                         )}
-                        {sess.isOpen && myRec && !isInstructorApprovedExcused && (
+                        {lc.isEffectivelyOpen && myRec && !isInstructorApprovedExcused && (
                           <div className="flex flex-wrap items-center gap-1.5">
                             {myRec.status !== 'present' && (
                               <button
@@ -1070,7 +1193,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             </button>
                           </div>
                         )}
-                        {renderStatusBadge(myRec?.status, sess.isOpen)}
+                        {renderStatusBadge(myRec?.status, lc.isEffectivelyOpen, lc.isScheduled)}
                       </div>
                     </div>
                   );
@@ -1381,36 +1504,71 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         }}
                         className="px-3 py-1.5 text-xs font-semibold neu-input rounded-xl text-slate-900 dark:text-slate-100"
                       >
-                        {sessions.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.displayDate} — {s.title} {s.isOpen ? '(🟢 OPEN)' : '(🔒 Closed)'}
-                          </option>
-                        ))}
+                        {sessions.map((s) => {
+                          const lc = computeAttendanceLifecycle(s, liveNowMs);
+                          const statusTag =
+                            lc.state === 'open'
+                              ? '(🟢 OPEN)'
+                              : lc.state === 'scheduled'
+                              ? '(⏳ Scheduled)'
+                              : lc.isAutoManaged && !lc.isManuallyClosed
+                              ? '(🔒 Auto-Closed)'
+                              : '(🔒 Closed)';
+                          return (
+                            <option key={s.id} value={s.id}>
+                              {s.displayDate} — {s.title} {statusTag}
+                            </option>
+                          );
+                        })}
                       </select>
 
                       {activeSession && (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleOpen(activeSession)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1 cursor-pointer ${
-                              activeSession.isOpen
-                                ? 'bg-rose-600 hover:bg-rose-700 border-rose-600 text-white shadow-xs'
-                                : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-xs'
-                            }`}
-                          >
-                            {activeSession.isOpen ? (
-                              <>
-                                <Lock className="w-3.5 h-3.5" />
-                                <span>🔒 Attendance ပိတ်မည်</span>
-                              </>
-                            ) : (
-                              <>
-                                <Unlock className="w-3.5 h-3.5" />
-                                <span>🔓 Attendance ပြန်ဖွင့်မည်</span>
-                              </>
-                            )}
-                          </button>
+                          {activeSession.autoManaged ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleExtendAutoSession30m(activeSession)}
+                                className="px-3 py-1.5 rounded-xl text-xs font-bold border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 transition-all flex items-center gap-1 cursor-pointer"
+                                title="အချိန် +30 မိနစ် ထပ်တိုးမည်"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>+30m Extend</span>
+                              </button>
+                              {computeAttendanceLifecycle(activeSession, liveNowMs).state !== 'closed' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCloseAutoSessionNow(activeSession)}
+                                  className="px-3 py-1.5 rounded-xl text-xs font-bold border border-rose-600 bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition-all flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Lock className="w-3.5 h-3.5" />
+                                  <span>Close Now</span>
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleOpen(activeSession)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1 cursor-pointer ${
+                                activeSession.isOpen
+                                  ? 'bg-rose-600 hover:bg-rose-700 border-rose-600 text-white shadow-xs'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-xs'
+                              }`}
+                            >
+                              {activeSession.isOpen ? (
+                                <>
+                                  <Lock className="w-3.5 h-3.5" />
+                                  <span>🔒 Attendance ပိတ်မည်</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Unlock className="w-3.5 h-3.5" />
+                                  <span>🔓 Attendance ပြန်ဖွင့်မည်</span>
+                                </>
+                              )}
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -1443,6 +1601,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Synchronized MMT Auto-Schedule Status Banner when selected session is auto-managed */}
+                {activeSession?.autoManaged && (
+                  <div className="px-3.5 sm:px-4 pt-3">
+                    <AutoAttendanceStatusBar
+                      session={activeSession}
+                      currentUser={currentUser}
+                      isInstructor={true}
+                      nowMs={liveNowMs}
+                      enrolledCount={enrolledStudents.length}
+                      onCloseNow={handleCloseAutoSessionNow}
+                      onExtend30m={handleExtendAutoSession30m}
+                      compact
+                    />
+                  </div>
+                )}
 
                 {!activeSession ? (
                   <div className="p-8 text-center text-xs text-slate-500">
