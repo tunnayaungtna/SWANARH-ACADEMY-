@@ -767,30 +767,30 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
   }, [quizzes, refreshTick]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* Phase 4 Exam Submission Network Sync Status Banner (Saving submission... / Retry) */}
       {activeSubmissionSyncNotices.map(({ quiz: qItem, sync }) => (
         <div
           key={`sync-banner-${qItem.id}`}
-          className={`rounded-2xl p-3.5 sm:p-4 border-2 flex flex-wrap items-center justify-between gap-3 shadow-sm ${
+          className={`rounded-2xl px-4 py-3.5 border flex flex-wrap items-center justify-between gap-3 shadow-xs ${
             sync.status === 'saving'
-              ? 'bg-amber-50 dark:bg-amber-950/70 border-amber-400 text-amber-950 dark:text-amber-100'
-              : 'bg-rose-50 dark:bg-rose-950/80 border-rose-500 text-rose-950 dark:text-rose-100'
+              ? 'bg-amber-50/90 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100'
+              : 'bg-rose-50/90 dark:bg-rose-950/70 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-100'
           }`}
         >
-          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-extrabold">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-semibold">
             {sync.status === 'saving' ? (
               <>
-                <RefreshCw className="w-4 h-4 animate-spin text-amber-600 shrink-0" />
+                <RefreshCw className="w-4 h-4 animate-spin text-amber-600 dark:text-amber-400 shrink-0" />
                 <span>
-                  ⏳ Saving submission... ({qItem.title} အဖြေလွှာကို Server သို့ ပေးပို့သိမ်းဆည်းနေပါသည်...)
+                  Saving submission... ({qItem.title} အဖြေလွှာကို Server သို့ ပေးပို့သိမ်းဆည်းနေပါသည်)
                 </span>
               </>
             ) : (
               <>
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
                 <span>
-                  ⚠️ {sync.error || 'အဖြေလွှာ ပေးပို့ရာတွင် အင်တာနက်လိုင်း နှေးကွေးနေပါသည်။ Retry နှိပ်၍ ပြန်ပို့ပေးပါ။'}
+                  {sync.error || 'အဖြေလွှာ ပေးပို့ရာတွင် အင်တာနက်လိုင်း နှေးကွေးနေပါသည်။ Retry နှိပ်၍ ပြန်ပို့ပေးပါ။'}
                 </span>
               </>
             )}
@@ -801,7 +801,7 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
               onClick={() => {
                 void ClassroomDB.retryQuizSubmissionSync(qItem.id, currentUser.id);
               }}
-              className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shrink-0"
+              className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Retry (ပြန်ပို့မည်)</span>
@@ -810,29 +810,27 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
         </div>
       ))}
 
-      {/* Top Header & Summary Banner */}
-      <div className="neu-card rounded-3xl p-4 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <div className="w-9 h-9 rounded-2xl bg-indigo-600/10 dark:bg-indigo-400/10 border border-indigo-500/20 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
-                <FileQuestion className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
-                  Exam Room (စာမေးပွဲခန်း နှင့် လေ့ကျင့်ခန်း)
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  မြန်မာ စံတော်ချိန် (MMT - UTC+06:30) အချိန်ဇယားဖြင့် နိုင်ငံစုံမှ တစ်ပြိုင်တည်း ဖြေဆိုနိုင်ပြီး ကျောင်းသား စနှိပ်သည့်အချိန်မှစ၍ သတ်မှတ်ကြာချိန်ပြည့်သည်နှင့် အလိုအလျောက် ဖြေဆိုခွင့်ပိတ်ပေးပါသည်
-                </p>
-              </div>
+      {/* Premium Exam Hub Header & Architectural KPI Bar */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
+        {/* Top Row: Title, Live MMT Clock & Actions */}
+        <div className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-slate-900 dark:bg-indigo-500/15 border border-slate-900/10 dark:border-indigo-400/20 flex items-center justify-center text-white dark:text-indigo-400 shrink-0 shadow-xs">
+              <FileQuestion className="w-5 h-5" />
             </div>
-            <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-50/90 dark:bg-indigo-950/60 border border-indigo-200/80 dark:border-indigo-800/70 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 font-mono">
-              <Globe className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span>🇲🇲 လက်ရှိ မြန်မာစံတော်ချိန် (MMT · UTC+06:30):</span>
-              <span className="font-extrabold text-indigo-950 dark:text-white">
-                {formatLiveMyanmarClock(nowMs)}
-              </span>
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+                  Exam Room
+                </h3>
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-100/80 dark:bg-slate-800/80 px-2.5 py-0.5 rounded-lg tabular-nums">
+                  <Globe className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                  <span>MMT · {formatLiveMyanmarClock(nowMs)}</span>
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                စာမေးပွဲခန်း၊ လေ့ကျင့်ခန်းများနှင့် အချက်အလက် တောင်းခံလွှာများကို တစ်နေရာတည်းတွင် စီမံဖြေဆိုနိုင်ပါသည်
+              </p>
             </div>
           </div>
 
@@ -841,11 +839,13 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
               type="button"
               onClick={handleManualSync}
               disabled={isSyncingCloud}
-              className="neu-btn px-3 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
               title="Cloud မှ အမှတ်စာရင်းနှင့် မေးခွန်းသစ်များ ရယူရန်"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin text-indigo-600' : ''}`} />
-              <span>Sync Exam Room</span>
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin text-indigo-600 dark:text-indigo-400' : ''}`}
+              />
+              <span>Sync</span>
             </button>
 
             {isInstructor && (
@@ -853,18 +853,18 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                 <button
                   type="button"
                   onClick={() => setEditorDataForm('new')}
-                  className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800/80 hover:bg-teal-50/70 dark:hover:bg-teal-950/40 border border-slate-200/90 dark:border-slate-700 hover:border-teal-300 dark:hover:border-teal-700 text-slate-700 dark:text-slate-200 hover:text-teal-700 dark:hover:text-teal-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                   title="ကျောင်းသားများထံမှ လိုအပ်သော အချက်အလက်များ တောင်းခံရန် Form ဖန်တီးပြီး PDF / Excel ဒေါင်းလုဒ်ရယူရန်"
                 >
-                  <ClipboardList className="w-4 h-4" />
-                  <span>+ အချက်အလက်တောင်းရန် Form ဖန်တီးမည်</span>
+                  <ClipboardList className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                  <span>Data Form အသစ်</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setEditorQuiz('new')}
-                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-4 h-4 shrink-0" />
                   <span>Exam အသစ်ဖန်တီးမည်</span>
                 </button>
               </>
@@ -872,169 +872,216 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
           </div>
         </div>
 
-        {/* Metrics Strip */}
+        {/* Integrated Hairline KPI Strip */}
         {isInstructor && instructorStats ? (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
-            <div className="neu-inset-sm p-3 rounded-2xl">
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                Exam / Data Form စုစုပေါင်း
+          <div className="border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-900/50 grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/60 dark:divide-slate-800">
+            <div className="px-5 py-3.5 space-y-0.5">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                စာမေးပွဲ နှင့် ဖောင်များ
               </div>
-              <div className="text-lg font-extrabold text-indigo-600 dark:text-indigo-400 font-mono mt-0.5">
-                {instructorStats.totalQuizzes} Exam · {instructorStats.dataFormItems} Form
+              <div className="flex items-baseline gap-2 tabular-nums">
+                <span className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                  {instructorStats.totalQuizzes}
+                </span>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Exam · {instructorStats.dataFormItems} Form
+                </span>
               </div>
             </div>
-            <div className="neu-inset-sm p-3 rounded-2xl">
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+
+            <div className="px-5 py-3.5 space-y-0.5">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 အတန်းရှိ ကျောင်းသားဦးရေ
               </div>
-              <div className="text-lg font-extrabold text-slate-900 dark:text-white font-mono mt-0.5">
-                {instructorStats.enrolledCount} ဦး
+              <div className="flex items-baseline gap-1.5 tabular-nums">
+                <span className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                  {instructorStats.enrolledCount}
+                </span>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">ဦး</span>
               </div>
             </div>
-            <div className="neu-inset-sm p-3 rounded-2xl">
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                ဖြေဆိုပြီးသည့် အကြိမ်ရေ
+
+            <div className="px-5 py-3.5 space-y-0.5 border-t lg:border-t-0 border-slate-200/60 dark:border-slate-800">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                ဖြေဆိုပြီး အကြိမ်ရေ
               </div>
-              <div className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400 font-mono mt-0.5">
-                {instructorStats.totalSubmissions} ဦး
+              <div className="flex items-baseline gap-1.5 tabular-nums">
+                <span className="text-lg sm:text-xl font-bold text-indigo-600 dark:text-indigo-400">
+                  {instructorStats.totalSubmissions}
+                </span>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">ကြိမ်</span>
               </div>
             </div>
-            <div className="neu-inset-sm p-3 rounded-2xl">
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+
+            <div className="px-5 py-3.5 space-y-0.5 border-t lg:border-t-0 border-slate-200/60 dark:border-slate-800">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 ပျမ်းမျှရမှတ် / အောင်ချက်
               </div>
-              <div className="text-lg font-extrabold text-amber-600 dark:text-amber-400 font-mono mt-0.5">
-                {instructorStats.avgScore}% · ({instructorStats.passRate}% Pass)
+              <div className="flex items-baseline gap-2 tabular-nums">
+                <span className="text-lg sm:text-xl font-bold text-emerald-600 dark:text-emerald-400">
+                  {instructorStats.avgScore}%
+                </span>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  ({instructorStats.passRate}% Pass)
+                </span>
               </div>
             </div>
           </div>
         ) : (
           studentStats && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
-              <div className="neu-inset-sm p-3 rounded-2xl">
-                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  Exam စုစုပေါင်း
+            <div className="border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-900/50 grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/60 dark:divide-slate-800">
+              <div className="px-5 py-3.5 space-y-0.5">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  စာမေးပွဲ စုစုပေါင်း
                 </div>
-                <div className="text-lg font-extrabold text-indigo-600 dark:text-indigo-400 font-mono mt-0.5">
-                  {studentStats.total} ခု
+                <div className="flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                    {studentStats.total}
+                  </span>
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">ခု</span>
                 </div>
               </div>
-              <div className="neu-inset-sm p-3 rounded-2xl">
-                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+
+              <div className="px-5 py-3.5 space-y-0.5">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   ဖြေဆိုပြီးသည့် အရေအတွက်
                 </div>
-                <div className="text-lg font-extrabold text-slate-900 dark:text-white font-mono mt-0.5">
-                  {studentStats.completed} / {studentStats.total}
+                <div className="flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-lg sm:text-xl font-bold text-indigo-600 dark:text-indigo-400">
+                    {studentStats.completed}
+                  </span>
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    / {studentStats.total}
+                  </span>
                 </div>
               </div>
-              <div className="neu-inset-sm p-3 rounded-2xl">
-                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+
+              <div className="px-5 py-3.5 space-y-0.5 border-t lg:border-t-0 border-slate-200/60 dark:border-slate-800">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   မိမိ ပျမ်းမျှရမှတ်
                 </div>
-                <div className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400 font-mono mt-0.5">
-                  {studentStats.avgScore}%
+                <div className="flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-lg sm:text-xl font-bold text-emerald-600 dark:text-emerald-400">
+                    {studentStats.avgScore}%
+                  </span>
                 </div>
               </div>
-              <div className="neu-inset-sm p-3 rounded-2xl">
-                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+
+              <div className="px-5 py-3.5 space-y-0.5 border-t lg:border-t-0 border-slate-200/60 dark:border-slate-800">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   အောင်မြင်ပြီး / ဖောင်ဖြည့်ပြီး
                 </div>
-                <div className="text-lg font-extrabold text-amber-600 dark:text-amber-400 font-mono mt-0.5">
-                  {studentStats.passed} Exam · {studentStats.dataFormCompleted}/{studentStats.dataFormTotal} Form
+                <div className="flex items-baseline gap-2 tabular-nums">
+                  <span className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                    {studentStats.passed}
+                  </span>
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Exam · {studentStats.dataFormCompleted}/{studentStats.dataFormTotal} Form
+                  </span>
                 </div>
               </div>
             </div>
           )
         )}
+      </div>
 
-        {/* Filter Tabs: All / Exams / Data Forms */}
-        <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setRoomFilter('all')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all ${
-                roomFilter === 'all'
-                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
-              }`}
-            >
-              အားလုံး ({quizzes.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setRoomFilter('exam')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all flex items-center gap-1.5 ${
-                roomFilter === 'exam'
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100'
-              }`}
-            >
-              <FileQuestion className="w-3.5 h-3.5" />
-              <span>စာမေးပွဲများ - Exams ({examCount})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRoomFilter('data_form')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all flex items-center gap-1.5 ${
-                roomFilter === 'data_form'
-                  ? 'bg-teal-600 text-white shadow-xs'
-                  : 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 hover:bg-teal-100'
-              }`}
-            >
-              <ClipboardList className="w-3.5 h-3.5" />
-              <span>အချက်အလက် တောင်းခံလွှာများ - Data Forms ({dataFormCount})</span>
-            </button>
-          </div>
-          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-            📋 Data Form များကို PDF သို့မဟုတ် Excel (.csv) ဖိုင်အဖြစ် တိုက်ရိုက် ဒေါင်းလုဒ်ရယူနိုင်ပါသည်
-          </span>
+      {/* Sleek Segmented Filter Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="inline-flex items-center p-1 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 self-start overflow-x-auto max-w-full">
+          <button
+            type="button"
+            onClick={() => setRoomFilter('all')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all whitespace-nowrap flex items-center gap-1.5 ${
+              roomFilter === 'all'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <span>အားလုံး</span>
+            <span className="text-[11px] opacity-65 tabular-nums">{quizzes.length}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setRoomFilter('exam')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all whitespace-nowrap flex items-center gap-1.5 ${
+              roomFilter === 'exam'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <FileQuestion className="w-3.5 h-3.5 shrink-0" />
+            <span>စာမေးပွဲများ</span>
+            <span className="text-[11px] opacity-65 tabular-nums">{examCount}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setRoomFilter('data_form')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all whitespace-nowrap flex items-center gap-1.5 ${
+              roomFilter === 'data_form'
+                ? 'bg-white dark:bg-slate-900 text-teal-600 dark:text-teal-400 shadow-xs'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+            <span>Data Forms</span>
+            <span className="text-[11px] opacity-65 tabular-nums">{dataFormCount}</span>
+          </button>
         </div>
+
+        <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+          စုစုပေါင်း {filteredQuizzes.length} ခု ပြသထားသည်
+        </span>
       </div>
 
       {/* Exam & Data Form List */}
       {filteredQuizzes.length === 0 ? (
-        <div className="neu-card rounded-3xl p-8 sm:p-12 text-center space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-10 sm:p-14 text-center space-y-3 shadow-xs">
+          <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-500 dark:text-slate-400 flex items-center justify-center mx-auto">
             {roomFilter === 'data_form' ? (
-              <ClipboardList className="w-6 h-6 text-teal-600" />
+              <ClipboardList className="w-5 h-5 text-teal-600 dark:text-teal-400" />
             ) : (
-              <FileQuestion className="w-6 h-6" />
+              <FileQuestion className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
             )}
           </div>
-          <h4 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+          <h4 className="text-base font-bold text-slate-900 dark:text-white">
             {roomFilter === 'data_form'
               ? 'အချက်အလက် တောင်းခံလွှာ (Data Form) မရှိသေးပါ'
               : 'Exam Room တွင် စာမေးပွဲ မရှိသေးပါ'}
           </h4>
-          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
             {isInstructor
-              ? 'ကျောင်းသားများ တစ်ပြိုင်တည်း ဖြေဆိုရန် Auto-Graded Exam သို့မဟုတ် ကျောင်းသားများထံမှ လိုအပ်သည့် အချက်အလက်များ တောင်းခံပြီး PDF / Excel ဒေါင်းလုဒ်ရယူနိုင်သည့် Data Form များကို ဖန်တီးနိုင်ပါသည်။'
+              ? 'ကျောင်းသားများ တစ်ပြိုင်တည်း ဖြေဆိုရန် Auto-Graded Exam သို့မဟုတ် PDF / Excel ထုတ်ယူနိုင်သည့် Data Form အသစ်တစ်ခု စတင်ဖန်တီးနိုင်ပါသည်။'
               : 'ဆရာမှ စာမေးပွဲ သို့မဟုတ် အချက်အလက်ဖြည့်သွင်းရန် Form အသစ်တင်ပေးသည့်အခါ ဤနေရာတွင် ချက်ချင်း ပေါ်လာပါမည်။'}
           </p>
           {isInstructor && (
-            <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+            <div className="pt-3 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={() => setEditorDataForm('new')}
-                className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                className="px-4 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
-                <ClipboardList className="w-4 h-4" />
-                <span>+ အချက်အလက်တောင်းရန် Form ဖန်တီးမည်</span>
+                <ClipboardList className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                <span>Data Form ဖန်တီးမည်</span>
               </button>
               <button
                 type="button"
                 onClick={() => setEditorQuiz('new')}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
               >
                 <Plus className="w-4 h-4" />
-                <span>+ Exam အသစ်ဖန်တီးမည်</span>
+                <span>Exam အသစ်ဖန်တီးမည်</span>
               </button>
             </div>
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4">
+        <div
+          className={`grid grid-cols-1 ${
+            filteredQuizzes.length > 1 ? 'xl:grid-cols-2' : ''
+          } gap-5 items-stretch`}
+        >
           {filteredQuizzes.map((quiz) => {
             const isDataForm = quiz.itemType === 'data_form';
             const formFields =
@@ -1055,260 +1102,328 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                 (availability.isAvailable &&
                   (!myLatestSub || quiz.allowStudentEditSubmission !== false));
 
+              const isFormOpenNow = availability.state === 'open';
+              const isFormScheduled = availability.state === 'scheduled_future';
+              const formCompletionPct =
+                enrolledStudents.length > 0
+                  ? Math.min(100, Math.round((allFormSubs.length / enrolledStudents.length) * 100))
+                  : 0;
+
+              const formMetaParts: string[] = [
+                tzMode === 'MMT' ? 'MMT (UTC+06:30)' : 'Local Time',
+                `အချက်အလက် ${formFields.length} ချက်`,
+              ];
+              if (quiz.scheduledOpenAt) {
+                formMetaParts.push(`ဖွင့်ချိန် ${formatScheduleDateTime(quiz.scheduledOpenAt, tzMode)}`);
+              }
+              if (quiz.scheduledCloseAt) {
+                formMetaParts.push(`ပိတ်ချိန် ${formatScheduleDateTime(quiz.scheduledCloseAt, tzMode)}`);
+              }
+
               return (
                 <div
                   key={quiz.id}
-                  className="neu-card rounded-3xl p-4 sm:p-6 space-y-4 border-2 border-teal-500/30 dark:border-teal-500/30 transition-all"
+                  className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 border-l-4 ${
+                    isFormOpenNow
+                      ? 'border-l-teal-500'
+                      : isFormScheduled
+                        ? 'border-l-amber-400'
+                        : 'border-l-slate-300 dark:border-l-slate-600'
+                  } shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:shadow-[0_10px_28px_-10px_rgba(15,23,42,0.12)] hover:border-slate-300/90 dark:hover:border-slate-700 transition-all duration-200 p-5 sm:p-6 flex flex-col justify-between gap-5 h-full`}
                 >
-                  <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                    <div className="space-y-2.5 min-w-0 flex-1">
-                      {/* Badges Row */}
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
-                            availability.state === 'open'
-                              ? 'bg-emerald-100 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
-                              : availability.state === 'scheduled_future'
-                                ? 'bg-amber-100 dark:bg-amber-950/90 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
-                                : 'bg-rose-100 dark:bg-rose-950/90 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
-                          }`}
-                        >
-                          <span>
-                            {availability.state === 'open'
-                              ? '🟢 Form ဖွင့်ထားသည် (ဖြည့်သွင်းနိုင်သည်)'
-                              : availability.state === 'scheduled_future'
-                                ? '⏳ သတ်မှတ်ချိန်ရောက်မှ ပွင့်မည်'
-                                : '🔒 Form ပိတ်ထားသည်'}
+                  <div className="space-y-4">
+                    {/* Top Row: Minimal Status Badge + Subtle Type Label */}
+                    <div className="flex items-center justify-between gap-3">
+                      {isFormOpenNow ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800/70 whitespace-nowrap">
+                          <span className="relative flex h-2 w-2">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal-400 opacity-75" />
+                            <span className="relative inline-flex rounded-full h-2 w-2 bg-teal-500" />
                           </span>
+                          <span>Open</span>
                         </span>
-
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-teal-100 dark:bg-teal-950/90 text-teal-800 dark:text-teal-300 border border-teal-300 dark:border-teal-700">
-                          <ClipboardList className="w-3 h-3" />
-                          <span>📋 အချက်အလက် တောင်းခံလွှာ (Student Data Form)</span>
+                      ) : isFormScheduled ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/70 whitespace-nowrap">
+                          <Clock className="w-3 h-3" />
+                          <span>Scheduled</span>
                         </span>
-
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
-                          <span>တောင်းခံထားသော အချက်အလက် {formFields.length} ချက်</span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50/80 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 border border-rose-200/60 dark:border-rose-800/50 whitespace-nowrap">
+                          <Lock className="w-3 h-3" />
+                          <span>Closed</span>
                         </span>
+                      )}
 
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                          <Globe className="w-3 h-3" />
-                          <span>
-                            {tzMode === 'MMT'
-                              ? '🇲🇲 မြန်မာစံတော်ချိန် (MMT · UTC+06:30)'
-                              : '🌐 ဒေသစံတော်ချိန် (Local Time)'}
-                          </span>
-                        </span>
-                      </div>
+                      <span className="text-xs font-medium text-teal-600/80 dark:text-teal-400/80 tracking-wide whitespace-nowrap shrink-0">
+                        Data Form
+                      </span>
+                    </div>
 
-                      <h4 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug">
+                    {/* Title & Description */}
+                    <div className="space-y-1.5">
+                      <h4 className="text-lg font-bold text-slate-900 dark:text-white leading-snug tracking-tight">
                         {quiz.title}
                       </h4>
-
                       {quiz.description && (
-                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                        <p className="line-clamp-2 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
                           {quiz.description}
                         </p>
                       )}
-
-                      {/* Requested Fields Chips Preview */}
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        <span className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400">
-                          တောင်းခံထားသည့် အချက်အလက်များ:
-                        </span>
-                        {formFields.map((field, idx) => (
-                          <span
-                            key={field.id}
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-teal-50/90 dark:bg-teal-950/50 border border-teal-200/80 dark:border-teal-800 text-[11px] font-bold text-teal-900 dark:text-teal-200"
-                          >
-                            <span className="font-mono text-teal-600 dark:text-teal-400">
-                              {idx + 1}.
-                            </span>
-                            <span>{field.label}</span>
-                            {field.required && <span className="text-rose-500 font-black">*</span>}
-                          </span>
-                        ))}
-                      </div>
-
-                      {/* Schedule Info Banner */}
-                      {(quiz.scheduledOpenAt || quiz.scheduledCloseAt || quiz.isOpen === false) && (
-                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                          {quiz.scheduledOpenAt && (
-                            <span className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 font-mono">
-                              🟢 Form စဖွင့်ချိန်: {formatScheduleDateTime(quiz.scheduledOpenAt, tzMode)}
-                            </span>
-                          )}
-                          {quiz.scheduledCloseAt && (
-                            <span className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 font-mono">
-                              🛑 Form ပိတ်ချိန်: {formatScheduleDateTime(quiz.scheduledCloseAt, tzMode)}
-                            </span>
-                          )}
-                        </div>
-                      )}
                     </div>
 
-                    {/* Right Status Box: Student Submitted Badge or Teacher Response Counter */}
-                    {myLatestSub && !isInstructor ? (
-                      <div className="p-3.5 rounded-2xl border bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 shrink-0 flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                          <CheckCircle2 className="w-5 h-5" />
+                    {/* Structured Requested Fields Summary */}
+                    <div className="space-y-2">
+                      <div className="bg-slate-50/90 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700/60 rounded-xl p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          <span className="inline-flex items-center gap-1.5">
+                            <ClipboardList className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                            <span>တောင်းခံထားသည့် အချက်အလက်များ</span>
+                          </span>
+                          <span className="tabular-nums font-semibold text-slate-700 dark:text-slate-300">
+                            {formFields.length} ချက်
+                          </span>
                         </div>
-                        <div className="text-xs space-y-0.5">
-                          <div className="font-extrabold text-emerald-950 dark:text-emerald-200">
-                            အချက်အလက် ပေးပို့ပြီး ✓
-                          </div>
-                          <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
-                            {myLatestSub.submittedAt}
-                          </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {formFields.slice(0, 6).map((field, idx) => (
+                            <span
+                              key={field.id}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300"
+                            >
+                              <span className="text-slate-400 tabular-nums">{idx + 1}.</span>
+                              <span>{field.label}</span>
+                              {field.required && <span className="text-rose-500">*</span>}
+                            </span>
+                          ))}
+                          {formFields.length > 6 && (
+                            <span className="text-[11px] font-medium text-slate-400 px-1">
+                              +{formFields.length - 6} more
+                            </span>
+                          )}
                         </div>
                       </div>
-                    ) : isInstructor ? (
-                      <div
+
+                      {/* Subtle Secondary Metadata Line */}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 dark:text-slate-500 px-0.5">
+                        {formMetaParts.map((part, idx) => (
+                          <React.Fragment key={idx}>
+                            {idx > 0 && <span aria-hidden="true">·</span>}
+                            <span>{part}</span>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Unified Clickable Progress Card (Admin) OR Submitted Status (Student) */}
+                    {isInstructor ? (
+                      <button
+                        type="button"
                         onClick={() => setResponsesDataForm(quiz)}
-                        className="neu-inset-sm p-3.5 rounded-2xl shrink-0 cursor-pointer hover:ring-2 hover:ring-teal-500/40 transition-all flex items-center gap-3"
+                        className="w-full text-left p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 hover:bg-teal-50/50 dark:hover:bg-teal-950/30 border border-slate-200/70 dark:border-slate-700/70 hover:border-teal-300/80 dark:hover:border-teal-700/80 transition-all cursor-pointer group space-y-2"
                         title="ကျောင်းသားများ ဖြည့်သွင်းထားသော အချက်အလက်စာရင်းနှင့် PDF / Excel ဒေါင်းလုဒ်ရယူရန်"
                       >
-                        <div className="w-10 h-10 rounded-xl bg-teal-600/10 text-teal-600 dark:text-teal-400 flex items-center justify-center font-mono font-extrabold text-xs">
-                          {allFormSubs.length}/{enrolledStudents.length}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                            ဖောင်ဖြည့်ပြီးသူ{' '}
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {allFormSubs.length} / {enrolledStudents.length} ဦး
+                            </span>{' '}
+                            <span className="text-slate-500 dark:text-slate-400">
+                              ({formCompletionPct}%)
+                            </span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition-transform whitespace-nowrap">
+                            <span>စာရင်းကြည့်ရန်</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </span>
                         </div>
-                        <div className="text-xs">
-                          <div className="font-extrabold text-slate-900 dark:text-white">
-                            ဖောင်ဖြည့်ပြီးသူ {allFormSubs.length} ဦး
+                        <div className="h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-700/80 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 transition-all duration-500"
+                            style={{ width: `${formCompletionPct}%` }}
+                          />
+                        </div>
+                      </button>
+                    ) : myLatestSub ? (
+                      <div className="px-3.5 py-3 rounded-xl border bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/60 flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                          <CheckCircle2 className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-bold text-emerald-950 dark:text-emerald-200">
+                            အချက်အလက် ပေးပို့ပြီးပါပြီ
                           </div>
-                          <div className="text-[11px] text-teal-600 dark:text-teal-400 font-semibold">
-                            စာရင်းနှင့် PDF/Excel ကြည့်ရန် →
+                          <div className="text-[11px] text-emerald-700 dark:text-emerald-400 truncate">
+                            {myLatestSub.submittedAt}
                           </div>
                         </div>
                       </div>
                     ) : null}
                   </div>
 
-                  {/* Action Buttons Footer for Data Form */}
-                  <div className="pt-3 border-t border-slate-200/60 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex flex-wrap items-center gap-2">
+                  {/* Compact Premium Footer for Data Form */}
+                  {isInstructor ? (
+                    <div className="space-y-3 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setActiveFillDataForm(quiz)}
+                          className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-semibold shadow-xs flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Preview Form</span>
+                        </button>
+
+                        {/* Open/Close Toggle Switch */}
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className={`text-xs font-semibold ${
+                              quiz.isOpen === false
+                                ? 'text-slate-500 dark:text-slate-400'
+                                : 'text-teal-700 dark:text-teal-400'
+                            }`}
+                          >
+                            {quiz.isOpen === false ? 'Closed' : 'Open'}
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={quiz.isOpen !== false}
+                            aria-label={quiz.isOpen === false ? 'Open Form' : 'Close Form'}
+                            onClick={() => handleToggleExamOpen(quiz)}
+                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 ${
+                              quiz.isOpen === false
+                                ? 'bg-slate-200 dark:bg-slate-700'
+                                : 'bg-teal-500'
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                                quiz.isOpen === false ? 'translate-x-0' : 'translate-x-5'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={downloadingFormPdfId === `${quiz.id}_responses`}
+                            onClick={() => handleQuickDownloadFormPdf(quiz, allFormSubs, 'responses')}
+                            className="px-2.5 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100/80 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                            title="PDF ဖိုင်အဖြစ် ဒေါင်းလုဒ်ဆွဲရန်"
+                          >
+                            <FileText className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {downloadingFormPdfId === `${quiz.id}_responses`
+                                ? 'PDF ထုတ်နေသည်...'
+                                : `PDF (${allFormSubs.length})`}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => downloadDataFormExcelCsv(quiz, course, allFormSubs)}
+                            className="px-2.5 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100/80 dark:hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                            title="Excel (.csv) ဖိုင်အဖြစ် ဒေါင်းလုဒ်ဆွဲရန်"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                            <span>Excel ({allFormSubs.length})</span>
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditorDataForm(quiz)}
+                            className="p-2 rounded-lg text-slate-400 dark:text-slate-500 hover:text-teal-600 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                            title="Form အချက်အလက်များ ပြင်ဆင်ရန် (Edit Data Form)"
+                            aria-label="Edit Data Form"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setDeleteConfirmQuiz(quiz)}
+                            className="p-2 rounded-lg text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer transition-colors"
+                            title="Form ဖျက်သိမ်းရန် (Delete Form)"
+                            aria-label="Delete Data Form"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="pt-1 space-y-2.5">
                       {canStudentFill ? (
                         <button
                           type="button"
                           onClick={() => setActiveFillDataForm(quiz)}
-                          className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                          className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-teal-600 to-teal-500 hover:from-teal-700 hover:to-teal-600 text-white text-sm font-semibold shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-all"
                         >
-                          <Edit3 className="w-3.5 h-3.5" />
+                          <Edit3 className="w-4 h-4 shrink-0" />
                           <span>
-                            {isInstructor
-                              ? '✍️ စမ်းသပ်ဖြည့်သွင်းကြည့်မည် (Fill Form)'
-                              : myLatestSub
-                                ? '✏️ ဖြည့်သွင်းထားသည်ကို ကြည့်မည် / ပြန်ပြင်မည်'
-                                : '✍️ ဖောင်ဖြည့်သွင်းမည် (Fill Form)'}
+                            {myLatestSub
+                              ? 'ဖြည့်သွင်းထားသည်ကို ကြည့်မည် / ပြန်ပြင်မည်'
+                              : 'ဖောင်ဖြည့်သွင်းမည်'}
                           </span>
                         </button>
                       ) : myLatestSub ? (
                         <button
                           type="button"
                           onClick={() => setActiveFillDataForm(quiz)}
-                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                          className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
                         >
-                          <Eye className="w-3.5 h-3.5" />
+                          <Eye className="w-4 h-4 shrink-0" />
                           <span>ဖြည့်သွင်းထားသော အချက်အလက် ပြန်ကြည့်ရန်</span>
                         </button>
                       ) : (
-                        <div className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5">
-                          <Lock className="w-3.5 h-3.5 text-rose-500" />
-                          <span>
+                        <button
+                          type="button"
+                          disabled
+                          className="w-full py-2.5 px-4 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm font-medium flex items-center justify-center gap-2 cursor-not-allowed"
+                        >
+                          <Lock className="w-4 h-4 shrink-0" />
+                          <span className="truncate">
                             {availability.detailText || 'Form ဖြည့်သွင်းခွင့် ပိတ်ထားပါသည်'}
                           </span>
-                        </div>
+                        </button>
                       )}
 
-                      {/* Direct 1-Click PDF & Excel Download Buttons on the Card */}
-                      <button
-                        type="button"
-                        disabled={downloadingFormPdfId === `${quiz.id}_responses`}
-                        onClick={() => handleQuickDownloadFormPdf(quiz, allFormSubs, 'responses')}
-                        className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-extrabold shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors"
-                        title={
-                          isInstructor
-                            ? 'ကျောင်းသားများ ဖြည့်သွင်းထားသော အချက်အလက်စာရင်း (သို့) ဖောင်အလွတ်ကို PDF ဖိုင်အဖြစ် ဒေါင်းလုဒ်ဆွဲရန်'
-                            : 'ဖောင်ကို PDF ဖိုင်အဖြစ် ဒေါင်းလုဒ်ဆွဲရန်'
-                        }
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>
-                          {downloadingFormPdfId === `${quiz.id}_responses`
-                            ? 'PDF ထုတ်နေသည်...'
-                            : isInstructor
-                              ? `📄 PDF Download (${allFormSubs.length} ဦး)`
-                              : '📄 PDF Download'}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => downloadDataFormExcelCsv(quiz, course, allFormSubs)}
-                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors"
-                        title="Excel (.csv) ဖိုင်အဖြစ် ဒေါင်းလုဒ်ဆွဲရန်"
-                      >
-                        <FileSpreadsheet className="w-3.5 h-3.5" />
-                        <span>
-                          {isInstructor
-                            ? `📗 Excel Download (${allFormSubs.length} ဦး)`
-                            : '📗 Excel Download'}
-                        </span>
-                      </button>
-                    </div>
-
-                    {/* Teacher Management Controls for Data Form */}
-                    {isInstructor && (
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex items-center justify-center gap-3 pt-0.5">
                         <button
                           type="button"
-                          onClick={() => handleToggleExamOpen(quiz)}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors border ${
-                            quiz.isOpen === false
-                              ? 'bg-rose-50 dark:bg-rose-950/70 hover:bg-rose-100 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-700'
-                              : 'bg-emerald-50 dark:bg-emerald-950/70 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
-                          }`}
+                          disabled={downloadingFormPdfId === `${quiz.id}_responses`}
+                          onClick={() => handleQuickDownloadFormPdf(quiz, allFormSubs, 'responses')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer transition-colors"
                         >
+                          <FileText className="w-3.5 h-3.5" />
                           <span>
-                            {quiz.isOpen === false
-                              ? '🔒 Form ပိတ်ထားသည် (နှိပ်၍ ဖွင့်မည်)'
-                              : '🟢 Form ဖွင့်ထားသည် (နှိပ်၍ ပိတ်မည်)'}
+                            {downloadingFormPdfId === `${quiz.id}_responses`
+                              ? 'PDF ထုတ်နေသည်...'
+                              : 'PDF Download'}
                           </span>
                         </button>
 
                         <button
                           type="button"
-                          onClick={() => setResponsesDataForm(quiz)}
-                          className="px-3.5 py-2 rounded-xl bg-teal-50 dark:bg-teal-950/70 hover:bg-teal-100 dark:hover:bg-teal-900/60 text-teal-800 dark:text-teal-300 border border-teal-300 dark:border-teal-700 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
+                          onClick={() => downloadDataFormExcelCsv(quiz, course, allFormSubs)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
                         >
-                          <Users className="w-3.5 h-3.5" />
-                          <span>
-                            📊 ဖြည့်သွင်းထားသူ စာရင်း ({allFormSubs.length}/{enrolledStudents.length})
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setEditorDataForm(quiz)}
-                          className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-teal-50 dark:hover:bg-teal-950/60 text-slate-600 dark:text-slate-300 hover:text-teal-600 text-xs font-bold cursor-pointer transition-colors"
-                          title="Form အချက်အလက်များ ပြင်ဆင်ရန် (Edit Data Form)"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setDeleteConfirmQuiz(quiz)}
-                          className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 text-slate-600 dark:text-slate-300 hover:text-rose-600 text-xs font-bold cursor-pointer transition-colors"
-                          title="Form ဖျက်သိမ်းရန် (Delete Form)"
-                        >
-                          <Trash2 className="w-4 h-4" />
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
+                          <span>Excel Download</span>
                         </button>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               );
             }
+
             const cleanQuestions = (quiz.questions || []).filter(
               (q) => q && q.id !== '__quiz_meta__'
             );
@@ -1409,187 +1524,206 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                     : isExamScheduled
                       ? 'border-l-amber-400'
                       : 'border-l-slate-300 dark:border-l-slate-600'
-                } shadow-sm hover:shadow-md transition-all duration-200 p-5 space-y-4`}
+                } shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:shadow-[0_10px_28px_-10px_rgba(15,23,42,0.12)] hover:border-slate-300/90 dark:hover:border-slate-700 transition-all duration-200 p-5 sm:p-6 flex flex-col justify-between gap-5 h-full`}
               >
-                {/* 1. Top Row: Minimal Status Badge (Left) & Subtle Mode Tag (Right) */}
-                <div className="flex items-center justify-between gap-3">
-                  <div className="inline-flex items-center gap-2 min-w-0">
-                    {isExamOpenNow ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/70 whitespace-nowrap">
-                        <span className="relative flex h-2 w-2">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                <div className="space-y-4">
+                  {/* 1. Top Row: Minimal Status Badge (Left) & Subtle Mode Tag (Right) */}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="inline-flex items-center gap-2 min-w-0">
+                      {isExamOpenNow ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/70 whitespace-nowrap">
+                          <span className="relative flex h-2 w-2">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                          </span>
+                          <span>Open</span>
                         </span>
-                        <span>Open</span>
-                      </span>
-                    ) : isExamScheduled ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/70 whitespace-nowrap">
-                        <Clock className="w-3 h-3" />
-                        <span>Scheduled</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50/80 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 border border-rose-200/60 dark:border-rose-800/50 whitespace-nowrap">
-                        <Lock className="w-3 h-3" />
-                        <span>Closed</span>
-                      </span>
+                      ) : isExamScheduled ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/70 whitespace-nowrap">
+                          <Clock className="w-3 h-3" />
+                          <span>Scheduled</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50/80 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 border border-rose-200/60 dark:border-rose-800/50 whitespace-nowrap">
+                          <Lock className="w-3 h-3" />
+                          <span>Closed</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tracking-wide whitespace-nowrap shrink-0">
+                      {isPracticeMode ? 'Practice' : 'Exam Mode'}
+                    </span>
+                  </div>
+
+                  {/* Title & 2-Line Clamped Description */}
+                  <div className="space-y-1.5">
+                    <h4 className="text-lg font-bold text-slate-900 dark:text-white leading-snug tracking-tight">
+                      {quiz.title}
+                    </h4>
+                    {quiz.description && (
+                      <p className="line-clamp-2 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                        {quiz.description}
+                      </p>
                     )}
                   </div>
 
-                  <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tracking-wide whitespace-nowrap shrink-0">
-                    {isPracticeMode ? 'Practice' : 'Exam Mode'}
-                  </span>
-                </div>
-
-                {/* Title & 2-Line Clamped Description */}
-                <div className="space-y-1.5">
-                  <h4 className="text-lg font-bold text-slate-900 dark:text-white leading-snug tracking-tight">
-                    {quiz.title}
-                  </h4>
-                  {quiz.description && (
-                    <p className="line-clamp-2 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {quiz.description}
-                    </p>
-                  )}
-                </div>
-
-                {/* 2. Structured 3-Column Metadata Strip */}
-                <div className="space-y-2">
-                  <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700/60 rounded-xl grid grid-cols-3 divide-x divide-slate-200/70 dark:divide-slate-700/70 py-2.5">
-                    <div className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 text-center">
-                      <FileQuestion className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
-                      <span className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 tabular-nums whitespace-nowrap">
-                        {cleanQuestions.length} ပုဒ်
-                      </span>
-                    </div>
-                    <div className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 text-center">
-                      <Clock className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
-                      <span className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 tabular-nums whitespace-nowrap">
-                        {quiz.durationMinutes} မိနစ်
-                      </span>
-                    </div>
-                    <div className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 text-center">
-                      <Award className="w-4 h-4 text-indigo-500 dark:text-indigo-400 shrink-0" />
-                      <span className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 tabular-nums whitespace-nowrap">
-                        အောင်မှတ် {quiz.passingScore}%
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Single Subtle Secondary Metadata Line */}
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 dark:text-slate-500 px-0.5">
-                    {secondaryMetaParts.map((part, idx) => (
-                      <React.Fragment key={idx}>
-                        {idx > 0 && <span aria-hidden="true">·</span>}
-                        <span>{part}</span>
-                      </React.Fragment>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Active Student Countdown Strip (Preserved when student is mid-exam) */}
-                {isStudentSessionInProgress && activeStudentSession && (
-                  <div
-                    className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                      sessionRemainingSec <= 300
-                        ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
-                        : 'bg-indigo-50/70 dark:bg-indigo-950/40 border-indigo-200/80 dark:border-indigo-800/70 text-indigo-900 dark:text-indigo-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 font-semibold">
-                      <Clock className="w-4 h-4 shrink-0 animate-pulse" />
-                      <span>
-                        လက်ကျန်ချိန်:{' '}
-                        <span className="font-mono font-bold tabular-nums">
-                          {formatCountdownClock(sessionRemainingSec)}
+                  {/* 2. Structured 3-Column Metadata Strip */}
+                  <div className="space-y-2">
+                    <div className="bg-slate-50/90 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700/60 rounded-xl grid grid-cols-3 divide-x divide-slate-200/70 dark:divide-slate-700/70 py-3">
+                      <div className="flex flex-col items-center justify-center gap-0.5 px-2 text-center">
+                        <div className="flex items-center gap-1.5">
+                          <FileQuestion className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 tabular-nums whitespace-nowrap">
+                            {cleanQuestions.length} ပုဒ်
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                          မေးခွန်း
                         </span>
-                      </span>
+                      </div>
+
+                      <div className="flex flex-col items-center justify-center gap-0.5 px-2 text-center">
+                        <div className="flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 tabular-nums whitespace-nowrap">
+                            {quiz.durationMinutes} မိနစ်
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                          ကြာချိန်
+                        </span>
+                      </div>
+
+                      <div className="flex flex-col items-center justify-center gap-0.5 px-2 text-center">
+                        <div className="flex items-center gap-1.5">
+                          <Award className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400 shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 tabular-nums whitespace-nowrap">
+                            {quiz.passingScore}%
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                          အောင်မှတ်
+                        </span>
+                      </div>
                     </div>
-                    <div className="text-[11px] font-mono opacity-80 tabular-nums">
-                      စနှိပ်ချိန်: {activeStudentSession.startedAtMmt} · ပိတ်မည့်ချိန်:{' '}
-                      {ClassroomDB.formatMyanmarDateTime(activeStudentSession.expiresAtMs, true)}
+
+                    {/* Single Subtle Secondary Metadata Line */}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 dark:text-slate-500 px-0.5">
+                      {secondaryMetaParts.map((part, idx) => (
+                        <React.Fragment key={idx}>
+                          {idx > 0 && <span aria-hidden="true">·</span>}
+                          <span>{part}</span>
+                        </React.Fragment>
+                      ))}
                     </div>
-                    {sessionRemainingSec <= 300 && (
-                      <div className="w-full text-[11px] font-semibold text-rose-600 dark:text-rose-300 flex items-center gap-1.5">
-                        <BellRing className="w-3.5 h-3.5 shrink-0" />
+                  </div>
+
+                  {/* Active Student Countdown Strip (Preserved when student is mid-exam) */}
+                  {isStudentSessionInProgress && activeStudentSession && (
+                    <div
+                      className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                        sessionRemainingSec <= 300
+                          ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                          : 'bg-indigo-50/70 dark:bg-indigo-950/40 border-indigo-200/80 dark:border-indigo-800/70 text-indigo-900 dark:text-indigo-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 font-semibold">
+                        <Clock className="w-4 h-4 shrink-0 animate-pulse" />
                         <span>
-                          သတ်မှတ်ချိန်ပြည့်ရန် (၅) မိနစ်အောက်သာ ကျန်ပါတော့သည် — အချိန်ပြည့်သည်နှင့် အလိုအလျောက် ပိတ်ပါမည်။
+                          လက်ကျန်ချိန်:{' '}
+                          <span className="font-mono font-bold tabular-nums">
+                            {formatCountdownClock(sessionRemainingSec)}
+                          </span>
                         </span>
                       </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 3. Unified Progress Card (Admin/Co-Admin) OR Clean Score Summary (Student) */}
-                {isInstructor ? (
-                  <button
-                    type="button"
-                    onClick={() => setScoreboardQuiz(quiz)}
-                    className="w-full text-left p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 border border-slate-200/70 dark:border-slate-700/70 hover:border-indigo-300/80 dark:hover:border-indigo-700/80 transition-all cursor-pointer group space-y-2"
-                    title="ကျောင်းသား ရမှတ်စာရင်းနှင့် အဖြေလွှာများ ကြည့်ရန်"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
-                        ဖြေဆိုပြီးသူ{' '}
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {allQuizSubs.length} / {enrolledStudents.length} ဦး
-                        </span>{' '}
-                        <span className="text-slate-500 dark:text-slate-400">
-                          ({submissionRatePct}%)
-                        </span>
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform whitespace-nowrap">
-                        <span>အမှတ်စာရင်းကြည့်ရန်</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                    <div className="h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-700/80 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-500 transition-all duration-500"
-                        style={{ width: `${submissionRatePct}%` }}
-                      />
-                    </div>
-                  </button>
-                ) : myLatestSub ? (
-                  <div
-                    className={`px-3.5 py-3 rounded-xl border flex items-center justify-between gap-3 ${
-                      displayPassed
-                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/60'
-                        : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/60'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center font-mono font-bold text-xs text-white shrink-0 tabular-nums ${
-                          displayPassed ? 'bg-emerald-600' : 'bg-amber-600'
-                        }`}
-                      >
-                        {displayScore}%
+                      <div className="text-[11px] font-mono opacity-80 tabular-nums">
+                        စနှိပ်ချိန်: {activeStudentSession.startedAtMmt} · ပိတ်မည့်ချိန်:{' '}
+                        {ClassroomDB.formatMyanmarDateTime(activeStudentSession.expiresAtMs, true)}
                       </div>
-                      <div className="min-w-0">
-                        <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums flex items-center gap-2 flex-wrap">
+                      {sessionRemainingSec <= 300 && (
+                        <div className="w-full text-[11px] font-semibold text-rose-600 dark:text-rose-300 flex items-center gap-1.5">
+                          <BellRing className="w-3.5 h-3.5 shrink-0" />
                           <span>
-                            ရမှတ် {correctCount} / {cleanQuestions.length} မှတ်
-                          </span>
-                          <span
-                            className={`text-[11px] font-semibold ${
-                              displayPassed
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-amber-700 dark:text-amber-400'
-                            }`}
-                          >
-                            {displayPassed ? '· Passed' : '· Not Passed'}
+                            သတ်မှတ်ချိန်ပြည့်ရန် (၅) မိနစ်အောက်သာ ကျန်ပါတော့သည် — အချိန်ပြည့်သည်နှင့် အလိုအလျောက် ပိတ်ပါမည်။
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {myLatestSub.autoSubmittedOnTimeout
-                            ? 'အချိန်ပြည့်၍ အလိုအလျောက်ပိတ်ပြီး'
-                            : 'ဖြေဆိုပြီး'}{' '}
-                          · {myLatestSub.submittedAt}
+                      )}
+                    </div>
+                  )}
+
+                  {/* 3. Unified Progress Card (Admin/Co-Admin) OR Clean Score Summary (Student) */}
+                  {isInstructor ? (
+                    <button
+                      type="button"
+                      onClick={() => setScoreboardQuiz(quiz)}
+                      className="w-full text-left p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 border border-slate-200/70 dark:border-slate-700/70 hover:border-indigo-300/80 dark:hover:border-indigo-700/80 transition-all cursor-pointer group space-y-2"
+                      title="ကျောင်းသား ရမှတ်စာရင်းနှင့် အဖြေလွှာများ ကြည့်ရန်"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                          ဖြေဆိုပြီးသူ{' '}
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {allQuizSubs.length} / {enrolledStudents.length} ဦး
+                          </span>{' '}
+                          <span className="text-slate-500 dark:text-slate-400">
+                            ({submissionRatePct}%)
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform whitespace-nowrap">
+                          <span>အမှတ်စာရင်းကြည့်ရန်</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-700/80 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-500 transition-all duration-500"
+                          style={{ width: `${submissionRatePct}%` }}
+                        />
+                      </div>
+                    </button>
+                  ) : myLatestSub ? (
+                    <div
+                      className={`px-3.5 py-3 rounded-xl border flex items-center justify-between gap-3 ${
+                        displayPassed
+                          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/60'
+                          : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center font-mono font-bold text-xs text-white shrink-0 tabular-nums ${
+                            displayPassed ? 'bg-emerald-600' : 'bg-amber-600'
+                          }`}
+                        >
+                          {displayScore}%
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums flex items-center gap-2 flex-wrap">
+                            <span>
+                              ရမှတ် {correctCount} / {cleanQuestions.length} မှတ်
+                            </span>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                displayPassed
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
+                              {displayPassed ? '· Passed' : '· Not Passed'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {myLatestSub.autoSubmittedOnTimeout
+                              ? 'အချိန်ပြည့်၍ အလိုအလျောက်ပိတ်ပြီး'
+                              : 'ဖြေဆိုပြီး'}{' '}
+                            · {myLatestSub.submittedAt}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                ) : null}
+                  ) : null}
+                </div>
 
                 {/* 4. Compact, Premium Action Footer */}
                 {isInstructor ? (
@@ -1938,30 +2072,33 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
       {deleteConfirmQuiz && isInstructor && (
         <div
           onClick={() => setDeleteConfirmQuiz(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4"
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/90 dark:border-slate-800 p-6 space-y-5"
           >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+            <div className="flex items-start gap-3.5">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-200/70 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
               </div>
-              <div>
-                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  Quiz / စာမေးပွဲ ဖျက်သိမ်းရန် အတည်ပြုပါ
+              <div className="space-y-1">
+                <h4 className="text-base font-bold text-slate-900 dark:text-white">
+                  ဖျက်သိမ်းရန် အတည်ပြုပါ
                 </h4>
-                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                  <strong>"{deleteConfirmQuiz.title}"</strong> နှင့် ၎င်း၏ ကျောင်းသားအမှတ်စာရင်းအားလုံးကို App နှင့် Supabase SQL Database ထဲမှ အပြီးတိုင် ဖျက်သိမ်းလိုပါသလား?
+                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    "{deleteConfirmQuiz.title}"
+                  </strong>{' '}
+                  နှင့် ၎င်း၏ ကျောင်းသားအမှတ်စာရင်းအားလုံးကို အပြီးတိုင် ဖျက်သိမ်းလိုပါသလား?
                 </p>
               </div>
             </div>
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setDeleteConfirmQuiz(null)}
-                className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
               >
                 မဖျက်တော့ပါ
               </button>
@@ -1973,10 +2110,10 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                   setRefreshTick((t) => t + 1);
                   onRefresh();
                 }}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer flex items-center gap-1.5 shadow-xs transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>ဖျက်သိမ်းမည် (Delete)</span>
+                <span>ဖျက်သိမ်းမည်</span>
               </button>
             </div>
           </div>

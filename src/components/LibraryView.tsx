@@ -605,10 +605,60 @@ const OFFICIAL_SWANARH_YOUTUBE_VIDEOS: LiveYouTubeFeedVideo[] = [
 
 const CLOUD_DEV_RELAY_ORIGIN = 'https://ais-dev-x3aphtm3a4npfd5tmiiqhv-683201169391.asia-southeast1.run.app';
 const LIVE_YOUTUBE_CACHE_KEY = 'swanarh_live_youtube_feed_cache_v4';
-const LIVE_TIKTOK_CACHE_KEY = 'swanarh_live_tiktok_feed_cache_v4';
+const LIVE_TIKTOK_CACHE_KEY = 'swanarh_live_tiktok_feed_cache_v5';
 
 const OFFICIAL_SWANARH_TIKTOK_VIDEOS: LiveTikTokFeedVideo[] = sortTikTokVideosNewestFirst(
   [
+    {
+      videoId: '7719218946133576981',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #အထွေထွေဗဟုသုတ #UCSB #မြန်မာ',
+    },
+    {
+      videoId: '7718797429469908245',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
+    {
+      videoId: '7718437677497945345',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
+    {
+      videoId: '7718075848926006548',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
+    {
+      videoId: '7717612033306266901',
+      title:
+        'Interjections Part 4 #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #English #UCSB #GED',
+    },
+    {
+      videoId: '7717608132452699413',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
+    {
+      videoId: '7717230440565787925',
+      title:
+        'Interjections Part-3 #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #GED #ဝင်ခွင့်သင်တန်း #English',
+    },
+    {
+      videoId: '7717225347414052116',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
+    {
+      videoId: '7716860262388698388',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
+    {
+      videoId: '7716472308046646580',
+      title:
+        'သုတရေးရာ သတင်းစာ ကောက်နုတ်ချက် #ဆရာဒေါက်တာစည်သူအောင် #စွမ်းအားရာထူးဝင်ခွင့်သင်တန်းနှင့်အင်္ဂလိပ်စာသင်တန်းများ #UCSB #အထွေထွေဗဟုသုတ #ဝင်ခွင့်သင်တန်း',
+    },
     {
       videoId: '7713644397006572820',
       title:
@@ -777,7 +827,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const [liveTtVideos, setLiveTtVideos] = useState<LiveTikTokFeedVideo[]>(() => {
     try {
-      const cachedRaw = localStorage.getItem(LIVE_TIKTOK_CACHE_KEY);
+      const cachedRaw =
+        localStorage.getItem(LIVE_TIKTOK_CACHE_KEY) ||
+        localStorage.getItem('swanarh_live_tiktok_feed_cache_v4');
       if (cachedRaw) {
         const parsed = JSON.parse(cachedRaw);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -800,9 +852,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return OFFICIAL_SWANARH_TIKTOK_VIDEOS;
   });
   const [activeLiveTtVideoId, setActiveLiveTtVideoId] = useState<string>(
-    () => OFFICIAL_SWANARH_TIKTOK_VIDEOS[0]?.videoId || '7713644397006572820'
+    () => OFFICIAL_SWANARH_TIKTOK_VIDEOS[0]?.videoId || '7719218946133576981'
   );
   const userManuallyPickedTtRef = React.useRef<boolean>(false);
+  const lastChannelSyncAtRef = React.useRef<number>(0);
   const [tiktokPlayerMode, setTiktokPlayerMode] = useState<'player_v1' | 'embed_v2'>('player_v1');
   const [isSyncingChannels, setIsSyncingChannels] = useState(false);
   const [quickSyncYtLink, setQuickSyncYtLink] = useState('');
@@ -1043,6 +1096,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             // try next endpoint
           }
         }
+
+        // Tier 3: Supabase Edge Function `channel-feeds` (enables live TikTok refresh even on static GitHub Pages)
+        try {
+          const { data: fnData, error: fnErr } = await supabase.functions.invoke('channel-feeds', {
+            body: { platform: 'tiktok', handle: ttHandle, force },
+          });
+          if (!fnErr && Array.isArray(fnData?.videos) && fnData.videos.length > 0) {
+            return fnData.videos;
+          }
+        } catch {
+          // ignore if edge function is not yet deployed
+        }
+
         return null;
       };
 
@@ -1190,18 +1256,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         }
       }
 
-      // Persist merged live feeds back to Supabase Cloud so static GitHub Pages (`www.swanarhclassroom.online`) and all students stay 100% up-to-date
-      if (
-        force ||
-        (ytPayload && ytPayload.videos.length > (cloudLiveFeeds?.youtubeVideos?.length || 0)) ||
-        (ttVideos && ttVideos.length > (cloudLiveFeeds?.tiktokVideos?.length || 0))
-      ) {
+      // Persist merged live feeds back to Supabase Cloud whenever ANY newly discovered video ID is missing from cloud
+      // (Previously compared `.length > cloud.length`, which failed because TikTok embed returns ~13 newest videos while cloud holds 18+)
+      const cloudYtIdSet = new Set((cloudLiveFeeds?.youtubeVideos || []).map((v) => v.videoId));
+      const cloudTtIdSet = new Set((cloudLiveFeeds?.tiktokVideos || []).map((v) => v.videoId));
+      const hasNewYtForCloud = mergedYt.some((v) => !cloudYtIdSet.has(v.videoId));
+      const hasNewTtForCloud = mergedTt.some((v) => !cloudTtIdSet.has(v.videoId));
+      if (force || hasNewYtForCloud || hasNewTtForCloud) {
         SupabaseService.upsertRemoteLiveChannelFeeds({
           youtubeChannelId: ytPayload?.channelId || cid,
           youtubeVideos: mergedYt,
           tiktokVideos: mergedTt,
         }).catch(() => {});
       }
+      lastChannelSyncAtRef.current = Date.now();
 
       if (force) {
         onRefresh();
@@ -1475,6 +1543,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     };
     const handleRealtimeSync = () => {
       onRefresh();
+      if (Date.now() - lastChannelSyncAtRef.current > 10_000) {
+        syncLiveChannelFeeds(false);
+      }
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
@@ -1487,6 +1558,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       window.removeEventListener('classroom-realtime-sync', handleRealtimeSync);
     };
   }, [activeCourse.id]);
+
+  // Trigger a fresh sync when switching directly to the TikTok or YouTube tab if stale (>20s)
+  useEffect(() => {
+    if (
+      (filterTab === 'tiktok' || filterTab === 'youtube') &&
+      Date.now() - lastChannelSyncAtRef.current > 20_000
+    ) {
+      syncLiveChannelFeeds(false);
+    }
+  }, [filterTab]);
 
   const toggleBookmark = (itemId: string) => {
     const next = bookmarkedIds.includes(itemId)

@@ -224,9 +224,78 @@ async function startServer() {
   async function pushLiveFeedsToSupabase(forcePush: boolean = false): Promise<void> {
     if (latestSyncedYtVideos.length === 0 && latestSyncedTtVideos.length === 0) return;
     const now = Date.now();
-    if (!forcePush && now - lastSupabaseFeedPushAt < 30_000) return;
+    if (!forcePush && now - lastSupabaseFeedPushAt < 15_000) return;
     lastSupabaseFeedPushAt = now;
     try {
+      // 1. Read existing cloud row first so we NEVER overwrite YouTube with [] or wipe older TikTok videos
+      let existingYt: typeof latestSyncedYtVideos = [];
+      let existingTt: typeof latestSyncedTtVideos = [];
+      let existingYtChannelId = latestSyncedYtChannelId;
+      try {
+        const getRes = await fetchWithTimeout(
+          `${parsedTargetOrigin}/rest/v1/notifications?id=eq.libfeed-live-channels&select=id,message`,
+          {
+            method: 'GET',
+            headers: {
+              apikey: SUPABASE_DEFAULT_KEY,
+              Authorization: `Bearer ${SUPABASE_DEFAULT_KEY}`,
+            },
+          },
+          6_000
+        );
+        if (getRes.ok) {
+          const rows = (await getRes.json()) as Array<{ message?: string }>;
+          if (Array.isArray(rows) && rows[0]?.message) {
+            const parsed = JSON.parse(String(rows[0].message));
+            if (Array.isArray(parsed?.youtubeVideos)) existingYt = parsed.youtubeVideos;
+            if (Array.isArray(parsed?.tiktokVideos)) existingTt = parsed.tiktokVideos;
+            if (typeof parsed?.youtubeChannelId === 'string' && parsed.youtubeChannelId) {
+              existingYtChannelId = parsed.youtubeChannelId;
+            }
+          }
+        }
+      } catch {
+        // proceed with in-memory data if read fails
+      }
+
+      // 2. Merge YouTube videos (fresh first, then existing)
+      const ytMap = new Map<string, (typeof latestSyncedYtVideos)[number]>();
+      for (const v of [...latestSyncedYtVideos, ...existingYt]) {
+        if (v && /^[a-zA-Z0-9_-]{11}$/.test(v.videoId) && !ytMap.has(v.videoId)) {
+          ytMap.set(v.videoId, v);
+        }
+      }
+
+      // 3. Merge TikTok videos (prefer richer titles, preserve older catalog, sort strictly newest-first by Snowflake ID)
+      const ttMap = new Map<string, (typeof latestSyncedTtVideos)[number]>();
+      for (const v of [...latestSyncedTtVideos, ...existingTt]) {
+        if (v && /^\d{15,22}$/.test(v.videoId)) {
+          const prev = ttMap.get(v.videoId);
+          const isGenericTitle = !v.title || v.title.endsWith('TikTok Video');
+          if (!prev) {
+            ttMap.set(v.videoId, v);
+          } else if (prev.title.endsWith('TikTok Video') && !isGenericTitle) {
+            ttMap.set(v.videoId, { ...prev, ...v });
+          } else if (!prev.thumbnailUrl && v.thumbnailUrl) {
+            ttMap.set(v.videoId, { ...prev, thumbnailUrl: v.thumbnailUrl });
+          }
+        }
+      }
+      const mergedTt = Array.from(ttMap.values()).sort((a, b) => {
+        try {
+          const idA = BigInt(String(a.videoId || '').replace(/\D/g, '') || '0');
+          const idB = BigInt(String(b.videoId || '').replace(/\D/g, '') || '0');
+          if (idB > idA) return 1;
+          if (idB < idA) return -1;
+          return 0;
+        } catch {
+          return (b.timestampMs || 0) - (a.timestampMs || 0);
+        }
+      });
+
+      const mergedYt = Array.from(ytMap.values());
+      if (mergedYt.length === 0 && mergedTt.length === 0) return;
+
       const expiresMs = now + 365 * 24 * 60 * 60 * 1000;
       const row = {
         id: 'libfeed-live-channels',
@@ -240,9 +309,9 @@ async function startServer() {
         title: 'Live YouTube & TikTok Channel Feeds',
         message: JSON.stringify({
           id: 'libfeed-live-channels',
-          youtubeChannelId: latestSyncedYtChannelId,
-          youtubeVideos: latestSyncedYtVideos.slice(0, 45),
-          tiktokVideos: latestSyncedTtVideos.slice(0, 45),
+          youtubeChannelId: latestSyncedYtChannelId || existingYtChannelId,
+          youtubeVideos: mergedYt.slice(0, 65),
+          tiktokVideos: mergedTt.slice(0, 65),
           updatedAtMs: now,
         }),
         type: 'post',
@@ -622,7 +691,54 @@ async function startServer() {
             }
           }
 
-          // 2. Fallback regex extraction for any additional video IDs
+          // 2. Also parse __UNIVERSAL_DATA_FOR_REHYDRATION__ or SIGI_STATE if present
+          for (const scriptId of ['__UNIVERSAL_DATA_FOR_REHYDRATION__', 'SIGI_STATE']) {
+            const sMatch = html.match(
+              new RegExp(`<script id="${scriptId}"[^>]*>([\\s\\S]*?)<\\/script>`, 'i')
+            );
+            if (!sMatch || !sMatch[1]) continue;
+            try {
+              const obj = JSON.parse(sMatch[1]);
+              const itemModule =
+                obj?.ItemModule ||
+                obj?.__DEFAULT_SCOPE__?.['webapp.user-detail']?.itemList ||
+                null;
+              const items: Array<Record<string, unknown>> = Array.isArray(itemModule)
+                ? itemModule
+                : itemModule && typeof itemModule === 'object'
+                ? (Object.values(itemModule) as Array<Record<string, unknown>>)
+                : [];
+              items.forEach((v) => {
+                const vid = String(v?.id || '').replace(/\D/g, '');
+                if (vid.length >= 17 && vid.length <= 21 && !seenIds.has(vid)) {
+                  seenIds.add(vid);
+                  const rawDesc = String(v?.desc || '')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                  const tsMs = getTikTokVideoTimestampMs(vid);
+                  videos.push({
+                    videoId: vid,
+                    title: rawDesc
+                      ? rawDesc.slice(0, 160)
+                      : `Dr. Si Thu Aung (@${cleanHandle}) TikTok Video`,
+                    timestampMs: tsMs || undefined,
+                    publishedAt: tsMs
+                      ? new Date(tsMs).toLocaleDateString('en-US', {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })
+                      : undefined,
+                    videoUrl: `https://www.tiktok.com/@${cleanHandle}/video/${vid}`,
+                  });
+                }
+              });
+            } catch {
+              // continue to regex extraction
+            }
+          }
+
+          // 3. Fallback regex extraction for any additional video IDs
           const idMatches = html.match(/\/video\/(\d{17,21})/g) || [];
           for (const raw of idMatches) {
             const digits = raw.replace(/\D/g, '');
@@ -707,7 +823,11 @@ async function startServer() {
         ttFeedCache.set(cleanHandle, payload);
         if (cleanHandle.toLowerCase() === 'dr..si.thu.aung.s') {
           latestSyncedTtVideos = videos;
-          pushLiveFeedsToSupabase(force).catch(() => {});
+          if (force) {
+            await pushLiveFeedsToSupabase(true);
+          } else {
+            pushLiveFeedsToSupabase(false).catch(() => {});
+          }
         }
       }
       res.status(200).json({ ok: videos.length > 0, ...payload });
@@ -1267,6 +1387,33 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`SwanArh Global VPN-Free Classroom Server listening on http://0.0.0.0:${PORT}`);
+
+    // Automatic background sync for official TikTok & YouTube channels into Supabase
+    const runBackgroundChannelFeedSync = async () => {
+      try {
+        await Promise.allSettled([
+          fetchWithTimeout(
+            `http://127.0.0.1:${PORT}/api/tiktok-feed?handle=dr..si.thu.aung.s&force=1`,
+            {},
+            15_000
+          ),
+          fetchWithTimeout(
+            `http://127.0.0.1:${PORT}/api/youtube-feed?handle=@swanarhacademy&force=1`,
+            {},
+            15_000
+          ),
+        ]);
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    setTimeout(() => {
+      runBackgroundChannelFeedSync().catch(() => {});
+    }, 3_000);
+    setInterval(() => {
+      runBackgroundChannelFeedSync().catch(() => {});
+    }, 15 * 60 * 1000);
   });
 }
 
