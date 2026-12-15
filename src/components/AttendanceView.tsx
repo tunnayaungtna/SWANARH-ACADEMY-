@@ -10,9 +10,15 @@ import {
 import { ClassroomDB } from '../services/storage';
 import { SupabaseService } from '../services/supabase';
 import { AutoAttendanceStatusBar } from './AutoAttendanceStatusBar';
+import { AutoAttendanceSchedulePanel } from './AutoAttendanceSchedulePanel';
 import {
+  DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES,
+  addMinutesToUtcIso,
   computeAttendanceLifecycle,
+  getDefaultMmtStartInputs,
   getServerSyncedNowMs,
+  mmtDateTimeToUtcIso,
+  utcIsoToMmtParts,
 } from '../utils/attendanceSchedule';
 import {
   CalendarCheck,
@@ -68,6 +74,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [newTitle, setNewTitle] = useState('');
   const [newDate, setNewDate] = useState(todayIso);
   const [openImmediately, setOpenImmediately] = useState(true);
+  const [createAutoEnabled, setCreateAutoEnabled] = useState(false);
+  const [createAutoDateMmt, setCreateAutoDateMmt] = useState<string>(
+    () => getDefaultMmtStartInputs().date
+  );
+  const [createAutoTimeMmt, setCreateAutoTimeMmt] = useState<string>(
+    () => getDefaultMmtStartInputs().time
+  );
+  const [createAutoDurationMinutes, setCreateAutoDurationMinutes] = useState<number>(
+    DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES
+  );
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [sessionToDelete, setSessionToDelete] = useState<AttendanceSession | null>(null);
   const [visibleRosterLimit, setVisibleRosterLimit] = useState<number>(100);
@@ -291,6 +307,44 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const handleCreateSession = (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (createAutoEnabled) {
+      const opensAt = mmtDateTimeToUtcIso(createAutoDateMmt, createAutoTimeMmt);
+      const closesAt = opensAt ? addMinutesToUtcIso(opensAt, createAutoDurationMinutes) : null;
+      if (!opensAt || !closesAt) {
+        showToast('⚠️ ကျေးဇူးပြု၍ MMT ဖွင့်မည့် နေ့စွဲနှင့် အချိန်ကို မှန်ကန်စွာ ရွေးချယ်ပေးပါ။');
+        return;
+      }
+      const effectiveDate = createAutoDateMmt || newDate;
+      const created = ClassroomDB.createAttendanceSession(
+        course.id,
+        newTitle.trim() || `Auto Class Attendance (${effectiveDate})`,
+        effectiveDate,
+        false,
+        currentUser,
+        { opensAt, closesAt }
+      );
+      const autoExcusedCount = Object.values(created.records || {}).filter(
+        (r) => r.status === 'excused'
+      ).length;
+      const opensLabel = utcIsoToMmtParts(opensAt)?.fullMmt || opensAt;
+      const closesLabel = utcIsoToMmtParts(closesAt)?.fullMmt || closesAt;
+      setNewTitle('');
+      setCreateAutoEnabled(false);
+      setSelectedSessionId(created.id);
+      setShowCreateSessionForm(false);
+      setInstructorSubTab('roll_call');
+      setBlockedLeaveAlert(null);
+      setLiveNowMs(getServerSyncedNowMs());
+      showToast(
+        `⏱️ Auto-Attendance (MMT) သတ်မှတ်ပြီးပါပြီ! ဖွင့်ချိန်: ${opensLabel} → အလိုအလျောက် ပိတ်ချိန်: ${closesLabel}${
+          autoExcusedCount > 0 ? ` (Auto Excused ${autoExcusedCount} ဦး)` : ''
+        }`
+      );
+      onRefresh();
+      return;
+    }
+
     const created = ClassroomDB.createAttendanceSession(
       course.id,
       newTitle.trim() || `အတန်းချိန် တက်ရောက်မှု (${newDate})`,
@@ -1401,7 +1455,32 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setShowCreateSessionForm((prev) => !prev)}
+                  onClick={() => {
+                    const defaults = getDefaultMmtStartInputs();
+                    setCreateAutoDateMmt(defaults.date);
+                    setCreateAutoTimeMmt(defaults.time);
+                    setCreateAutoDurationMinutes(DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES);
+                    setCreateAutoEnabled(true);
+                    setShowCreateSessionForm(true);
+                  }}
+                  className="px-3 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs"
+                  title="MMT အချိန်ဖြင့် အလိုအလျောက် ဖွင့်/ပိတ် Auto-Attendance သတ်မှတ်ရန်"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Auto-Attendance (MMT)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (showCreateSessionForm) {
+                      setShowCreateSessionForm(false);
+                      setCreateAutoEnabled(false);
+                    } else {
+                      setCreateAutoEnabled(false);
+                      setShowCreateSessionForm(true);
+                    }
+                  }}
                   className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 cursor-pointer ${
                     showCreateSessionForm
                       ? 'bg-slate-800 text-white dark:bg-slate-700'
@@ -1418,59 +1497,118 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
             </div>
 
-            {/* Collapsible Open New Daily Attendance Form */}
+            {/* Collapsible Open New Daily Attendance Form (Manual or Optional MMT Auto-Schedule) */}
             {showCreateSessionForm && (
               <div className="neu-card rounded-2xl p-4 animate-fade-in">
-                <form
-                  onSubmit={handleCreateSession}
-                  className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
-                >
-                  <div className="md:col-span-5">
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Session / Lecture Title (သင်ခန်းစာ / အတန်းချိန် အမည်)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="ဥပမာ - Lecture 04: Daily Class Check-in..."
-                      value={newTitle}
-                      onChange={(e) => setNewTitle(e.target.value)}
-                      className="w-full px-3 py-2 text-xs neu-input rounded-xl text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-
-                  <div className="md:col-span-3">
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Date (နေ့စွဲ)
-                    </label>
-                    <input
-                      type="date"
-                      value={newDate}
-                      onChange={(e) => setNewDate(e.target.value)}
-                      className="w-full px-3 py-2 text-xs neu-input rounded-xl text-slate-900 dark:text-slate-100 font-mono"
-                      required
-                    />
-                  </div>
-
-                  <div className="md:col-span-4 flex items-center justify-between md:justify-end gap-2.5">
-                    <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                <form onSubmit={handleCreateSession} className="space-y-3.5">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className={createAutoEnabled ? 'md:col-span-9' : 'md:col-span-5'}>
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Session / Lecture Title (သင်ခန်းစာ / အတန်းချိန် အမည်)
+                      </label>
                       <input
-                        type="checkbox"
-                        checked={openImmediately}
-                        onChange={(e) => setOpenImmediately(e.target.checked)}
-                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        type="text"
+                        placeholder={
+                          createAutoEnabled
+                            ? 'ဥပမာ - Live Zoom Class: Week 5 Lecture...'
+                            : 'ဥပမာ - Lecture 04: Daily Class Check-in...'
+                        }
+                        value={newTitle}
+                        onChange={(e) => setNewTitle(e.target.value)}
+                        className="w-full px-3 py-2 text-xs neu-input rounded-xl text-slate-900 dark:text-slate-100"
                       />
-                      <span>Open Self Check-in</span>
-                    </label>
+                    </div>
 
-                    <button
-                      type="submit"
-                      className="px-4 py-2 neu-btn-emerald text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shrink-0"
+                    {!createAutoEnabled && (
+                      <div className="md:col-span-3">
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Date (နေ့စွဲ)
+                        </label>
+                        <input
+                          type="date"
+                          value={newDate}
+                          onChange={(e) => setNewDate(e.target.value)}
+                          className="w-full px-3 py-2 text-xs neu-input rounded-xl text-slate-900 dark:text-slate-100 font-mono"
+                          required
+                        />
+                      </div>
+                    )}
+
+                    <div
+                      className={`${
+                        createAutoEnabled ? 'md:col-span-3' : 'md:col-span-4'
+                      } flex items-center justify-between md:justify-end gap-2.5`}
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>ဖွင့်လှစ်မည်</span>
-                    </button>
+                      {!createAutoEnabled && (
+                        <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={openImmediately}
+                            onChange={(e) => setOpenImmediately(e.target.checked)}
+                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                          />
+                          <span>Open Self Check-in</span>
+                        </label>
+                      )}
+
+                      <button
+                        type="submit"
+                        className={`px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                          createAutoEnabled
+                            ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
+                            : 'neu-btn-emerald'
+                        }`}
+                      >
+                        {createAutoEnabled ? (
+                          <Clock className="w-3.5 h-3.5" />
+                        ) : (
+                          <Plus className="w-3.5 h-3.5" />
+                        )}
+                        <span>{createAutoEnabled ? 'Auto-Schedule သိမ်းမည်' : 'ဖွင့်လှစ်မည်'}</span>
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Optional MMT Auto-Open / Auto-Close Toggle inside Attendance Tab */}
+                  <AutoAttendanceSchedulePanel
+                    enabled={createAutoEnabled}
+                    onToggle={setCreateAutoEnabled}
+                    startDateMmt={createAutoDateMmt}
+                    onChangeStartDateMmt={setCreateAutoDateMmt}
+                    startTimeMmt={createAutoTimeMmt}
+                    onChangeStartTimeMmt={setCreateAutoTimeMmt}
+                    durationMinutes={createAutoDurationMinutes}
+                    onChangeDurationMinutes={setCreateAutoDurationMinutes}
+                    postTextForZoomDetection={newTitle}
+                  />
                 </form>
+              </div>
+            )}
+
+            {/* Upcoming Scheduled Auto-Attendance Strip for Instructors */}
+            {scheduledAutoSessions.length > 0 && (
+              <div className="space-y-2">
+                {scheduledAutoSessions.map((schedSess) => (
+                  <div
+                    key={schedSess.id}
+                    onClick={() => {
+                      setSelectedSessionId(schedSess.id);
+                      setInstructorSubTab('roll_call');
+                    }}
+                    className="cursor-pointer"
+                  >
+                    <AutoAttendanceStatusBar
+                      session={schedSess}
+                      currentUser={currentUser}
+                      isInstructor={true}
+                      nowMs={liveNowMs}
+                      enrolledCount={enrolledStudents.length}
+                      onCloseNow={handleCloseAutoSessionNow}
+                      onExtend30m={handleExtendAutoSession30m}
+                      compact
+                    />
+                  </div>
+                ))}
               </div>
             )}
 

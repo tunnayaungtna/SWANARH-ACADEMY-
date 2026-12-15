@@ -10907,7 +10907,8 @@ export class ClassroomDB {
     title: string,
     date: string,
     isOpen: boolean,
-    currentUser: User
+    currentUser: User,
+    autoSchedule?: { opensAt: string; closesAt: string }
   ): AttendanceSession {
     if (currentUser.role !== 'admin' && currentUser.role !== 'co_admin') {
       throw new Error('Unauthorized: Only Admin or Co-Admin can create attendance sessions.');
@@ -10935,24 +10936,40 @@ export class ClassroomDB {
     const { records: autoExcusedRecords, addedCount: autoExcusedCount } =
       this.buildAutoExcusedRecordsForDate(courseId, date, {});
 
+    const isAutoManaged = Boolean(autoSchedule?.opensAt && autoSchedule?.closesAt);
+
     const newSession: AttendanceSession = {
       id: `att-sess-${Date.now()}`,
       courseId,
       date,
       displayDate,
       title: title.trim() || `Daily Class Check-in (${displayDate})`,
-      isOpen,
+      isOpen: isAutoManaged ? false : isOpen,
       openedBy: currentUser.name,
       createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       statusUpdatedAtMs: nowMs,
       records: autoExcusedRecords,
+      ...(isAutoManaged
+        ? {
+            autoManaged: true,
+            manuallyClosed: false,
+            opensAt: autoSchedule!.opensAt,
+            closesAt: autoSchedule!.closesAt,
+          }
+        : {}),
     };
+    if (isAutoManaged) {
+      newSession.isOpen = computeAttendanceLifecycle(
+        newSession,
+        getServerSyncedNowMs()
+      ).isEffectivelyOpen;
+    }
 
     // If creating a new OPEN manual session for this course, automatically close any previous open MANUAL sessions
     // (leave scheduled/auto-managed Zoom attendance sessions untouched!)
     const autoClosedSessions: AttendanceSession[] = [];
     const updatedExisting = sessions.map((s) => {
-      if (isOpen && s.courseId === courseId && s.isOpen && !s.autoManaged) {
+      if (!isAutoManaged && isOpen && s.courseId === courseId && s.isOpen && !s.autoManaged) {
         const closedOld: AttendanceSession = {
           ...s,
           isOpen: false,
@@ -11010,7 +11027,7 @@ export class ClassroomDB {
         }
         const ok = await SupabaseService.upsertAttendanceSession(newSession, {
           force: true,
-          onlyUpdateOpenState: Boolean(isOpen),
+          onlyUpdateOpenState: !isAutoManaged && Boolean(isOpen),
         }).catch((err) => {
           this.notifyCloudSyncError('Attendance Session အသစ်ဖွင့်ခြင်း', err);
           return false;

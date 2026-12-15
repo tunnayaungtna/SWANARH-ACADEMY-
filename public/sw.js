@@ -1,4 +1,4 @@
-const CACHE_NAME = 'swanarh-classroom-v27';
+const CACHE_NAME = 'swanarh-classroom-v28';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',

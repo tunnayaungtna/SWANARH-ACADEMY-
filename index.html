@@ -133,7 +133,7 @@
           if ('caches' in window) {
             caches.keys().then(function (keys) {
               keys.forEach(function (key) {
-                if (isCloudRunPreview || key !== 'swanarh-classroom-v27') {
+                if (isCloudRunPreview || key !== 'swanarh-classroom-v28') {
                   caches.delete(key).catch(function () {});
                 }
               });
@@ -200,6 +200,21 @@
                 });
               })
               .catch(function () {});
+
+            // When a newly deployed Service Worker takes control on GitHub Pages / PWA, reload once so new UI features appear immediately
+            var hadSwController = Boolean(navigator.serviceWorker.controller);
+            navigator.serviceWorker.addEventListener('controllerchange', function () {
+              if (!hadSwController) {
+                hadSwController = true;
+                return;
+              }
+              try {
+                var reloadKey = 'swanarh_sw_reloaded_v28';
+                if (sessionStorage.getItem(reloadKey)) return;
+                sessionStorage.setItem(reloadKey, '1');
+              } catch (e) {}
+              window.location.reload();
+            });
           }
         } catch (e) {}
       })();
@@ -238,7 +253,7 @@
         if (window.__swanarhMounted || window.__staticBundleLoaded) return;
         window.__staticBundleLoaded = true;
         try {
-          var bust = 'v22_' + Math.floor(Date.now() / 60000);
+          var bust = 'v28_' + Math.floor(Date.now() / 60000);
           var link = document.createElement('link');
           link.rel = 'stylesheet';
           link.href = '/gh-pages/app.css?v=' + bust;

@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Course, User } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
+import { SupabaseService } from '../services/supabase';
+import {
+  computeAttendanceLifecycle,
+  getServerSyncedNowMs,
+} from '../utils/attendanceSchedule';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -42,26 +47,41 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
   const [dashboardRosterFilter, setDashboardRosterFilter] = useState<
     'all' | 'checked_in' | 'not_checked_in'
   >('all');
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => getServerSyncedNowMs());
 
   useEffect(() => {
     let mounted = true;
     const syncNow = (forcePull: boolean = false) => {
       if (document.visibilityState === 'visible' && navigator.onLine !== false) {
         ClassroomDB.syncAttendanceFromCloud(forcePull).then((changed) => {
-          if (mounted && changed) {
-            onRefresh();
+          if (mounted) {
+            setLiveNowMs(getServerSyncedNowMs());
+            if (changed) {
+              onRefresh();
+            }
           }
         });
       }
     };
     syncNow(false);
+    SupabaseService.syncServerClockFromCloud().then(() => {
+      if (mounted) setLiveNowMs(getServerSyncedNowMs());
+    });
+    const liveClockTimer = setInterval(() => {
+      if (mounted && document.visibilityState === 'visible') {
+        setLiveNowMs(getServerSyncedNowMs());
+      }
+    }, 15_000);
     const hasOpen = courses.some((c) =>
-      ClassroomDB.getAttendanceSessions(c.id).some((s) => s.isOpen)
+      ClassroomDB.getAttendanceSessions(c.id).some(
+        (s) => computeAttendanceLifecycle(s, getServerSyncedNowMs()).isEffectivelyOpen
+      )
     );
     const intervalMs = isInstructor && hasOpen ? 25_000 : 45_000;
     const timer = setInterval(() => syncNow(false), intervalMs);
     return () => {
       mounted = false;
+      clearInterval(liveClockTimer);
       clearInterval(timer);
     };
   }, [isInstructor, courses.length]);
@@ -79,7 +99,9 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
   // For Admin/Co-Admin: Open Attendance for a specific class
   const handleOpenClassAttendance = (course: Course, customTitle?: string) => {
     const sessions = ClassroomDB.getAttendanceSessions(course.id);
-    const existingOpen = sessions.find((s) => s.isOpen);
+    const existingOpen = sessions.find(
+      (s) => computeAttendanceLifecycle(s, liveNowMs).isEffectivelyOpen
+    );
 
     if (existingOpen) {
       showToast(`"${course.code}" တွင် Open Attendance ဖွင့်ထားပြီးသား ဖြစ်ပါသည်။`);
@@ -88,7 +110,7 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
 
     const todayIso = ClassroomDB.getLocalTodayIso();
     const existingTodayClosed = !customTitle?.trim()
-      ? sessions.find((s) => s.date === todayIso && !s.isOpen)
+      ? sessions.find((s) => s.date === todayIso && !s.isOpen && !s.autoManaged)
       : undefined;
 
     if (existingTodayClosed) {
@@ -134,10 +156,18 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
       );
       return;
     }
-    const closedCount = ClassroomDB.closeAllOpenAttendanceForCourse(courseId, currentUser);
-    if (closedCount === 0) {
-      ClassroomDB.toggleAttendanceSessionOpen(sessionId, false, currentUser);
+    const targetSession = ClassroomDB.getAttendanceSessions(courseId).find(
+      (s) => s.id === sessionId
+    );
+    if (targetSession?.autoManaged) {
+      ClassroomDB.closeAutoAttendanceNow(sessionId, currentUser);
+    } else {
+      const closedCount = ClassroomDB.closeAllOpenAttendanceForCourse(courseId, currentUser);
+      if (closedCount === 0) {
+        ClassroomDB.toggleAttendanceSessionOpen(sessionId, false, currentUser);
+      }
     }
+    setLiveNowMs(getServerSyncedNowMs());
     showToast(`🔒 "${courseCode}" ၏ Attendance Check-in ကို ပိတ်လိုက်ပါပြီ။`);
     onRefresh();
   };
@@ -178,7 +208,12 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
   if (!isInstructor) {
     const courseAttendanceCards = courses.map((course) => {
       const sessions = ClassroomDB.getAttendanceSessions(course.id);
-      const openSession = sessions.find((s) => s.isOpen);
+      const openSession = sessions.find(
+        (s) => computeAttendanceLifecycle(s, liveNowMs).isEffectivelyOpen
+      );
+      const scheduledSession = sessions.find(
+        (s) => computeAttendanceLifecycle(s, liveNowMs).isScheduled
+      );
       const stats = ClassroomDB.getStudentAttendanceStats(course.id, currentUser.id);
       const totalPct = ClassroomDB.calculateTotalAttendancePercentage(
         course.id,
@@ -193,6 +228,7 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
       return {
         course,
         openSession,
+        scheduledSession,
         stats,
         totalPct,
         myRecord,
@@ -241,7 +277,7 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {courseAttendanceCards.map(
-            ({ course, openSession, stats, totalPct, myRecord, isMarkedPresent }) => (
+            ({ course, openSession, scheduledSession, stats, totalPct, myRecord }) => (
               <div
                 key={course.id}
                 className={`p-4 rounded-xl border transition-all flex flex-col justify-between gap-3 ${
@@ -388,6 +424,21 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
                         </button>
                       )}
                     </div>
+                  ) : scheduledSession ? (
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300 py-1">
+                      <span className="font-semibold truncate tabular-nums">
+                        ⏳ {computeAttendanceLifecycle(scheduledSession, liveNowMs).opensAtMmt} တွင် ဖွင့်ပါမည်
+                      </span>
+                      {onOpenCourse && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCourse(course)}
+                          className="text-indigo-600 dark:text-indigo-400 hover:underline font-semibold cursor-pointer shrink-0"
+                        >
+                          View →
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 py-1">
                       <span>No active check-in right now</span>
@@ -415,7 +466,9 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
   // ADMIN & CO-ADMIN DASHBOARD VIEW: Open Attendance per Class & Percentages
   // =========================================================================
   const activeCourseSessions = ClassroomDB.getAttendanceSessions(activeCourse.id);
-  const activeOpenSession = activeCourseSessions.find((s) => s.isOpen);
+  const activeOpenSession = activeCourseSessions.find(
+    (s) => computeAttendanceLifecycle(s, liveNowMs).isEffectivelyOpen
+  );
   const enrolledStudentsInActive = ClassroomDB.getEnrolledStudentsForCourse(
     activeCourse,
     activeCourseSessions
@@ -464,7 +517,12 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
         {courses.map((course) => {
           const sessions = ClassroomDB.getAttendanceSessions(course.id);
-          const openSess = sessions.find((s) => s.isOpen);
+          const openSess = sessions.find(
+            (s) => computeAttendanceLifecycle(s, liveNowMs).isEffectivelyOpen
+          );
+          const scheduledSess = sessions.find(
+            (s) => computeAttendanceLifecycle(s, liveNowMs).isScheduled
+          );
           const isSelected = course.id === activeCourse.id;
           const enrolledList = ClassroomDB.getEnrolledStudentsForCourse(course, sessions);
           const avgAttendance =
@@ -501,7 +559,11 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
                   </span>
                   {openSess ? (
                     <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                      🟢 Open ({checkedInCount}/{enrolledList.length})
+                      🟢 {openSess.autoManaged ? 'Auto Open' : 'Open'} ({checkedInCount}/{enrolledList.length})
+                    </span>
+                  ) : scheduledSess ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300">
+                      ⏳ Auto Scheduled
                     </span>
                   ) : (
                     <span className="text-[10px] font-mono text-slate-400">

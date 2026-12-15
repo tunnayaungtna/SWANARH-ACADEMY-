@@ -4,6 +4,11 @@ import { CourseStream } from './CourseStream';
 import { PeopleView } from './PeopleView';
 import { PrivateNotesView } from './PrivateNotesView';
 import { ClassroomDB } from '../services/storage';
+import { SupabaseService } from '../services/supabase';
+import {
+  computeAttendanceLifecycle,
+  getServerSyncedNowMs,
+} from '../utils/attendanceSchedule';
 import { useBackHandler } from '../utils/backNavigation';
 import {
   ArrowLeft,
@@ -65,6 +70,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
   const [tabHistory, setTabHistory] = useState<ClassroomTab[]>([initialTab]);
   const activeTab = tabHistory[tabHistory.length - 1] || 'stream';
   const [, setLiveTick] = useState(0);
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => getServerSyncedNowMs());
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const [liveStatusToast, setLiveStatusToast] = useState<{
     type: 'opened' | 'closed' | 'checked_in';
@@ -197,6 +203,15 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
       setLiveTick((t) => t + 1);
     };
 
+    SupabaseService.syncServerClockFromCloud().then(() => {
+      if (mounted) setLiveNowMs(getServerSyncedNowMs());
+    });
+    const liveClockTimer = setInterval(() => {
+      if (mounted && document.visibilityState === 'visible') {
+        setLiveNowMs(getServerSyncedNowMs());
+      }
+    }, 15_000);
+
     window.addEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
     window.addEventListener('attendance-checkin-sync-state', handleCheckInSyncState);
     window.addEventListener('quiz-realtime-updated', handleRealtimeAttendanceUpdated);
@@ -206,6 +221,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
 
     return () => {
       mounted = false;
+      clearInterval(liveClockTimer);
       if (toastTimer) clearTimeout(toastTimer);
       if (adminBackupTimer) clearInterval(adminBackupTimer);
       window.removeEventListener('attendance-realtime-updated', handleRealtimeAttendanceUpdated);
@@ -271,8 +287,14 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
   });
 
   const attendanceSessions = ClassroomDB.getAttendanceSessions(course.id);
-  const openAttendanceSessions = attendanceSessions.filter((s) => Boolean(s.isOpen));
+  const openAttendanceSessions = attendanceSessions.filter(
+    (s) => computeAttendanceLifecycle(s, liveNowMs).isEffectivelyOpen
+  );
+  const scheduledAttendanceSessions = attendanceSessions.filter(
+    (s) => computeAttendanceLifecycle(s, liveNowMs).isScheduled
+  );
   const hasOpenAttendance = openAttendanceSessions.length > 0;
+  const hasScheduledAttendance = scheduledAttendanceSessions.length > 0;
   const unreadPrivateNotesCount = ClassroomDB.getUnreadPrivateNotesCount(course.id, currentUser);
   const courseQuizzesCount = ClassroomDB.getQuizzes(course.id).length;
   const courseBookDeliveriesCount = ClassroomDB.getBookDeliveries(course.id).length;
@@ -344,6 +366,13 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
           title="Attendance Check-in Open"
         >
           LIVE
+        </span>
+      ) : hasScheduledAttendance ? (
+        <span
+          className="px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[9px] font-extrabold uppercase tracking-wider shrink-0"
+          title="Scheduled Auto-Attendance (MMT)"
+        >
+          AUTO
         </span>
       ) : studentAttendancePct !== null ? (
         <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-bold tabular-nums">

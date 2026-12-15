@@ -1379,6 +1379,25 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    const defaults = getDefaultMmtStartInputs();
+                    setAutoAttDateMmt(defaults.date);
+                    setAutoAttTimeMmt(defaults.time);
+                    setAutoAttDurationMinutes(DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES);
+                    setAutoAttEnabled(true);
+                    setIsComposing(true);
+                  }}
+                  className="p-2 sm:px-3 sm:py-1.5 text-indigo-700 dark:text-indigo-300 bg-indigo-50/80 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-indigo-200 dark:border-indigo-800"
+                  title="Zoom / Class Post နှင့်တွဲဖက်၍ Auto-Open Attendance (MMT) သတ်မှတ်တင်ရန်"
+                >
+                  <CalendarCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span className="hidden md:inline">Auto Attendance</span>
+                </button>
+              )}
+
+              {isInstructor && (
+                <button
+                  type="button"
+                  onClick={() => {
                     setIsComposing(true);
                     setPublishMode('schedule');
                     if (!scheduledDateTime) setComposerQuickTime(1);
