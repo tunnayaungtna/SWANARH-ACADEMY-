@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Course, Quiz, QuizQuestion, QuizSubmission, User } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
 import {
@@ -38,6 +39,8 @@ import {
   Shuffle,
   Database,
   ArrowRight,
+  BarChart3,
+  ListChecks,
 } from 'lucide-react';
 import {
   DataFormEditorModal,
@@ -47,6 +50,18 @@ import {
   downloadDataFormPdf,
   DEFAULT_DATA_FORM_FIELDS,
 } from './ExamRoomDataFormModals';
+import {
+  DraftRestoredBanner,
+  UnsavedChangesConfirmModal,
+  getDraftStorageKey,
+  readDraft,
+  removeDraft,
+  writeDraft,
+} from './UnsavedDraftGuardModal';
+import {
+  ExamQuestionAnalysisTab,
+  ExamSummaryTab,
+} from './ExamResultsAnalytics';
 
 interface QuizzesViewProps {
   course: Course;
@@ -518,6 +533,8 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
     quiz: Quiz;
     submission?: QuizSubmission;
     isAnswerKeyOnly?: boolean;
+    submissionList?: QuizSubmission[];
+    currentIndex?: number;
   } | null>(null);
   const [scoreboardQuiz, setScoreboardQuiz] = useState<Quiz | null>(null);
   const [editorQuiz, setEditorQuiz] = useState<Quiz | 'new' | null>(null);
@@ -1957,7 +1974,7 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
         />
       )}
 
-      {/* 2. Review Answers, Explanations & Score Modal (For both Student & Teacher) */}
+      {/* 2. Review Answers, Explanations & Score Modal (For both Student & Teacher - Portal z-[70]) */}
       {reviewModalData && (
         <QuizAnswerReviewModal
           quiz={reviewModalData.quiz}
@@ -1965,6 +1982,73 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
           isAnswerKeyOnly={reviewModalData.isAnswerKeyOnly}
           currentUser={currentUser}
           onClose={() => setReviewModalData(null)}
+          hasPrevStudent={
+            Boolean(
+              reviewModalData.submissionList &&
+                typeof reviewModalData.currentIndex === 'number' &&
+                reviewModalData.currentIndex > 0
+            )
+          }
+          hasNextStudent={
+            Boolean(
+              reviewModalData.submissionList &&
+                typeof reviewModalData.currentIndex === 'number' &&
+                reviewModalData.currentIndex < reviewModalData.submissionList.length - 1
+            )
+          }
+          studentNavLabel={
+            reviewModalData.submissionList &&
+            reviewModalData.submissionList.length > 0 &&
+            typeof reviewModalData.currentIndex === 'number'
+              ? `${reviewModalData.currentIndex + 1} / ${reviewModalData.submissionList.length}`
+              : undefined
+          }
+          onPrevStudent={
+            reviewModalData.submissionList &&
+            typeof reviewModalData.currentIndex === 'number'
+              ? () => {
+                  setReviewModalData((prev) => {
+                    if (
+                      !prev ||
+                      !prev.submissionList ||
+                      typeof prev.currentIndex !== 'number' ||
+                      prev.currentIndex <= 0
+                    ) {
+                      return prev;
+                    }
+                    const nextIdx = prev.currentIndex - 1;
+                    return {
+                      ...prev,
+                      currentIndex: nextIdx,
+                      submission: prev.submissionList[nextIdx],
+                    };
+                  });
+                }
+              : undefined
+          }
+          onNextStudent={
+            reviewModalData.submissionList &&
+            typeof reviewModalData.currentIndex === 'number'
+              ? () => {
+                  setReviewModalData((prev) => {
+                    if (
+                      !prev ||
+                      !prev.submissionList ||
+                      typeof prev.currentIndex !== 'number' ||
+                      prev.currentIndex >= prev.submissionList.length - 1
+                    ) {
+                      return prev;
+                    }
+                    const nextIdx = prev.currentIndex + 1;
+                    return {
+                      ...prev,
+                      currentIndex: nextIdx,
+                      submission: prev.submissionList[nextIdx],
+                    };
+                  });
+                }
+              : undefined
+          }
           onRetake={
             reviewModalData.quiz.mode === 'practice' && !reviewModalData.isAnswerKeyOnly
               ? () => {
@@ -1985,10 +2069,13 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
           enrolledStudents={enrolledStudents}
           currentUser={currentUser}
           onClose={() => setScoreboardQuiz(null)}
-          onInspectStudentSubmission={(sub) => {
+          onInspectStudentSubmission={(sub, orderedList) => {
+            const idx = orderedList.findIndex((s) => s.studentId === sub.studentId);
             setReviewModalData({
               quiz: scoreboardQuiz,
               submission: sub,
+              submissionList: orderedList.length > 0 ? orderedList : [sub],
+              currentIndex: idx >= 0 ? idx : 0,
             });
           }}
           onDataChanged={() => {
@@ -2072,7 +2159,7 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
       {deleteConfirmQuiz && isInstructor && (
         <div
           onClick={() => setDeleteConfirmQuiz(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2684,7 +2771,24 @@ const QuizAnswerReviewModal: React.FC<{
   currentUser: User;
   onClose: () => void;
   onRetake?: () => void;
-}> = ({ quiz, submission, isAnswerKeyOnly, currentUser, onClose, onRetake }) => {
+  onPrevStudent?: () => void;
+  onNextStudent?: () => void;
+  hasPrevStudent?: boolean;
+  hasNextStudent?: boolean;
+  studentNavLabel?: string;
+}> = ({
+  quiz,
+  submission,
+  isAnswerKeyOnly,
+  currentUser,
+  onClose,
+  onRetake,
+  onPrevStudent,
+  onNextStudent,
+  hasPrevStudent,
+  hasNextStudent,
+  studentNavLabel,
+}) => {
   const [filterMode, setFilterMode] = useState<'all' | 'correct' | 'wrong'>('all');
   const [liveSubmission, setLiveSubmission] = useState<QuizSubmission | undefined>(submission);
   const [syncState, setSyncState] = useState(() => ClassroomDB.getQuizSubmissionSyncState(quiz.id));
@@ -2890,18 +2994,22 @@ const QuizAnswerReviewModal: React.FC<{
 
   const isViewingOwn = liveSubmission?.studentId === currentUser.id;
 
-  return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-sm"
-    >
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-4">
+      <div
+        onClick={onClose}
+        className="fixed inset-0 z-[65] bg-slate-950/80 backdrop-blur-sm"
+        aria-hidden="true"
+      />
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-4xl max-h-[94dvh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
+        className="relative z-[70] w-full max-w-4xl max-h-[94dvh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
       >
         {/* Modal Header */}
-        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 flex items-center justify-between gap-3 shrink-0">
-          <div className="min-w-0">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
                 {isAnswerKeyOnly
@@ -2921,13 +3029,47 @@ const QuizAnswerReviewModal: React.FC<{
             </h3>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1.5 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-rose-100 text-slate-700 dark:text-slate-200 hover:text-rose-600 text-xs font-extrabold cursor-pointer shrink-0"
-          >
-            ✕ ပိတ်မည်
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {(onPrevStudent || onNextStudent) && !isAnswerKeyOnly && (
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={onPrevStudent}
+                  disabled={!hasPrevStudent}
+                  className="px-2.5 py-1 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer transition-colors"
+                  title="ရှေ့ကျောင်းသား (Previous Student)"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">ရှေ့ကျောင်းသား (Prev)</span>
+                  <span className="sm:hidden">Prev</span>
+                </button>
+                {studentNavLabel && (
+                  <span className="px-2 py-0.5 text-[11px] font-extrabold font-mono text-indigo-600 dark:text-indigo-400 tabular-nums border-x border-slate-200 dark:border-slate-700">
+                    {studentNavLabel}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={onNextStudent}
+                  disabled={!hasNextStudent}
+                  className="px-2.5 py-1 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer transition-colors"
+                  title="နောက်ကျောင်းသား (Next Student)"
+                >
+                  <span className="hidden sm:inline">နောက်ကျောင်းသား (Next)</span>
+                  <span className="sm:hidden">Next</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-rose-100 text-slate-700 dark:text-slate-200 hover:text-rose-600 text-xs font-extrabold cursor-pointer shrink-0"
+            >
+              ✕ ပိတ်မည်
+            </button>
+          </div>
         </div>
 
         {/* Saving submission... / Retry Status Banner inside Review Modal */}
@@ -3278,7 +3420,8 @@ const QuizAnswerReviewModal: React.FC<{
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 
@@ -3291,7 +3434,7 @@ const TeacherQuizScoreboardModal: React.FC<{
   enrolledStudents: User[];
   currentUser: User;
   onClose: () => void;
-  onInspectStudentSubmission: (sub: QuizSubmission) => void;
+  onInspectStudentSubmission: (sub: QuizSubmission, orderedSubmissions: QuizSubmission[]) => void;
   onDataChanged: () => void;
 }> = ({
   quiz,
@@ -3302,6 +3445,7 @@ const TeacherQuizScoreboardModal: React.FC<{
   onInspectStudentSubmission,
   onDataChanged,
 }) => {
+  const [analyticsTab, setAnalyticsTab] = useState<'summary' | 'questions' | 'individual'>('summary');
   const [search, setSearch] = useState('');
   const [tabFilter, setTabFilter] = useState<'all' | 'submitted' | 'pending' | 'passed' | 'failed'>(
     'all'
@@ -3514,170 +3658,242 @@ const TeacherQuizScoreboardModal: React.FC<{
           </div>
         </div>
 
-        {/* Filter & Search Bar */}
-        <div className="px-4 sm:px-6 py-3 bg-slate-100/70 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setTabFilter('all')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                tabFilter === 'all'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              အားလုံး ({rows.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTabFilter('submitted')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                tabFilter === 'submitted'
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300'
-              }`}
-            >
-              ဖြေဆိုပြီး ({submittedCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTabFilter('pending')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                tabFilter === 'pending'
-                  ? 'bg-amber-600 text-white'
-                  : 'bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-300'
-              }`}
-            >
-              မဖြေရသေးသူ ({pendingCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTabFilter('passed')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                tabFilter === 'passed'
-                  ? 'bg-teal-600 text-white'
-                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              အောင်မြင်သူ ({passedCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTabFilter('failed')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                tabFilter === 'failed'
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-300'
-              }`}
-            >
-              ကျရှုံးသူ ({failedCount})
-            </button>
-          </div>
+        {/* Google Forms-Style 3-Tab Switcher */}
+        <div className="px-4 sm:px-6 pt-2 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto shrink-0">
+          <button
+            type="button"
+            onClick={() => setAnalyticsTab('summary')}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              analyticsTab === 'summary'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+            <span>ခြုံငုံသုံးသပ်ချက် (Summary)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAnalyticsTab('questions')}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              analyticsTab === 'questions'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <ListChecks className="w-4 h-4" />
+            <span>မေးခွန်းအလိုက် (Question Analysis)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAnalyticsTab('individual')}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              analyticsTab === 'individual'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>တစ်ဦးချင်းစာရင်း (Individual · {submittedCount})</span>
+          </button>
+        </div>
 
-          <div className="relative w-full sm:w-64">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="ကျောင်းသားအမည် ရှာရန်..."
-              className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
+        {/* Tab 1: Summary Analytics */}
+        {analyticsTab === 'summary' && (
+          <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-50/50 dark:bg-slate-950/30">
+            <ExamSummaryTab
+              quiz={quiz}
+              cleanQuestions={cleanQuestions}
+              submissions={submissions}
+              enrolledStudents={enrolledStudents}
             />
           </div>
-        </div>
+        )}
 
-        {/* Student Score List */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-2.5">
-          {filteredRows.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              ရှာဖွေမှုနှင့် ကိုက်ညီသော ကျောင်းသားစာရင်း မရှိပါ။
-            </div>
-          ) : (
-            filteredRows.map((row, idx) => {
-              const sub = row.submission;
-              return (
-                <div
-                  key={row.studentId}
-                  className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        {/* Tab 2: Question-by-Question Analysis */}
+        {analyticsTab === 'questions' && (
+          <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-50/50 dark:bg-slate-950/30">
+            <ExamQuestionAnalysisTab
+              cleanQuestions={cleanQuestions}
+              submissions={submissions}
+            />
+          </div>
+        )}
+
+        {/* Tab 3: Individual Student Submissions */}
+        {analyticsTab === 'individual' && (
+          <>
+            {/* Filter & Search Bar */}
+            <div className="px-4 sm:px-6 py-3 bg-slate-100/70 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setTabFilter('all')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    tabFilter === 'all'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-7 h-7 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-mono text-xs font-extrabold flex items-center justify-center shrink-0">
-                      #{idx + 1}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                        {row.name}{' '}
-                        {row.username && (
-                          <span className="text-[11px] font-mono font-normal text-slate-500">
-                            (@{row.username})
+                  အားလုံး ({rows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTabFilter('submitted')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    tabFilter === 'submitted'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  ဖြေဆိုပြီး ({submittedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTabFilter('pending')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    tabFilter === 'pending'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  မဖြေရသေးသူ ({pendingCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTabFilter('passed')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    tabFilter === 'passed'
+                      ? 'bg-teal-600 text-white'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  အောင်မြင်သူ ({passedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTabFilter('failed')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    tabFilter === 'failed'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-300'
+                  }`}
+                >
+                  ကျရှုံးသူ ({failedCount})
+                </button>
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="ကျောင်းသားအမည် ရှာရန်..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+
+            {/* Student Score List */}
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-2.5">
+              {filteredRows.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  ရှာဖွေမှုနှင့် ကိုက်ညီသော ကျောင်းသားစာရင်း မရှိပါ။
+                </div>
+              ) : (
+                (() => {
+                  const orderedSubmitted = filteredRows
+                    .map((r) => r.submission)
+                    .filter((s): s is QuizSubmission => Boolean(s));
+                  return filteredRows.map((row, idx) => {
+                    const sub = row.submission;
+                    return (
+                      <div
+                        key={row.studentId}
+                        className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-7 h-7 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-mono text-xs font-extrabold flex items-center justify-center shrink-0">
+                            #{idx + 1}
                           </span>
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                              {row.name}{' '}
+                              {row.username && (
+                                <span className="text-[11px] font-mono font-normal text-slate-500">
+                                  (@{row.username})
+                                </span>
+                              )}
+                            </div>
+                            {sub ? (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                                {sub.startedAtMmt ? `စနှိပ်ချိန်: ${sub.startedAtMmt} · ` : ''}
+                                အပ်နှံချိန်: {sub.submittedAt}{' '}
+                                {sub.timeSpentSeconds
+                                  ? `· ကြာချိန် ${formatDurationSeconds(sub.timeSpentSeconds)}`
+                                  : ''}
+                                {sub.autoSubmittedOnTimeout ? ' · (⏰ အချိန်ပြည့် Auto-Closed)' : ''}
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-amber-600 dark:text-amber-400 font-semibold">
+                                ⏳ မဖြေဆိုရသေးပါ
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {sub ? (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <span
+                              className={`px-3 py-1 rounded-xl font-mono text-xs font-extrabold ${
+                                sub.passed
+                                  ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
+                                  : 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
+                              }`}
+                            >
+                              {row.correctCount}/{cleanQuestions.length} မှတ် · ({sub.score}%) ·{' '}
+                              {sub.passed ? 'PASS' : 'FAIL'}
+                            </span>
+
+                            <button
+                              type="button"
+                              onClick={() => onInspectStudentSubmission(sub, orderedSubmitted)}
+                              className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>အဖြေလွှာကြည့်ရန်</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                ClassroomDB.resetStudentQuizSubmission(
+                                  quiz.id,
+                                  row.studentId,
+                                  currentUser
+                                );
+                                setLocalTick((t) => t + 1);
+                                onDataChanged();
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-rose-100 text-slate-600 dark:text-slate-300 hover:text-rose-600 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                              title="ဤကျောင်းသားအား ပြန်လည်ဖြေဆိုခွင့်ပြုရန် (Reset Attempt)"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>ပြန်ဖြေခွင့်ပြုမည်</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs font-mono text-slate-400">Pending</span>
                         )}
                       </div>
-                      {sub ? (
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                          {sub.startedAtMmt ? `စနှိပ်ချိန်: ${sub.startedAtMmt} · ` : ''}
-                          အပ်နှံချိန်: {sub.submittedAt}{' '}
-                          {sub.timeSpentSeconds
-                            ? `· ကြာချိန် ${formatDurationSeconds(sub.timeSpentSeconds)}`
-                            : ''}
-                          {sub.autoSubmittedOnTimeout ? ' · (⏰ အချိန်ပြည့် Auto-Closed)' : ''}
-                        </div>
-                      ) : (
-                        <div className="text-[11px] text-amber-600 dark:text-amber-400 font-semibold">
-                          ⏳ မဖြေဆိုရသေးပါ
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {sub ? (
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <span
-                        className={`px-3 py-1 rounded-xl font-mono text-xs font-extrabold ${
-                          sub.passed
-                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
-                            : 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
-                        }`}
-                      >
-                        {row.correctCount}/{cleanQuestions.length} မှတ် · ({sub.score}%) ·{' '}
-                        {sub.passed ? 'PASS' : 'FAIL'}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() => onInspectStudentSubmission(sub)}
-                        className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>အဖြေလွှာကြည့်ရန်</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          ClassroomDB.resetStudentQuizSubmission(
-                            quiz.id,
-                            row.studentId,
-                            currentUser
-                          );
-                          setLocalTick((t) => t + 1);
-                          onDataChanged();
-                        }}
-                        className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-rose-100 text-slate-600 dark:text-slate-300 hover:text-rose-600 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                        title="ဤကျောင်းသားအား ပြန်လည်ဖြေဆိုခွင့်ပြုရန် (Reset Attempt)"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>ပြန်ဖြေခွင့်ပြုမည်</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <span className="text-xs font-mono text-slate-400">Pending</span>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
+                    );
+                  });
+                })()
+              )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -3886,38 +4102,87 @@ const QuizEditorModal: React.FC<{
   onClose: () => void;
   onSaved: () => void;
 }> = ({ course, currentUser, initialQuiz, onClose, onSaved }) => {
-  const [title, setTitle] = useState(initialQuiz?.title || '');
-  const [description, setDescription] = useState(
-    initialQuiz?.description ||
-      'မေးခွန်းအားလုံးကို သေချာဖတ်ရှုပြီး အမှန်ဆုံးအဖြေကို ရွေးချယ်ဖြေဆိုပါ။ ဖြေဆိုပြီးသည်နှင့် ရမှတ်နှင့် အဖြေမှန်များကို ချက်ချင်း ကြည့်ရှုနိုင်ပါသည်။'
+  const draftKey = useMemo(
+    () => getDraftStorageKey(course.id, initialQuiz ? 'edit' : 'exam_new', initialQuiz?.id),
+    [course.id, initialQuiz]
   );
-  const [mode, setMode] = useState<'exam' | 'practice'>(initialQuiz?.mode || 'exam');
-  const [durationMinutes, setDurationMinutes] = useState(initialQuiz?.durationMinutes || 20);
-  const [passingScore, setPassingScore] = useState(initialQuiz?.passingScore || 60);
+
+  const baselineValues = useMemo(() => {
+    const tzMode: 'MMT' | 'LOCAL' = initialQuiz?.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT';
+    const existingQs = (initialQuiz?.questions || []).filter(
+      (q) => q && q.id !== '__quiz_meta__'
+    );
+    const defaultQuestions: QuizQuestion[] =
+      existingQs.length > 0
+        ? existingQs
+        : [
+            {
+              id: 'q-initial-1',
+              question: '',
+              options: ['', '', '', ''],
+              correctIndex: 0,
+              explanation: '',
+            },
+          ];
+
+    return {
+      title: initialQuiz?.title || '',
+      description:
+        initialQuiz?.description ||
+        'မေးခွန်းအားလုံးကို သေချာဖတ်ရှုပြီး အမှန်ဆုံးအဖြေကို ရွေးချယ်ဖြေဆိုပါ။ ဖြေဆိုပြီးသည်နှင့် ရမှတ်နှင့် အဖြေမှန်များကို ချက်ချင်း ကြည့်ရှုနိုင်ပါသည်။',
+      mode: (initialQuiz?.mode || 'exam') as 'exam' | 'practice',
+      durationMinutes: initialQuiz?.durationMinutes || 20,
+      passingScore: initialQuiz?.passingScore || 60,
+      enableFlashcards: initialQuiz?.enableFlashcards !== false,
+      shuffleQuestions: initialQuiz ? Boolean(initialQuiz.shuffleQuestions) : true,
+      shuffleOptions: initialQuiz ? Boolean(initialQuiz.shuffleOptions) : true,
+      isOpen: initialQuiz?.isOpen !== false,
+      timezoneMode: tzMode,
+      scheduledOpenAt: toDatetimeLocalInputValue(initialQuiz?.scheduledOpenAt, tzMode),
+      scheduledCloseAt: toDatetimeLocalInputValue(initialQuiz?.scheduledCloseAt, tzMode),
+      questions: defaultQuestions,
+      bulkText: '',
+    };
+  }, [initialQuiz]);
+
+  const initialRestored = useMemo(
+    () => readDraft<typeof baselineValues>(draftKey),
+    [draftKey]
+  );
+
+  const [title, setTitle] = useState(initialRestored?.data.title ?? baselineValues.title);
+  const [description, setDescription] = useState(
+    initialRestored?.data.description ?? baselineValues.description
+  );
+  const [mode, setMode] = useState<'exam' | 'practice'>(
+    initialRestored?.data.mode ?? baselineValues.mode
+  );
+  const [durationMinutes, setDurationMinutes] = useState(
+    initialRestored?.data.durationMinutes ?? baselineValues.durationMinutes
+  );
+  const [passingScore, setPassingScore] = useState(
+    initialRestored?.data.passingScore ?? baselineValues.passingScore
+  );
   const [enableFlashcards, setEnableFlashcards] = useState(
-    initialQuiz?.enableFlashcards !== false
+    initialRestored?.data.enableFlashcards ?? baselineValues.enableFlashcards
   );
   const [shuffleQuestions, setShuffleQuestions] = useState<boolean>(
-    initialQuiz ? Boolean(initialQuiz.shuffleQuestions) : true
+    initialRestored?.data.shuffleQuestions ?? baselineValues.shuffleQuestions
   );
   const [shuffleOptions, setShuffleOptions] = useState<boolean>(
-    initialQuiz ? Boolean(initialQuiz.shuffleOptions) : true
+    initialRestored?.data.shuffleOptions ?? baselineValues.shuffleOptions
   );
-  const [isOpen, setIsOpen] = useState<boolean>(initialQuiz?.isOpen !== false);
+  const [isOpen, setIsOpen] = useState<boolean>(
+    initialRestored?.data.isOpen ?? baselineValues.isOpen
+  );
   const [timezoneMode, setTimezoneMode] = useState<'MMT' | 'LOCAL'>(
-    initialQuiz?.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT'
+    initialRestored?.data.timezoneMode ?? baselineValues.timezoneMode
   );
-  const [scheduledOpenAt, setScheduledOpenAt] = useState<string>(() =>
-    toDatetimeLocalInputValue(
-      initialQuiz?.scheduledOpenAt,
-      initialQuiz?.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT'
-    )
+  const [scheduledOpenAt, setScheduledOpenAt] = useState<string>(
+    initialRestored?.data.scheduledOpenAt ?? baselineValues.scheduledOpenAt
   );
-  const [scheduledCloseAt, setScheduledCloseAt] = useState<string>(() =>
-    toDatetimeLocalInputValue(
-      initialQuiz?.scheduledCloseAt,
-      initialQuiz?.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT'
-    )
+  const [scheduledCloseAt, setScheduledCloseAt] = useState<string>(
+    initialRestored?.data.scheduledCloseAt ?? baselineValues.scheduledCloseAt
   );
   const [liveClockMs, setLiveClockMs] = useState(() => Date.now());
 
@@ -3927,27 +4192,115 @@ const QuizEditorModal: React.FC<{
   }, []);
 
   const [inputTab, setInputTab] = useState<'builder' | 'bulk' | 'bank'>('builder');
-  const [bulkText, setBulkText] = useState('');
+  const [bulkText, setBulkText] = useState(
+    initialRestored?.data.bulkText ?? baselineValues.bulkText
+  );
   const [bankSearch, setBankSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [restoredDraftSavedAt, setRestoredDraftSavedAt] = useState<string | null>(
+    initialRestored?.savedAt ?? null
+  );
+  const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
 
   const allBankQuestions = useMemo(() => ClassroomDB.getQuestionBank(), []);
 
-  const [questions, setQuestions] = useState<QuizQuestion[]>(() => {
-    const existing = (initialQuiz?.questions || []).filter(
-      (q) => q && q.id !== '__quiz_meta__'
-    );
-    if (existing.length > 0) return existing;
-    return [
-      {
-        id: `q-${Date.now()}-1`,
-        question: '',
-        options: ['', '', '', ''],
-        correctIndex: 0,
-        explanation: '',
-      },
-    ];
-  });
+  const [questions, setQuestions] = useState<QuizQuestion[]>(
+    initialRestored?.data.questions && Array.isArray(initialRestored.data.questions)
+      ? initialRestored.data.questions
+      : baselineValues.questions
+  );
+
+  const baselineSerializedRef = useRef(JSON.stringify(baselineValues));
+
+  const currentDraftState = useMemo(
+    () => ({
+      title,
+      description,
+      mode,
+      durationMinutes,
+      passingScore,
+      enableFlashcards,
+      shuffleQuestions,
+      shuffleOptions,
+      isOpen,
+      timezoneMode,
+      scheduledOpenAt,
+      scheduledCloseAt,
+      questions,
+      bulkText,
+    }),
+    [
+      title,
+      description,
+      mode,
+      durationMinutes,
+      passingScore,
+      enableFlashcards,
+      shuffleQuestions,
+      shuffleOptions,
+      isOpen,
+      timezoneMode,
+      scheduledOpenAt,
+      scheduledCloseAt,
+      questions,
+      bulkText,
+    ]
+  );
+
+  const currentSerialized = useMemo(
+    () => JSON.stringify(currentDraftState),
+    [currentDraftState]
+  );
+
+  const isDirty = currentSerialized !== baselineSerializedRef.current;
+
+  // Debounced (500ms) localStorage auto-save while editing
+  useEffect(() => {
+    if (!isDirty) return;
+    const timer = window.setTimeout(() => {
+      writeDraft(draftKey, currentDraftState);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [draftKey, currentDraftState, isDirty]);
+
+  // Warn browser unload while editing with unsaved changes
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
+
+  const handleRequestClose = () => {
+    if (isDirty) {
+      setShowUnsavedConfirm(true);
+      return;
+    }
+    onClose();
+  };
+
+  const handleClearDraft = () => {
+    removeDraft(draftKey);
+    setTitle(baselineValues.title);
+    setDescription(baselineValues.description);
+    setMode(baselineValues.mode);
+    setDurationMinutes(baselineValues.durationMinutes);
+    setPassingScore(baselineValues.passingScore);
+    setEnableFlashcards(baselineValues.enableFlashcards);
+    setShuffleQuestions(baselineValues.shuffleQuestions);
+    setShuffleOptions(baselineValues.shuffleOptions);
+    setIsOpen(baselineValues.isOpen);
+    setTimezoneMode(baselineValues.timezoneMode);
+    setScheduledOpenAt(baselineValues.scheduledOpenAt);
+    setScheduledCloseAt(baselineValues.scheduledCloseAt);
+    setQuestions(baselineValues.questions);
+    setBulkText(baselineValues.bulkText);
+    setRestoredDraftSavedAt(null);
+    setErrorMsg(null);
+  };
 
   const handleAddQuestion = () => {
     setQuestions((prev) => [
@@ -4105,14 +4458,12 @@ const QuizEditorModal: React.FC<{
       },
       currentUser
     );
+    removeDraft(draftKey);
     onSaved();
   };
 
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-sm"
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-sm">
       <div
         onClick={(e) => e.stopPropagation()}
         className="relative w-full max-w-4xl max-h-[94dvh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
@@ -4131,7 +4482,7 @@ const QuizEditorModal: React.FC<{
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleRequestClose}
             className="px-3 py-1.5 rounded-xl bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-extrabold cursor-pointer"
           >
             ✕ ပိတ်မည်
@@ -4140,6 +4491,12 @@ const QuizEditorModal: React.FC<{
 
         {/* Form Body */}
         <form onSubmit={handleSave} className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 text-xs">
+          {restoredDraftSavedAt && (
+            <DraftRestoredBanner
+              savedAt={restoredDraftSavedAt}
+              onClearDraft={handleClearDraft}
+            />
+          )}
           {errorMsg && (
             <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold">
               ⚠️ {errorMsg}
@@ -4828,7 +5185,7 @@ const QuizEditorModal: React.FC<{
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleRequestClose}
               className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 font-bold cursor-pointer"
             >
               မလုပ်တော့ပါ
@@ -4847,6 +5204,21 @@ const QuizEditorModal: React.FC<{
           </div>
         </form>
       </div>
+
+      <UnsavedChangesConfirmModal
+        open={showUnsavedConfirm}
+        onKeepEditing={() => setShowUnsavedConfirm(false)}
+        onSaveDraftAndClose={() => {
+          writeDraft(draftKey, currentDraftState);
+          setShowUnsavedConfirm(false);
+          onClose();
+        }}
+        onDiscardAndClose={() => {
+          removeDraft(draftKey);
+          setShowUnsavedConfirm(false);
+          onClose();
+        }}
+      />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Course,
   DataFormField,
@@ -24,7 +24,21 @@ import {
   Users,
   RefreshCw,
   AlertTriangle,
+  BarChart3,
+  ListChecks,
 } from 'lucide-react';
+import {
+  DraftRestoredBanner,
+  UnsavedChangesConfirmModal,
+  getDraftStorageKey,
+  readDraft,
+  removeDraft,
+  writeDraft,
+} from './UnsavedDraftGuardModal';
+import {
+  DataFormQuestionAnalysisTab,
+  DataFormSummaryTab,
+} from './ExamResultsAnalytics';
 
 const MMT_OFFSET_MS = (6 * 60 + 30) * 60 * 1000;
 
@@ -764,40 +778,138 @@ export const DataFormEditorModal: React.FC<{
   onClose: () => void;
   onSaved: () => void;
 }> = ({ course, currentUser, initialForm, onClose, onSaved }) => {
-  const [title, setTitle] = useState(
-    initialForm?.title || 'ကျောင်းသား အချက်အလက် တောင်းခံလွှာ (Student Data Form)'
+  const draftKey = useMemo(
+    () => getDraftStorageKey(course.id, initialForm ? 'edit' : 'form_new', initialForm?.id),
+    [course.id, initialForm]
   );
+
+  const baselineValues = useMemo(() => {
+    const tzMode: 'MMT' | 'LOCAL' = initialForm?.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT';
+    return {
+      title: initialForm?.title || 'ကျောင်းသား အချက်အလက် တောင်းခံလွှာ (Student Data Form)',
+      description:
+        initialForm?.description ||
+        'သင်တန်းအတွက် လိုအပ်သော အောက်ပါ အချက်အလက်များကို မှန်ကန်ပြည့်စုံစွာ ဖြည့်သွင်းပေးပါရန်။',
+      isOpen: initialForm ? initialForm.isOpen !== false : true,
+      allowStudentEdit: initialForm ? initialForm.allowStudentEditSubmission !== false : true,
+      timezoneMode: tzMode,
+      scheduledOpenAt: toDatetimeLocalValue(initialForm?.scheduledOpenAt, tzMode),
+      scheduledCloseAt: toDatetimeLocalValue(initialForm?.scheduledCloseAt, tzMode),
+      fields:
+        initialForm?.formFields && initialForm.formFields.length > 0
+          ? initialForm.formFields
+          : DEFAULT_DATA_FORM_FIELDS,
+    };
+  }, [initialForm]);
+
+  const initialRestored = useMemo(
+    () => readDraft<typeof baselineValues>(draftKey),
+    [draftKey]
+  );
+
+  const [title, setTitle] = useState(initialRestored?.data.title ?? baselineValues.title);
   const [description, setDescription] = useState(
-    initialForm?.description ||
-      'သင်တန်းအတွက် လိုအပ်သော အောက်ပါ အချက်အလက်များကို မှန်ကန်ပြည့်စုံစွာ ဖြည့်သွင်းပေးပါရန်။'
+    initialRestored?.data.description ?? baselineValues.description
   );
   const [isOpen, setIsOpen] = useState<boolean>(
-    initialForm ? initialForm.isOpen !== false : true
+    initialRestored?.data.isOpen ?? baselineValues.isOpen
   );
   const [allowStudentEdit, setAllowStudentEdit] = useState<boolean>(
-    initialForm ? initialForm.allowStudentEditSubmission !== false : true
+    initialRestored?.data.allowStudentEdit ?? baselineValues.allowStudentEdit
   );
   const [timezoneMode, setTimezoneMode] = useState<'MMT' | 'LOCAL'>(
-    initialForm?.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT'
+    initialRestored?.data.timezoneMode ?? baselineValues.timezoneMode
   );
-  const [scheduledOpenAt, setScheduledOpenAt] = useState<string>(() =>
-    toDatetimeLocalValue(
-      initialForm?.scheduledOpenAt,
-      initialForm?.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT'
-    )
+  const [scheduledOpenAt, setScheduledOpenAt] = useState<string>(
+    initialRestored?.data.scheduledOpenAt ?? baselineValues.scheduledOpenAt
   );
-  const [scheduledCloseAt, setScheduledCloseAt] = useState<string>(() =>
-    toDatetimeLocalValue(
-      initialForm?.scheduledCloseAt,
-      initialForm?.timezoneMode === 'LOCAL' ? 'LOCAL' : 'MMT'
-    )
+  const [scheduledCloseAt, setScheduledCloseAt] = useState<string>(
+    initialRestored?.data.scheduledCloseAt ?? baselineValues.scheduledCloseAt
   );
-  const [fields, setFields] = useState<DataFormField[]>(() =>
-    initialForm?.formFields && initialForm.formFields.length > 0
-      ? initialForm.formFields
-      : DEFAULT_DATA_FORM_FIELDS
+  const [fields, setFields] = useState<DataFormField[]>(
+    initialRestored?.data.fields && Array.isArray(initialRestored.data.fields)
+      ? initialRestored.data.fields
+      : baselineValues.fields
   );
+  const [restoredDraftSavedAt, setRestoredDraftSavedAt] = useState<string | null>(
+    initialRestored?.savedAt ?? null
+  );
+  const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const baselineSerializedRef = useRef(JSON.stringify(baselineValues));
+
+  const currentDraftState = useMemo(
+    () => ({
+      title,
+      description,
+      isOpen,
+      allowStudentEdit,
+      timezoneMode,
+      scheduledOpenAt,
+      scheduledCloseAt,
+      fields,
+    }),
+    [
+      title,
+      description,
+      isOpen,
+      allowStudentEdit,
+      timezoneMode,
+      scheduledOpenAt,
+      scheduledCloseAt,
+      fields,
+    ]
+  );
+
+  const currentSerialized = useMemo(
+    () => JSON.stringify(currentDraftState),
+    [currentDraftState]
+  );
+
+  const isDirty = currentSerialized !== baselineSerializedRef.current;
+
+  // Debounced (500ms) localStorage auto-save while editing
+  useEffect(() => {
+    if (!isDirty) return;
+    const timer = window.setTimeout(() => {
+      writeDraft(draftKey, currentDraftState);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [draftKey, currentDraftState, isDirty]);
+
+  // Warn browser tab close/reload while editing with unsaved changes
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
+
+  const handleRequestClose = () => {
+    if (isDirty) {
+      setShowUnsavedConfirm(true);
+      return;
+    }
+    onClose();
+  };
+
+  const handleClearDraft = () => {
+    removeDraft(draftKey);
+    setTitle(baselineValues.title);
+    setDescription(baselineValues.description);
+    setIsOpen(baselineValues.isOpen);
+    setAllowStudentEdit(baselineValues.allowStudentEdit);
+    setTimezoneMode(baselineValues.timezoneMode);
+    setScheduledOpenAt(baselineValues.scheduledOpenAt);
+    setScheduledCloseAt(baselineValues.scheduledCloseAt);
+    setFields(baselineValues.fields);
+    setRestoredDraftSavedAt(null);
+    setErrorMsg(null);
+  };
 
   const handleApplyPreset = (presetId: string) => {
     const preset = DATA_FORM_PRESETS.find((p) => p.id === presetId);
@@ -916,6 +1028,7 @@ export const DataFormEditorModal: React.FC<{
         },
         currentUser
       );
+      removeDraft(draftKey);
       setErrorMsg(null);
       onSaved();
     } catch (err) {
@@ -928,10 +1041,7 @@ export const DataFormEditorModal: React.FC<{
   };
 
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto"
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-3xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-4"
@@ -954,14 +1064,20 @@ export const DataFormEditorModal: React.FC<{
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 cursor-pointer"
+            onClick={handleRequestClose}
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSave} className="p-5 space-y-5 max-h-[84dvh] overflow-y-auto">
+          {restoredDraftSavedAt && (
+            <DraftRestoredBanner
+              savedAt={restoredDraftSavedAt}
+              onClearDraft={handleClearDraft}
+            />
+          )}
           {errorMsg && (
             <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-200">
               {errorMsg}
@@ -1247,7 +1363,7 @@ export const DataFormEditorModal: React.FC<{
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-end gap-2.5">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleRequestClose}
               className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
             >
               ပယ်ဖျက်မည်
@@ -1266,6 +1382,21 @@ export const DataFormEditorModal: React.FC<{
           </div>
         </form>
       </div>
+
+      <UnsavedChangesConfirmModal
+        open={showUnsavedConfirm}
+        onKeepEditing={() => setShowUnsavedConfirm(false)}
+        onSaveDraftAndClose={() => {
+          writeDraft(draftKey, currentDraftState);
+          setShowUnsavedConfirm(false);
+          onClose();
+        }}
+        onDiscardAndClose={() => {
+          removeDraft(draftKey);
+          setShowUnsavedConfirm(false);
+          onClose();
+        }}
+      />
     </div>
   );
 };
@@ -1629,6 +1760,7 @@ export const DataFormResponsesModal: React.FC<{
   onClose,
   onRefresh,
 }) => {
+  const [activeTab, setActiveTab] = useState<'summary' | 'questions' | 'individual'>('summary');
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -1799,119 +1931,183 @@ export const DataFormResponsesModal: React.FC<{
           </div>
         </div>
 
-        {/* Search & Summary Bar */}
-        <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
-            <span className="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-800">
-              တောင်းခံထားသော အချက်အလက် ({fields.length}) ချက်
-            </span>
-            <span className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800">
-              ဖြည့်သွင်းပြီးသူ ({allSubmissions.length}) ဦး
-            </span>
-            <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
-              မဖြည့်ရသေးသူ ({Math.max(0, enrolledStudents.length - allSubmissions.length)}) ဦး
-            </span>
-          </div>
-
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ကျောင်းသားအမည်၊ ဖုန်း၊ အချက်အလက် ရှာရန်..."
-              className="w-full pl-9 pr-8 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+        {/* Google Forms-Style 3-Tab Switcher */}
+        <div className="px-5 pt-2.5 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTab('summary')}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              activeTab === 'summary'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+            <span>ခြုံငုံသုံးသပ်ချက် (Summary)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('questions')}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              activeTab === 'questions'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <ListChecks className="w-4 h-4" />
+            <span>မေးခွန်းအလိုက် (Question Analysis)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('individual')}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              activeTab === 'individual'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>တစ်ဦးချင်းစာရင်း (Individual · {allSubmissions.length})</span>
+          </button>
         </div>
 
-        {/* Responses Table */}
-        <div className="p-5 max-h-[70dvh] overflow-auto">
-          {filteredSubmissions.length === 0 ? (
-            <div className="py-12 text-center space-y-3 border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">
-              <Users className="w-10 h-10 text-slate-400 mx-auto" />
-              <div className="space-y-1">
-                <p className="text-sm font-extrabold text-slate-700 dark:text-slate-200">
-                  ဖြည့်သွင်းထားသော ကျောင်းသား အချက်အလက် မရှိသေးပါ
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  ကျောင်းသားများက Exam Room ထဲရှိ ဤဖောင်တွင် ဝင်ရောက်ဖြည့်သွင်းသည့်အခါ စာရင်းအားလုံး ဤဇယားတွင် ပေါ်လာပါမည်။
-                </p>
+        {/* Tab Content */}
+        {activeTab === 'summary' && (
+          <div className="p-5 max-h-[72dvh] overflow-y-auto bg-slate-50/50 dark:bg-slate-950/30">
+            <DataFormSummaryTab
+              fields={fields}
+              submissions={allSubmissions}
+              enrolledStudents={enrolledStudents}
+            />
+          </div>
+        )}
+
+        {activeTab === 'questions' && (
+          <div className="p-5 max-h-[72dvh] overflow-y-auto bg-slate-50/50 dark:bg-slate-950/30">
+            <DataFormQuestionAnalysisTab
+              fields={fields}
+              submissions={allSubmissions}
+            />
+          </div>
+        )}
+
+        {activeTab === 'individual' && (
+          <>
+            {/* Search & Summary Bar */}
+            <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                <span className="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-800">
+                  တောင်းခံထားသော အချက်အလက် ({fields.length}) ချက်
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800">
+                  ဖြည့်သွင်းပြီးသူ ({allSubmissions.length}) ဦး
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
+                  မဖြည့်ရသေးသူ ({Math.max(0, enrolledStudents.length - allSubmissions.length)}) ဦး
+                </span>
+              </div>
+
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="ကျောင်းသားအမည်၊ ဖုန်း၊ အချက်အလက် ရှာရန်..."
+                  className="w-full pl-9 pr-8 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
-          ) : (
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-extrabold border-b border-slate-200 dark:border-slate-700">
-                    <th className="py-3 px-3 whitespace-nowrap">စဉ်</th>
-                    <th className="py-3 px-3 whitespace-nowrap">အကောင့်အမည်</th>
-                    {fields.map((f) => (
-                      <th key={f.id} className="py-3 px-3 min-w-[140px]">
-                        {f.label}
-                      </th>
-                    ))}
-                    <th className="py-3 px-3 whitespace-nowrap">ပေးပို့ချိန် (MMT)</th>
-                    <th className="py-3 px-3 text-right whitespace-nowrap">စီမံရန်</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredSubmissions.map((sub, idx) => {
-                    const resp = sub.formResponses || {};
-                    return (
-                      <tr
-                        key={sub.id}
-                        className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
-                      >
-                        <td className="py-3 px-3 font-mono font-bold text-slate-500">
-                          {idx + 1}
-                        </td>
-                        <td className="py-3 px-3 font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
-                          <div>{sub.studentName}</div>
-                          {sub.studentUsername && (
-                            <div className="text-[10px] font-mono text-slate-400">
-                              @{sub.studentUsername}
-                            </div>
-                          )}
-                        </td>
+
+            {/* Responses Table */}
+            <div className="p-5 max-h-[64dvh] overflow-auto">
+              {filteredSubmissions.length === 0 ? (
+                <div className="py-12 text-center space-y-3 border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">
+                  <Users className="w-10 h-10 text-slate-400 mx-auto" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-extrabold text-slate-700 dark:text-slate-200">
+                      ဖြည့်သွင်းထားသော ကျောင်းသား အချက်အလက် မရှိသေးပါ
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      ကျောင်းသားများက Exam Room ထဲရှိ ဤဖောင်တွင် ဝင်ရောက်ဖြည့်သွင်းသည့်အခါ စာရင်းအားလုံး ဤဇယားတွင် ပေါ်လာပါမည်။
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-extrabold border-b border-slate-200 dark:border-slate-700">
+                        <th className="py-3 px-3 whitespace-nowrap">စဉ်</th>
+                        <th className="py-3 px-3 whitespace-nowrap">အကောင့်အမည်</th>
                         {fields.map((f) => (
-                          <td
-                            key={f.id}
-                            className="py-3 px-3 font-semibold text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words max-w-xs"
-                          >
-                            {resp[f.id] || '-'}
-                          </td>
+                          <th key={f.id} className="py-3 px-3 min-w-[140px]">
+                            {f.label}
+                          </th>
                         ))}
-                        <td className="py-3 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                          {sub.submittedAt}
-                        </td>
-                        <td className="py-3 px-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSingleSubmission(sub.studentId)}
-                            className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-600 dark:text-rose-400 text-[11px] font-bold cursor-pointer"
-                            title="ဤကျောင်းသား၏ ဖြည့်သွင်းချက်ကို ဖျက်၍ ပြန်ဖြည့်ခွင့်ပြုရန်"
-                          >
-                            ဖျက်မည်
-                          </button>
-                        </td>
+                        <th className="py-3 px-3 whitespace-nowrap">ပေးပို့ချိန် (MMT)</th>
+                        <th className="py-3 px-3 text-right whitespace-nowrap">စီမံရန်</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {filteredSubmissions.map((sub, idx) => {
+                        const resp = sub.formResponses || {};
+                        return (
+                          <tr
+                            key={sub.id}
+                            className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                          >
+                            <td className="py-3 px-3 font-mono font-bold text-slate-500">
+                              {idx + 1}
+                            </td>
+                            <td className="py-3 px-3 font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
+                              <div>{sub.studentName}</div>
+                              {sub.studentUsername && (
+                                <div className="text-[10px] font-mono text-slate-400">
+                                  @{sub.studentUsername}
+                                </div>
+                              )}
+                            </td>
+                            {fields.map((f) => (
+                              <td
+                                key={f.id}
+                                className="py-3 px-3 font-semibold text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words max-w-xs"
+                              >
+                                {resp[f.id] || '-'}
+                              </td>
+                            ))}
+                            <td className="py-3 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                              {sub.submittedAt}
+                            </td>
+                            <td className="py-3 px-3 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSingleSubmission(sub.studentId)}
+                                className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-600 dark:text-rose-400 text-[11px] font-bold cursor-pointer"
+                                title="ဤကျောင်းသား၏ ဖြည့်သွင်းချက်ကို ဖျက်၍ ပြန်ဖြည့်ခွင့်ပြုရန်"
+                              >
+                                ဖျက်မည်
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
     </div>
   );
