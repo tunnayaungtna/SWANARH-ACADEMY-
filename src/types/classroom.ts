@@ -344,10 +344,14 @@ export interface BookDeliveryRecord {
   studentId: string;
   rollNo: string;
   studentName: string;
+  region?: string;
+  township?: string;
+  streetAddress?: string;
   address: string;
   phone: string;
   note?: string;
   status: BookDeliveryStatus;
+  editUnlocked?: boolean;
   batchNumber?: number;
   shippingNote?: string;
   shippedAt?: string;

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Course,
   User,
@@ -15,7 +16,6 @@ import {
   Edit3,
   Trash2,
   CheckCircle2,
-  Clock,
   Search,
   Settings,
   FileSpreadsheet,
@@ -33,6 +33,12 @@ import {
   ClipboardPaste,
   PackageCheck,
   Lock,
+  Unlock,
+  ShieldCheck,
+  LayoutGrid,
+  Table,
+  Loader2,
+  Filter,
   Layers,
   History,
   UserX,
@@ -44,6 +50,23 @@ import {
   ConfirmBookReceivedDialog,
   formatShortShippedDate,
 } from './BookDeliveryReminderBanner';
+import {
+  ABROAD_OTHER_DIVISION_MM,
+  OTHER_TOWNSHIP_MM,
+  findDivisionByNameOrCode,
+  formatStructuredAddress,
+  inferRegionFromRecord,
+  normalizeMyanmarDigits,
+  validateMyanmarPhone,
+} from '../data/myanmarLocations';
+import { MyanmarLocationPicker, MyanmarLocationValue } from './MyanmarLocationPicker';
+import {
+  BookDeliveryPdfLayout,
+  TABLE_ROWS_PER_PAGE,
+  generatePortraitBookDeliveryPdf,
+  renderA4Sticker2x4PageToCanvas,
+  renderA4TableListPageToCanvas,
+} from '../utils/bookDeliveryPdf';
 
 export const SWANARH_SLIP_TEMPLATE_ASSET = '/assets/aistudio/image_6f500bfd.png';
 
@@ -168,10 +191,63 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
 }
 
 /**
- * Strictly keeps only English numbers (0-9) for Roll No.
+ * Strictly keeps only English numbers (0-9) for Roll No., auto-converting Burmese numerals (၀-၉).
  */
 function sanitizeEnglishRollNo(value: string): string {
-  return (value || '').replace(/[^0-9]/g, '');
+  return normalizeMyanmarDigits(value || '').replace(/[^0-9]/g, '');
+}
+
+const EMPTY_LOCATION_VALUE: MyanmarLocationValue = {
+  regionSelection: '',
+  manualRegion: '',
+  townshipSelection: '',
+  manualTownship: '',
+};
+
+function locationValueFromRecord(rec?: BookDeliveryRecord | null): MyanmarLocationValue {
+  if (!rec?.region || !rec.region.trim()) {
+    return { ...EMPTY_LOCATION_VALUE };
+  }
+  const matchedDiv = findDivisionByNameOrCode(rec.region);
+  if (matchedDiv) {
+    const rawTownship = (rec.township || '').trim();
+    const matchedTownship = rawTownship
+      ? matchedDiv.townships.find(
+          (t) => t.mm === rawTownship || t.en.toLowerCase() === rawTownship.toLowerCase()
+        )
+      : undefined;
+    return {
+      regionSelection: matchedDiv.mm,
+      manualRegion: '',
+      townshipSelection: matchedTownship
+        ? matchedTownship.mm
+        : rawTownship
+        ? OTHER_TOWNSHIP_MM
+        : '',
+      manualTownship: matchedTownship ? '' : rawTownship,
+    };
+  }
+  return {
+    regionSelection: ABROAD_OTHER_DIVISION_MM,
+    manualRegion: rec.region.trim(),
+    townshipSelection: '',
+    manualTownship: (rec.township || '').trim(),
+  };
+}
+
+function resolveLocationOutput(loc: MyanmarLocationValue): {
+  region: string;
+  township: string;
+  isAbroad: boolean;
+} {
+  const isAbroad = loc.regionSelection === ABROAD_OTHER_DIVISION_MM;
+  const region = isAbroad ? loc.manualRegion.trim() : loc.regionSelection.trim();
+  const township = isAbroad
+    ? loc.manualTownship.trim()
+    : loc.townshipSelection === OTHER_TOWNSHIP_MM
+    ? loc.manualTownship.trim()
+    : loc.townshipSelection.trim();
+  return { region, township, isAbroad };
 }
 
 /**
@@ -899,22 +975,35 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     [course.id, allCourseDeliveries]
   );
 
-  // Student Self-Service Form State
+  // Student Self-Service Form State (Structured & Strictly Validated)
   const [studentRollNo, setStudentRollNo] = useState(() =>
     sanitizeEnglishRollNo(myStudentDelivery?.rollNo || '')
   );
   const [studentName, setStudentName] = useState(
     () => myStudentDelivery?.studentName || currentUser.name || ''
   );
-  const [studentAddress, setStudentAddress] = useState(
-    () => myStudentDelivery?.address || currentUser.address || ''
+  const [studentLocation, setStudentLocation] = useState<MyanmarLocationValue>(() =>
+    locationValueFromRecord(myStudentDelivery)
   );
-  const [studentPhone, setStudentPhone] = useState(
-    () => myStudentDelivery?.phone || currentUser.phone || ''
+  const [studentStreetAddress, setStudentStreetAddress] = useState(
+    () =>
+      myStudentDelivery?.streetAddress ||
+      (myStudentDelivery?.region ? '' : myStudentDelivery?.address || currentUser.address || '')
   );
-  const [studentNote, setStudentNote] = useState(
-    () => myStudentDelivery?.note || 'Royal Express'
+  const [studentPhone, setStudentPhone] = useState(() =>
+    normalizeMyanmarDigits(myStudentDelivery?.phone || currentUser.phone || '')
   );
+  const [studentNote, setStudentNote] = useState(() => myStudentDelivery?.note || '');
+  const [touchedFields, setTouchedFields] = useState<{
+    roll?: boolean;
+    name?: boolean;
+    phone?: boolean;
+    street?: boolean;
+    location?: boolean;
+  }>({});
+  const [showConfirmSubmitModal, setShowConfirmSubmitModal] = useState(false);
+  const [confirmCheckboxChecked, setConfirmCheckboxChecked] = useState(false);
+  const [isSubmittingStudentAddress, setIsSubmittingStudentAddress] = useState(false);
   const [studentSavedBanner, setStudentSavedBanner] = useState<string | null>(null);
   const [studentConfirmReceivedOpen, setStudentConfirmReceivedOpen] = useState(false);
 
@@ -922,15 +1011,78 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     if (myStudentDelivery) {
       setStudentRollNo(sanitizeEnglishRollNo(myStudentDelivery.rollNo || ''));
       setStudentName(myStudentDelivery.studentName || currentUser.name || '');
-      setStudentAddress(myStudentDelivery.address || '');
-      setStudentPhone(myStudentDelivery.phone || currentUser.phone || '');
-      setStudentNote(myStudentDelivery.note || 'Royal Express');
+      setStudentLocation(locationValueFromRecord(myStudentDelivery));
+      setStudentStreetAddress(
+        myStudentDelivery.streetAddress ||
+          (myStudentDelivery.region ? '' : myStudentDelivery.address || '')
+      );
+      setStudentPhone(normalizeMyanmarDigits(myStudentDelivery.phone || currentUser.phone || ''));
+      setStudentNote(myStudentDelivery.note || '');
     }
-  }, [myStudentDelivery?.id, myStudentDelivery?.updatedAtMs]);
+  }, [myStudentDelivery?.id, myStudentDelivery?.updatedAtMs, myStudentDelivery?.editUnlocked]);
 
-  // Instructor 4-Stage Pipeline & Batch PDF State
+  // Real-time Student Validation (Part 2: All Fields Strictly Mandatory)
+  const studentValidation = useMemo(() => {
+    const resolvedLoc = resolveLocationOutput(studentLocation);
+    const cleanRoll = sanitizeEnglishRollNo(studentRollNo);
+    const cleanName = studentName.trim();
+    const phoneResult = validateMyanmarPhone(studentPhone, resolvedLoc.isAbroad);
+    const cleanStreet = studentStreetAddress.trim();
+    const cleanDelivery = studentNote.trim();
+
+    const rollValid = cleanRoll.length > 0;
+    const nameValid = cleanName.length > 0;
+    const regionValid = resolvedLoc.region.length > 0;
+    const townshipValid = resolvedLoc.township.length > 0;
+    const streetValid = cleanStreet.length >= 10;
+    const deliveryValid = cleanDelivery.length > 0;
+
+    const missingFields: string[] = [];
+    if (!rollValid) missingFields.push('Roll No.');
+    if (!nameValid) missingFields.push('အမည်');
+    if (!phoneResult.valid) missingFields.push('ဖုန်းနံပါတ်');
+    if (!regionValid) missingFields.push(resolvedLoc.isAbroad ? 'နိုင်ငံ / ဒေသ' : 'တိုင်း / ပြည်နယ်');
+    if (!townshipValid) missingFields.push('မြို့နယ်');
+    if (!streetValid) missingFields.push('လိပ်စာအပြည့်အစုံ');
+    if (!deliveryValid) missingFields.push('ပို့ဆောင်ရေး');
+
+    const fullAddress = formatStructuredAddress({
+      streetAddress: cleanStreet,
+      township: resolvedLoc.township,
+      region: resolvedLoc.region,
+    });
+
+    return {
+      isValid: missingFields.length === 0,
+      missingFields,
+      cleanRoll,
+      cleanName,
+      phoneResult,
+      resolvedLoc,
+      cleanStreet,
+      cleanDelivery,
+      fullAddress,
+      rollValid,
+      nameValid,
+      regionValid,
+      townshipValid,
+      streetValid,
+      deliveryValid,
+    };
+  }, [
+    studentRollNo,
+    studentName,
+    studentPhone,
+    studentLocation,
+    studentStreetAddress,
+    studentNote,
+  ]);
+
+  // Instructor 4-Stage Pipeline, Region Filter & Dual-Format Batch PDF State
   const [activeStage, setActiveStage] = useState<LogisticsStageTab>('ready');
   const [activeBatchFilter, setActiveBatchFilter] = useState<number | null>(null);
+  const [regionFilter, setRegionFilter] = useState<string>('');
+  const [pdfLayout, setPdfLayout] = useState<BookDeliveryPdfLayout>('sticker_2x4');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [previewPageIdx, setPreviewPageIdx] = useState(0);
@@ -1037,6 +1189,24 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     return summaries;
   }, [allCourseDeliveries]);
 
+  // Region/State counts for active stage (supports both structured & legacy free-text records)
+  const activeStageRegionCounts = useMemo(() => {
+    const baseList =
+      activeStage === 'ready'
+        ? readyRecords
+        : activeStage === 'shipped'
+        ? shippedRecords
+        : activeStage === 'received'
+        ? receivedRecords
+        : [];
+    const counts = new Map<string, number>();
+    baseList.forEach((rec) => {
+      const inferred = inferRegionFromRecord(rec) || 'အခြား / မသတ်မှတ်ရသေး';
+      counts.set(inferred, (counts.get(inferred) || 0) + 1);
+    });
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [activeStage, readyRecords, shippedRecords, receivedRecords]);
+
   // Filtered No Address Students
   const filteredNoAddressStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1064,9 +1234,13 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
           typeof rec.batchNumber === 'number' && rec.batchNumber > 0 ? rec.batchNumber : 0;
         if (recBatch !== activeBatchFilter) return false;
       }
+      if (regionFilter) {
+        const inferred = inferRegionFromRecord(rec) || 'အခြား / မသတ်မှတ်ရသေး';
+        if (inferred !== regionFilter) return false;
+      }
       if (q) {
         const batchStr = rec.batchNumber ? `batch #${rec.batchNumber} batch ${rec.batchNumber}` : '';
-        const hay = `${rec.rollNo} ${rec.studentName} ${rec.address} ${rec.phone} ${rec.note || ''} ${rec.shippingNote || ''} ${batchStr}`.toLowerCase();
+        const hay = `${rec.rollNo} ${rec.studentName} ${rec.region || ''} ${rec.township || ''} ${rec.address} ${rec.phone} ${rec.note || ''} ${rec.shippingNote || ''} ${batchStr}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1077,6 +1251,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     shippedRecords,
     receivedRecords,
     activeBatchFilter,
+    regionFilter,
     searchQuery,
   ]);
 
@@ -1095,22 +1270,31 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     return filteredRecords;
   }, [activeStage, filteredRecords, selectedIdsInCurrentStage]);
 
-  // Chunk into A4 Landscape Pages of 4 students each
+  const itemsPerPage =
+    pdfLayout === 'sticker_2x4' ? 8 : pdfLayout === 'table_a4' ? TABLE_ROWS_PER_PAGE : 4;
+
+  // Chunk into A4 Pages according to selected PDF layout (8 for Sticker 2x4, 16 for Table A4, 4 for Official Slip 2x2)
   const a4Pages = useMemo(() => {
     const pages: Array<Array<BookDeliveryRecord | null>> = [];
     if (previewRecords.length === 0) {
-      pages.push([null, null, null, null]);
+      pages.push(
+        pdfLayout === 'table_a4'
+          ? []
+          : Array.from({ length: itemsPerPage }, () => null)
+      );
       return pages;
     }
-    for (let i = 0; i < previewRecords.length; i += 4) {
-      const slice: Array<BookDeliveryRecord | null> = previewRecords.slice(i, i + 4);
-      while (slice.length < 4) {
-        slice.push(null);
+    for (let i = 0; i < previewRecords.length; i += itemsPerPage) {
+      const slice: Array<BookDeliveryRecord | null> = previewRecords.slice(i, i + itemsPerPage);
+      if (pdfLayout !== 'table_a4') {
+        while (slice.length < itemsPerPage) {
+          slice.push(null);
+        }
       }
       pages.push(slice);
     }
     return pages;
-  }, [previewRecords]);
+  }, [previewRecords, pdfLayout, itemsPerPage]);
 
   useEffect(() => {
     if (previewPageIdx >= a4Pages.length) {
@@ -1118,34 +1302,70 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     }
   }, [a4Pages.length, previewPageIdx]);
 
-  // Render Live A4 Landscape Page Preview for Instructor
+  // Render Live A4 Preview Canvas for Instructor (Sticker 2x4, Table A4, or Official Slip 2x2)
   useEffect(() => {
     if (!isInstructor || activeStage === 'no_address' || !a4PreviewCanvasRef.current) return;
-    const currentPageRecords = a4Pages[previewPageIdx] || [null, null, null, null];
+    const currentPageRecords = a4Pages[previewPageIdx] || [];
     const previewBatchNumber =
       activeStage === 'ready'
         ? nextBatchNumber
         : activeBatchFilter && activeBatchFilter > 0
         ? activeBatchFilter
         : currentPageRecords.find((r) => r?.batchNumber)?.batchNumber;
+    const courseLabel = course.title || course.code || 'Course';
 
-    renderA4LandscapePageToCanvas(
-      a4PreviewCanvasRef.current,
-      currentPageRecords,
-      senderConfig,
-      templateImg,
-      1.5,
-      previewRecords.length > 0
-        ? {
-            batchNumber: previewBatchNumber,
-            dateLabel: formatTodayShortLabel(),
-            startIndex: previewPageIdx * 4,
-          }
-        : undefined
-    );
+    if (pdfLayout === 'sticker_2x4') {
+      renderA4Sticker2x4PageToCanvas(
+        a4PreviewCanvasRef.current,
+        currentPageRecords,
+        senderConfig,
+        courseLabel,
+        1.4,
+        previewRecords.length > 0
+          ? {
+              batchNumber: previewBatchNumber,
+              dateLabel: formatTodayShortLabel(),
+              startIndex: previewPageIdx * 8,
+            }
+          : undefined
+      );
+    } else if (pdfLayout === 'table_a4') {
+      const nonNullRecords = currentPageRecords.filter((r): r is BookDeliveryRecord => Boolean(r));
+      renderA4TableListPageToCanvas(
+        a4PreviewCanvasRef.current,
+        nonNullRecords,
+        senderConfig,
+        courseLabel,
+        1.4,
+        {
+          batchNumber: previewBatchNumber,
+          dateLabel: formatTodayShortLabel(),
+          startIndex: previewPageIdx * TABLE_ROWS_PER_PAGE,
+          pageNumber: previewPageIdx + 1,
+          totalPages: a4Pages.length,
+          totalStudents: previewRecords.length,
+        }
+      );
+    } else {
+      renderA4LandscapePageToCanvas(
+        a4PreviewCanvasRef.current,
+        currentPageRecords,
+        senderConfig,
+        templateImg,
+        1.5,
+        previewRecords.length > 0
+          ? {
+              batchNumber: previewBatchNumber,
+              dateLabel: formatTodayShortLabel(),
+              startIndex: previewPageIdx * 4,
+            }
+          : undefined
+      );
+    }
   }, [
     isInstructor,
     activeStage,
+    pdfLayout,
     a4Pages,
     previewPageIdx,
     senderConfig,
@@ -1153,6 +1373,8 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     nextBatchNumber,
     activeBatchFilter,
     previewRecords.length,
+    course.title,
+    course.code,
   ]);
 
   const showAdminFeedback = (msg: string) => {
@@ -1172,8 +1394,11 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
   };
 
   /**
-   * Core Multi-Page A4 Landscape 4-Up PDF Generator & Downloader.
-   * Supports both Ready-to-Ship batch dispatch (with confirmation modal) and Past Batch Re-print (no status change).
+   * Core Multi-Format Batch PDF Generator & Downloader.
+   * Supports:
+   * - 'sticker_2x4' (A4 Portrait 2x4 = 8 cards/page with dashed cut lines)
+   * - 'table_a4' (A4 Portrait courier handoff sign-off checklist)
+   * - 'official_slip_2x2' (SwanArh A4 Landscape 4-up Official Parcel Slip)
    */
   const generateAndDownloadBatchPdf = async (
     recordsToExport: BookDeliveryRecord[],
@@ -1182,6 +1407,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
       dateLabel?: string;
       fileTag?: string;
       openMarkShippedModal?: boolean;
+      layoutOverride?: BookDeliveryPdfLayout;
     }
   ) => {
     if (isGeneratingPdf || recordsToExport.length === 0) return;
@@ -1190,66 +1416,92 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     try {
       await new Promise((r) => setTimeout(r, 40));
 
-      const exportPages: Array<Array<BookDeliveryRecord | null>> = [];
-      for (let i = 0; i < recordsToExport.length; i += 4) {
-        const chunk: Array<BookDeliveryRecord | null> = recordsToExport.slice(i, i + 4);
-        while (chunk.length < 4) chunk.push(null);
-        exportPages.push(chunk);
-      }
-
+      const chosenLayout: BookDeliveryPdfLayout = options.layoutOverride || pdfLayout;
       const dateLabel = options.dateLabel || formatTodayShortLabel();
-      const offscreenCanvas = document.createElement('canvas');
-      const encodedPages: Array<{ jpegBytes: Uint8Array; widthPx: number; heightPx: number }> = [];
+      let generatedPageCount = 1;
 
-      for (let p = 0; p < exportPages.length; p++) {
-        renderA4LandscapePageToCanvas(
-          offscreenCanvas,
-          exportPages[p],
+      if (chosenLayout === 'sticker_2x4' || chosenLayout === 'table_a4') {
+        const res = await generatePortraitBookDeliveryPdf(
+          chosenLayout,
+          recordsToExport,
           senderConfig,
-          templateImg,
-          2.0, // High-Definition 2338 x 1654 px A4 Landscape resolution
+          course.code || 'Course',
+          course.title || course.code || 'Course',
           {
             batchNumber: options.batchNumber,
             dateLabel,
-            startIndex: p * 4,
+            fileTag: options.fileTag,
           }
         );
-        const jpegDataUrl = offscreenCanvas.toDataURL('image/jpeg', 0.94);
-        encodedPages.push({
-          jpegBytes: dataUrlToUint8Array(jpegDataUrl),
-          widthPx: offscreenCanvas.width,
-          heightPx: offscreenCanvas.height,
-        });
-      }
+        generatedPageCount = res.pageCount;
+      } else {
+        const exportPages: Array<Array<BookDeliveryRecord | null>> = [];
+        for (let i = 0; i < recordsToExport.length; i += 4) {
+          const chunk: Array<BookDeliveryRecord | null> = recordsToExport.slice(i, i + 4);
+          while (chunk.length < 4) chunk.push(null);
+          exportPages.push(chunk);
+        }
 
-      const pdfBlob = buildMultiPageA4LandscapePdfBlob(encodedPages);
-      const url = URL.createObjectURL(pdfBlob);
-      const link = document.createElement('a');
-      const cleanCode = (course.code || 'Course').replace(/[^a-zA-Z0-9_-]/g, '_');
-      const batchSuffix =
-        options.batchNumber && options.batchNumber > 0
-          ? `_Batch${options.batchNumber}`
-          : options.fileTag
-          ? `_${options.fileTag}`
-          : '';
-      link.href = url;
-      link.download = `SwanArh_Book_Labels_${cleanCode}${batchSuffix}_${recordsToExport.length}Students_${exportPages.length}Pages.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        const offscreenCanvas = document.createElement('canvas');
+        const encodedPages: Array<{ jpegBytes: Uint8Array; widthPx: number; heightPx: number }> = [];
+
+        for (let p = 0; p < exportPages.length; p++) {
+          renderA4LandscapePageToCanvas(
+            offscreenCanvas,
+            exportPages[p],
+            senderConfig,
+            templateImg,
+            2.0,
+            {
+              batchNumber: options.batchNumber,
+              dateLabel,
+              startIndex: p * 4,
+            }
+          );
+          const jpegDataUrl = offscreenCanvas.toDataURL('image/jpeg', 0.94);
+          encodedPages.push({
+            jpegBytes: dataUrlToUint8Array(jpegDataUrl),
+            widthPx: offscreenCanvas.width,
+            heightPx: offscreenCanvas.height,
+          });
+        }
+
+        const pdfBlob = buildMultiPageA4LandscapePdfBlob(encodedPages);
+        const url = URL.createObjectURL(pdfBlob);
+        const link = document.createElement('a');
+        const cleanCode = (course.code || 'Course').replace(/[^a-zA-Z0-9_-]/g, '_');
+        const batchSuffix =
+          options.batchNumber && options.batchNumber > 0
+            ? `_Batch${options.batchNumber}`
+            : options.fileTag
+            ? `_${options.fileTag}`
+            : '';
+        link.href = url;
+        link.download = `SwanArh_OfficialSlip_${cleanCode}${batchSuffix}_${recordsToExport.length}Students_${exportPages.length}Pages.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        generatedPageCount = exportPages.length;
+      }
 
       if (options.openMarkShippedModal && options.batchNumber) {
         setPendingBatchConfirm({
           recordIds: recordsToExport.map((r) => r.id),
           studentCount: recordsToExport.length,
-          pageCount: exportPages.length,
+          pageCount: generatedPageCount,
           batchNumber: options.batchNumber,
           shippingNote: '',
         });
       } else if (options.batchNumber) {
+        const formatLabel =
+          chosenLayout === 'sticker_2x4'
+            ? 'Sticker (2×4)'
+            : chosenLayout === 'table_a4'
+            ? 'Table List (A4)'
+            : 'Official Slip (2×2)';
         showAdminFeedback(
-          `Batch #${options.batchNumber} (${recordsToExport.length} ဦး · A4 ${exportPages.length} ရွက်) PDF ကို Re-print ထုတ်ယူပြီးပါပြီ (Status မပြောင်းလဲပါ)။`
+          `Batch #${options.batchNumber} — ${formatLabel} (${recordsToExport.length} ဦး · A4 ${generatedPageCount} ရွက်) PDF ကို Re-print ထုတ်ယူပြီးပါပြီ (Status မပြောင်းလဲပါ)။`
         );
       }
     } finally {
@@ -1258,7 +1510,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
   };
 
   // Primary "Ready to Ship" Print Labels CTA -> Downloads PDF + Opens Safe Confirmation Modal
-  const handlePrintReadyToShipPdf = () => {
+  const handlePrintReadyToShipPdf = (layoutOverride?: BookDeliveryPdfLayout) => {
     const targets =
       selectedIdsInCurrentStage.length > 0
         ? filteredRecords.filter((r) => selectedIdsInCurrentStage.includes(r.id))
@@ -1268,17 +1520,22 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
       batchNumber: nextBatchNumber,
       dateLabel: formatTodayShortLabel(),
       openMarkShippedModal: true,
+      layoutOverride,
     });
   };
 
   // Re-print Past Batch PDF -> Downloads PDF directly WITHOUT altering status or opening confirmation modal
-  const handleReprintBatchPdf = (batch: BatchHistorySummary) => {
+  const handleReprintBatchPdf = (
+    batch: BatchHistorySummary,
+    layoutOverride: BookDeliveryPdfLayout
+  ) => {
     if (batch.records.length === 0) return;
     generateAndDownloadBatchPdf(batch.records, {
       batchNumber: batch.batchNumber > 0 ? batch.batchNumber : undefined,
       dateLabel: batch.shippedAtLabel !== '-' ? batch.shippedAtLabel : formatTodayShortLabel(),
       fileTag: batch.batchNumber > 0 ? `Reprint_Batch${batch.batchNumber}` : 'Reprint_Shipped',
       openMarkShippedModal: false,
+      layoutOverride,
     });
   };
 
@@ -1304,7 +1561,23 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     );
   };
 
-  // Export CSV / Excel Checklist (adapts to No Address list or current stage records)
+  // Admin 1-click Unlock/Re-Lock Edit for Pending Student Rows
+  const handleToggleStudentEditUnlock = (rec: BookDeliveryRecord) => {
+    if (rec.status === 'shipped' || rec.status === 'received') return;
+    const nextUnlocked = !rec.editUnlocked;
+    const updated = ClassroomDB.setBookDeliveryEditUnlocked(rec.id, nextUnlocked, currentUser);
+    if (updated) {
+      setRefreshTick((t) => t + 1);
+      onRefresh();
+      showAdminFeedback(
+        nextUnlocked
+          ? `${rec.studentName} အတွက် လိပ်စာပြင်ဆင်ခွင့် ဖွင့်ပေးပြီးပါပြီ (ကျောင်းသား ပြန်လည်အတည်ပြုပြီးသည်နှင့် အလိုအလျောက် Lock ပြန်ကျပါမည်)။`
+          : `${rec.studentName} ၏ လိပ်စာပြင်ဆင်ခွင့်ကို ပြန်လည် Lock ချပြီးပါပြီ။`
+      );
+    }
+  };
+
+  // Export CSV / Excel Checklist (adapts to No Address list or current stage records, includes Region & Township)
   const handleExportCsvReport = () => {
     const escapeCsvCell = (cell: unknown): string => {
       let str = String(cell || '');
@@ -1337,7 +1610,9 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
           'Roll No.',
           'Name',
           'Phone',
-          'Address',
+          'Region / State',
+          'Township',
+          'Full Address',
           'Delivery Method',
           'Status',
           'Courier / Shipping Note',
@@ -1353,12 +1628,20 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
             : r.status === 'shipped'
             ? 'ပို့ပြီး (Shipped)'
             : 'ပို့ရန်အသင့် (Ready to Ship)';
+        const fullAddress = formatStructuredAddress({
+          streetAddress: r.streetAddress,
+          township: r.township,
+          region: r.region,
+          fallbackAddress: r.address,
+        });
         rows.push([
           r.batchNumber ? `Batch #${r.batchNumber}` : '-',
           sanitizeEnglishRollNo(r.rollNo || ''),
           r.studentName || '',
           r.phone || '',
-          r.address || '',
+          r.region || inferRegionFromRecord(r) || '-',
+          r.township || '-',
+          fullAddress,
           r.note || 'Royal Express',
           statusBurmese,
           r.shippingNote || '-',
@@ -1382,35 +1665,49 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
     setTimeout(() => URL.revokeObjectURL(url), 5_000);
   };
 
-  const handleSaveStudentOwnDelivery = (e: React.FormEvent) => {
+  // Step 1 of Student Submit: Validate & Open Double-Check Confirmation Modal
+  const handleRequestStudentConfirmSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const isLocked =
-      myStudentDelivery?.status === 'shipped' || myStudentDelivery?.status === 'received';
-    if (isLocked) return;
+    setTouchedFields({ roll: true, name: true, phone: true, street: true, location: true });
+    if (!studentValidation.isValid) return;
+    setConfirmCheckboxChecked(false);
+    setShowConfirmSubmitModal(true);
+  };
 
-    if (!studentName.trim() || !studentAddress.trim() || !studentPhone.trim()) {
-      setStudentSavedBanner('အမည်၊ လိပ်စာအပြည့်အစုံ နှင့် ဖုန်းနံပါတ်တို့ကို ပြည့်စုံစွာ ဖြည့်သွင်းပေးပါ။');
-      return;
+  // Step 2 of Student Submit: Confirmed & Immediately Locked
+  const handleConfirmedStudentSubmitAndLock = async () => {
+    if (!confirmCheckboxChecked || !studentValidation.isValid || isSubmittingStudentAddress) return;
+    setIsSubmittingStudentAddress(true);
+    try {
+      await new Promise((r) => setTimeout(r, 150));
+      ClassroomDB.saveBookDelivery(
+        {
+          id: myStudentDelivery?.id,
+          course,
+          studentId: currentUser.id,
+          rollNo: studentValidation.cleanRoll,
+          studentName: studentValidation.cleanName,
+          region: studentValidation.resolvedLoc.region,
+          township: studentValidation.resolvedLoc.township,
+          streetAddress: studentValidation.cleanStreet,
+          address: studentValidation.fullAddress,
+          phone: studentValidation.phoneResult.normalized,
+          note: studentValidation.cleanDelivery,
+          editUnlocked: false,
+        },
+        currentUser
+      );
+      setShowConfirmSubmitModal(false);
+      setConfirmCheckboxChecked(false);
+      setRefreshTick((t) => t + 1);
+      onRefresh();
+      setStudentSavedBanner(
+        'သင်တန်းစာအုပ်လိပ်စာကို အတည်ပြုပေးပို့ပြီး Lock ချသိမ်းဆည်းပြီးပါပြီ။'
+      );
+      setTimeout(() => setStudentSavedBanner(null), 6000);
+    } finally {
+      setIsSubmittingStudentAddress(false);
     }
-    ClassroomDB.saveBookDelivery(
-      {
-        id: myStudentDelivery?.id,
-        course,
-        studentId: currentUser.id,
-        rollNo: sanitizeEnglishRollNo(studentRollNo),
-        studentName: studentName.trim(),
-        address: studentAddress.trim(),
-        phone: studentPhone.trim(),
-        note: studentNote.trim() || 'Royal Express',
-      },
-      currentUser
-    );
-    setRefreshTick((t) => t + 1);
-    onRefresh();
-    setStudentSavedBanner(
-      'သင်တန်းစာအုပ်ယူရန် သင့်လိပ်စာနှင့် ဖုန်းနံပါတ်ကို အောင်မြင်စွာ သိမ်းဆည်းပြီးပါပြီ။'
-    );
-    setTimeout(() => setStudentSavedBanner(null), 5000);
   };
 
   const handleStudentConfirmBookReceivedConfirmed = () => {
@@ -1453,6 +1750,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
   const handleStageSwitch = (stage: LogisticsStageTab) => {
     setActiveStage(stage);
     setSelectedIds([]);
+    setRegionFilter('');
     if (stage !== 'shipped') {
       setActiveBatchFilter(null);
     }
@@ -1463,28 +1761,66 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
    * STUDENT VIEW: Reminder Banner, Address Lock After Shipping & Live Slip Preview
    * ============================================================================ */
   if (!isInstructor) {
+    const isSubmitted = Boolean(myStudentDelivery);
+    const isReceived = myStudentDelivery?.status === 'received';
+    const isShipped = myStudentDelivery?.status === 'shipped' || isReceived;
+    // Immediate post-submission lock (including legacy records where editUnlocked is undefined)
+    // Student can only edit if not submitted yet OR Admin explicitly unlocked a pending record
+    const canStudentEdit = !isSubmitted || (myStudentDelivery?.editUnlocked === true && !isShipped);
+
+    const displayFullAddress =
+      !canStudentEdit && myStudentDelivery
+        ? formatStructuredAddress({
+            streetAddress: myStudentDelivery.streetAddress,
+            township: myStudentDelivery.township,
+            region: myStudentDelivery.region,
+            fallbackAddress: myStudentDelivery.address,
+          })
+        : studentValidation.fullAddress || 'လိပ်စာ ဖြည့်သွင်းရန်...';
+
     const livePreviewRecord: BookDeliveryRecord = {
       id: myStudentDelivery?.id || 'preview',
       courseId: course.id,
       studentId: currentUser.id,
-      rollNo: sanitizeEnglishRollNo(studentRollNo),
-      studentName: studentName.trim() || currentUser.name,
-      address: studentAddress.trim() || 'လိပ်စာ ဖြည့်သွင်းရန်...',
-      phone: studentPhone.trim() || currentUser.phone || '09-XXXXXXXXX',
-      note: studentNote.trim() || 'Royal Express',
+      rollNo: !canStudentEdit && myStudentDelivery ? myStudentDelivery.rollNo : studentValidation.cleanRoll,
+      studentName:
+        !canStudentEdit && myStudentDelivery
+          ? myStudentDelivery.studentName
+          : studentValidation.cleanName || currentUser.name,
+      region:
+        !canStudentEdit && myStudentDelivery
+          ? myStudentDelivery.region
+          : studentValidation.resolvedLoc.region || undefined,
+      township:
+        !canStudentEdit && myStudentDelivery
+          ? myStudentDelivery.township
+          : studentValidation.resolvedLoc.township || undefined,
+      streetAddress:
+        !canStudentEdit && myStudentDelivery
+          ? myStudentDelivery.streetAddress
+          : studentValidation.cleanStreet || undefined,
+      address: displayFullAddress,
+      phone:
+        !canStudentEdit && myStudentDelivery
+          ? myStudentDelivery.phone
+          : studentValidation.phoneResult.normalized || studentPhone.trim() || '09-XXXXXXXXX',
+      note:
+        !canStudentEdit && myStudentDelivery
+          ? myStudentDelivery.note || 'Royal Express'
+          : studentValidation.cleanDelivery || 'Royal Express',
       status: myStudentDelivery?.status || 'pending',
       batchNumber: myStudentDelivery?.batchNumber,
       shippingNote: myStudentDelivery?.shippingNote,
       updatedByRole: 'student',
       createdAt: myStudentDelivery?.createdAt || 'ယခု',
-      createdAtMs: Date.now(),
+      createdAtMs: myStudentDelivery?.createdAtMs || Date.now(),
       updatedAtMs: Date.now(),
     };
 
-    const isReceived = myStudentDelivery?.status === 'received';
-    const isShipped = myStudentDelivery?.status === 'shipped' || isReceived;
-    const isAddressLocked =
-      myStudentDelivery?.status === 'shipped' || myStudentDelivery?.status === 'received';
+    const showPhoneInlineError =
+      (touchedFields.phone || studentPhone.trim().length > 0) && !studentValidation.phoneResult.valid;
+    const showStreetInlineError =
+      (touchedFields.street || studentStreetAddress.trim().length > 0) && !studentValidation.streetValid;
 
     return (
       <div className="space-y-5">
@@ -1514,7 +1850,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                 သင်တန်းစာအုပ်ရယူရန် နှင့် ပို့ဆောင်မှုအခြေအနေ (Book Delivery)
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                သင်တန်းစာအုပ်ပေးပို့နိုင်ရန် လိပ်စာနှင့် ဖုန်းနံပါတ်ကို ဖြည့်သွင်းပါ။ ဆရာဘက်မှ စာအုပ်ပို့ဆောင်ပြီးပါက လိပ်စာကို Lock ချထားမည်ဖြစ်ပြီး စာအုပ်လက်ဝယ်ရရှိသည့်အခါ အတည်ပြုပေးနိုင်ပါသည်။
+                သင်တန်းစာအုပ် ပို့ဆောင်ရာတွင် လိပ်စာမှားယွင်းမှုမရှိစေရန် အချက်အလက်အားလုံးကို တိကျပြည့်စုံစွာ ဖြည့်သွင်း၍ အတည်ပြုပေးပို့ပါ။ အတည်ပြုပေးပို့ပြီးသည်နှင့် လိပ်စာကို အလိုအလျောက် Lock ချထားမည်ဖြစ်ပါသည်။
               </p>
             </div>
           </div>
@@ -1534,7 +1870,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
                   <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>၁။ လိပ်စာဖြည့်ပြီး</span>
+                    <span>၁။ လိပ်စာအတည်ပြုပြီး</span>
                   </span>
                   <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
                     →
@@ -1568,10 +1904,12 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                 <div className="space-y-1">
                   <p className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100">
                     {isReceived
-                      ? 'သင်တန်းစာအုပ် လက်ခံရရှိပြီးကြောင်း အတည်ပြုပြီးပါပြီ။'
+                      ? '✅ စာအုပ်လက်ခံရရှိပြီးပါပြီ — အတည်ပြုပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။'
                       : isShipped
                       ? 'ဆရာ / Admin ဘက်မှ သင့်ထံသို့ စာအုပ်ပို့ဆောင်ပြီးပါပြီ။ စာအုပ်လက်ထဲရောက်ရှိပါက ညာဘက်ခလုတ်ကို နှိပ်၍ အတည်ပြုပေးပါ။'
-                      : 'သင့်လိပ်စာကို စာရင်းသွင်းပြီးပါပြီ။ ဆရာဘက်မှ မပို့ဆောင်မီအထိ လိပ်စာကို ပြန်လည်ပြင်ဆင်နိုင်ပါသည်။'}
+                      : myStudentDelivery.editUnlocked
+                      ? 'Admin မှ လိပ်စာပြင်ဆင်ခွင့် ပြန်ဖွင့်ပေးထားပါသည်။ ပြင်ဆင်ပြီး ပြန်လည်အတည်ပြုပေးပို့ပေးပါ။'
+                      : 'သင့်လိပ်စာကို အတည်ပြုသိမ်းဆည်းပြီးဖြစ်ပါသည်။ စာအုပ်ပို့ဆောင်ရန် ပြင်ဆင်နေပါသည်။'}
                   </p>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                     {myStudentDelivery.batchNumber ? (
@@ -1607,9 +1945,9 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                 {isReceived ? (
                   <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-bold shadow-xs">
                     <PackageCheck className="w-4 h-4 shrink-0" />
-                    <span>လက်ခံရရှိပြီး (Received)</span>
+                    <span>စာအုပ်လက်ခံရရှိပြီးပါပြီ</span>
                   </div>
-                ) : (
+                ) : isShipped ? (
                   <button
                     type="button"
                     onClick={() => setStudentConfirmReceivedOpen(true)}
@@ -1618,7 +1956,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                     <PackageCheck className="w-4 h-4 shrink-0" />
                     <span>စာအုပ်ရရှိပြီး (Received)</span>
                   </button>
-                )}
+                ) : null}
               </div>
             </div>
           )}
@@ -1641,161 +1979,340 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Student Address Form (Automatically Locked Read-Only After Shipping) */}
-          <form
-            onSubmit={handleSaveStudentOwnDelivery}
-            className="lg:col-span-6 neu-card rounded-2xl p-5 sm:p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                {isAddressLocked ? (
-                  <Lock className="w-4 h-4 text-slate-500" />
-                ) : (
-                  <Edit3 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                )}
-                <span>
-                  {isAddressLocked
-                    ? 'စာအုပ်ပို့ဆောင်ထားသော လိပ်စာ (Read-Only)'
-                    : 'စာအုပ်လက်ခံမည့်သူ အချက်အလက် ဖြည့်ရန်'}
+          {/* Left: Locked Address Summary Card OR Strictly Validated Address Form */}
+          {!canStudentEdit && myStudentDelivery ? (
+            <div className="lg:col-span-6 neu-card rounded-2xl p-5 sm:p-6 space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                    <Lock className="w-4.5 h-4.5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                      အတည်ပြုပြီးသော စာအုပ်ပို့လိပ်စာ (Locked)
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                      ပေးပို့ချိန် (MMT): {myStudentDelivery.createdAt}
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+                    isReceived
+                      ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                      : isShipped
+                      ? 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                      : 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  {isReceived
+                    ? 'လက်ခံရရှိပြီး (Received)'
+                    : isShipped
+                    ? 'ပို့ပြီး (Shipped)'
+                    : 'ပို့ရန်အသင့် (Pending)'}
                 </span>
-              </h4>
-              {isAddressLocked && (
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>Locked</span>
-                </span>
-              )}
-            </div>
+              </div>
 
-            {isAddressLocked && (
-              <div className="p-3.5 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {/* Exact Post-Submission Lock Notice */}
+              <div className="p-3.5 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
                 <Lock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
                 <span>
-                  သင့်စာအုပ်ကို ပို့ဆောင်ပြီးဖြစ်သောကြောင့် လိပ်စာအချက်အလက်ကို ပြင်ဆင်ခွင့် ပိတ်ထားပါသည်။ အရေးပေါ်ပြင်ဆင်ရန် လိုအပ်ပါက Admin / ဆရာထံ တိုက်ရိုက်ဆက်သွယ်ပေးပါ။
+                  {isShipped
+                    ? '🔒 သင့်စာအုပ်ကို ပို့ဆောင်ပြီးဖြစ်သောကြောင့် လိပ်စာပြင်ဆင်ခွင့် အပြီးပိတ်ထားပါသည်။'
+                    : '🔒 လိပ်စာအတည်ပြုပြီး (ပြင်ဆင်ခွင့် ပိတ်ထားပါသည်) — မှားယွင်းဖြည့်မိပါက စာအုပ်မပို့ဆောင်မီ Admin ထံ ဆက်သွယ်၍ ပြင်ဆင်ခွင့် တောင်းခံနိုင်ပါသည်။'}
                 </span>
               </div>
-            )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Roll No. (English ဂဏန်းသာ)
-                </label>
-                <div className="relative">
-                  <Hash className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    disabled={isAddressLocked}
-                    value={studentRollNo}
-                    onChange={(e) => setStudentRollNo(sanitizeEnglishRollNo(e.target.value))}
-                    placeholder="ဥပမာ - 2"
-                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-sm font-semibold font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-65 disabled:cursor-not-allowed"
-                  />
+              {/* Read-Only Confirmed Details Grid */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200/80 dark:divide-slate-800 overflow-hidden bg-slate-50/50 dark:bg-slate-900/50">
+                <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800">
+                  <div className="p-3.5">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      Roll No.
+                    </div>
+                    <div className="text-sm font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                      {myStudentDelivery.rollNo || '-'}
+                    </div>
+                  </div>
+                  <div className="p-3.5">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      အမည် (Name)
+                    </div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                      {myStudentDelivery.studentName}
+                    </div>
+                  </div>
                 </div>
-              </div>
 
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Name (အမည်) <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    required
-                    disabled={isAddressLocked}
-                    value={studentName}
-                    onChange={(e) => setStudentName(e.target.value)}
-                    placeholder="ကျောင်းသား အမည်အပြည့်အစုံ"
-                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-65 disabled:cursor-not-allowed"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800">
+                  <div className="p-3.5">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      ဖုန်းနံပါတ် (Phone)
+                    </div>
+                    <div className="text-sm font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                      {myStudentDelivery.phone}
+                    </div>
+                  </div>
+                  <div className="p-3.5">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      ပို့ဆောင်ရေး (Delivery Method)
+                    </div>
+                    <div className="text-sm font-bold text-indigo-700 dark:text-indigo-300 mt-0.5">
+                      {myStudentDelivery.note || 'Royal Express'}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Address (စာအုပ်ပို့ရမည့် လိပ်စာအပြည့်အစုံ) <span className="text-rose-500">*</span>
-              </label>
-              <div className="relative">
-                <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                <textarea
-                  rows={3}
-                  required
-                  disabled={isAddressLocked}
-                  value={studentAddress}
-                  onChange={(e) => setStudentAddress(e.target.value)}
-                  placeholder="အိမ်အမှတ်၊ လမ်း၊ ရပ်ကွက်၊ မြို့နယ်၊ တိုင်း/ပြည်နယ် (သို့မဟုတ်) လက်ခံမည့် ကားဂိတ် / Express အမည်"
-                  className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-65 disabled:cursor-not-allowed"
-                />
-              </div>
-            </div>
+                {(myStudentDelivery.region || myStudentDelivery.township) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800">
+                    <div className="p-3.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        တိုင်း / ပြည်နယ် (Region / State)
+                      </div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                        {myStudentDelivery.region || '-'}
+                      </div>
+                    </div>
+                    <div className="p-3.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        မြို့နယ် (Township)
+                      </div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                        {myStudentDelivery.township || '-'}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Ph No. (ဖုန်းနံပါတ်) <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    required
-                    disabled={isAddressLocked}
-                    value={studentPhone}
-                    onChange={(e) => setStudentPhone(e.target.value)}
-                    placeholder="09-XXXXXXXXX"
-                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-65 disabled:cursor-not-allowed"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  ပို့ဆောင်ရေး (Delivery Method) <span className="text-rose-500">*</span>
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {(['Royal Express', 'ကိုယ်တိုင်လာရောက်ယူမည်'] as const).map((option) => {
-                    const isActive = (studentNote || 'Royal Express') === option;
-                    return (
-                      <button
-                        key={option}
-                        type="button"
-                        disabled={isAddressLocked}
-                        onClick={() => setStudentNote(option)}
-                        className={`px-2.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-65 disabled:cursor-not-allowed ${
-                          isActive
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                            : 'bg-slate-50 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400 cursor-pointer'
-                        }`}
-                      >
-                        <Truck className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{option}</span>
-                      </button>
-                    );
-                  })}
+                <div className="p-3.5">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    လိပ်စာအပြည့်အစုံ (Full Address)
+                  </div>
+                  <div className="text-sm font-medium text-slate-900 dark:text-white mt-1 leading-relaxed break-words">
+                    {displayFullAddress}
+                  </div>
                 </div>
               </div>
             </div>
+          ) : (
+            <form
+              onSubmit={handleRequestStudentConfirmSubmit}
+              noValidate
+              className="lg:col-span-6 neu-card rounded-2xl p-5 sm:p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Edit3 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>စာအုပ်လက်ခံမည့်သူ အချက်အလက် ဖြည့်ရန်</span>
+                </h4>
+                <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  * အားလုံးမဖြစ်မနေ ဖြည့်ရမည်
+                </span>
+              </div>
 
-            {!isAddressLocked && (
-              <div className="pt-2 flex items-center justify-end">
+              {myStudentDelivery?.editUnlocked && (
+                <div className="p-3.5 rounded-xl bg-indigo-50/90 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 flex items-start gap-2.5 text-xs text-indigo-800 dark:text-indigo-200 leading-relaxed">
+                  <Unlock className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                  <span>
+                    Admin မှ လိပ်စာပြင်ဆင်ခွင့် ပြန်ဖွင့်ပေးထားပါသည်။ ပြင်ဆင်ပြီး အတည်ပြုပေးပို့ပြီးပါက အလိုအလျောက် ပြန်လည် Lock ချသွားပါမည်။
+                  </span>
+                </div>
+              )}
+
+              {/* Row 1: Roll No. & Name */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Roll No. (ဂဏန်းသာ) <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <Hash className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={studentRollNo}
+                      onBlur={() => setTouchedFields((p) => ({ ...p, roll: true }))}
+                      onChange={(e) => setStudentRollNo(sanitizeEnglishRollNo(e.target.value))}
+                      placeholder="ဥပမာ - 12"
+                      className={`w-full pl-9 pr-3 py-2.5 rounded-xl border text-sm font-semibold font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                        touchedFields.roll && !studentValidation.rollValid
+                          ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-700'
+                          : 'bg-slate-50 dark:bg-slate-800/90 border-slate-200 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+                  {touchedFields.roll && !studentValidation.rollValid && (
+                    <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                      Roll No. ဖြည့်သွင်းပေးပါ
+                    </p>
+                  )}
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Name (ကျောင်းသားအမည်) <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={studentName}
+                      onBlur={() => setTouchedFields((p) => ({ ...p, name: true }))}
+                      onChange={(e) => setStudentName(e.target.value)}
+                      placeholder="ကျောင်းသား အမည်အပြည့်အစုံ"
+                      className={`w-full pl-9 pr-3 py-2.5 rounded-xl border text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                        touchedFields.name && !studentValidation.nameValid
+                          ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-700'
+                          : 'bg-slate-50 dark:bg-slate-800/90 border-slate-200 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+                  {touchedFields.name && !studentValidation.nameValid && (
+                    <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                      ကျောင်းသားအမည် ဖြည့်သွင်းပေးပါ
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Row 2: Cascading Myanmar Region/State & Township Picker */}
+              <MyanmarLocationPicker
+                value={studentLocation}
+                onChange={(next) => {
+                  setStudentLocation(next);
+                  setTouchedFields((p) => ({ ...p, location: true }));
+                }}
+                required
+                showValidationErrors={Boolean(touchedFields.location)}
+              />
+
+              {/* Row 3: Full Street Address (min 10 chars) */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    အိမ်အမှတ်၊ လမ်း၊ ရပ်ကွက် နှင့် အသေးစိတ်လိပ်စာ (Street Address){' '}
+                    <span className="text-rose-500">*</span>
+                  </label>
+                  <span
+                    className={`text-[11px] font-mono tabular-nums font-semibold ${
+                      studentValidation.streetValid
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {studentStreetAddress.trim().length} / 10+
+                  </span>
+                </div>
+                <div className="relative">
+                  <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <textarea
+                    rows={3}
+                    value={studentStreetAddress}
+                    onBlur={() => setTouchedFields((p) => ({ ...p, street: true }))}
+                    onChange={(e) => setStudentStreetAddress(e.target.value)}
+                    placeholder="ဥပမာ - အမှတ် (၁၂)၊ ဗဟိုလမ်း၊ (၄) ရပ်ကွက် (သို့မဟုတ်) လက်ခံမည့် ကားဂိတ် / Express ဌာနခွဲအမည်"
+                    className={`w-full pl-9 pr-3 py-2.5 rounded-xl border text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                      showStreetInlineError
+                        ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-700'
+                        : 'bg-slate-50 dark:bg-slate-800/90 border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                </div>
+                {showStreetInlineError && (
+                  <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    အိမ်အမှတ်၊ လမ်း၊ ရပ်ကွက်အပါအဝင် အနည်းဆုံး စာလုံး (၁၀) လုံး ပြည့်စုံစွာ ဖြည့်သွင်းပေးပါ
+                  </p>
+                )}
+              </div>
+
+              {/* Row 4: Phone Number & Delivery Method */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Ph No. (ဖုန်းနံပါတ်) <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="tel"
+                      value={studentPhone}
+                      onBlur={() => setTouchedFields((p) => ({ ...p, phone: true }))}
+                      onChange={(e) => setStudentPhone(normalizeMyanmarDigits(e.target.value))}
+                      placeholder={
+                        studentValidation.resolvedLoc.isAbroad
+                          ? '+66xxxxxxxxx / +65xxxxxxxx'
+                          : '09xxxxxxxxx'
+                      }
+                      className={`w-full pl-9 pr-3 py-2.5 rounded-xl border text-sm font-semibold font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                        showPhoneInlineError
+                          ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-700'
+                          : 'bg-slate-50 dark:bg-slate-800/90 border-slate-200 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+                  {showPhoneInlineError && (
+                    <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 leading-snug">
+                      {studentValidation.phoneResult.error}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    ပို့ဆောင်ရေး (Delivery Method) <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['Royal Express', 'ကိုယ်တိုင်လာရောက်ယူမည်'] as const).map((option) => {
+                      const isActive = studentNote === option;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          onClick={() => setStudentNote(option)}
+                          className={`px-2.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                              : 'bg-slate-50 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                          }`}
+                        >
+                          <Truck className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{option}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Live Missing-Fields Indicator directly above Submit Button */}
+              <div className="pt-2 space-y-3">
+                {!studentValidation.isValid ? (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/80 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2 leading-relaxed">
+                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong className="font-bold">ဖြည့်ရန်ကျန်နေသေးသည်:</strong>{' '}
+                      {studentValidation.missingFields.join('၊ ')}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/80 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2 font-semibold">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>အချက်အလက်အားလုံး ပြည့်စုံမှန်ကန်ပါပြီ — အတည်ပြုပေးပို့နိုင်ပါပြီ။</span>
+                  </div>
+                )}
+
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold shadow-sm flex items-center gap-2 cursor-pointer transition-colors"
+                  disabled={!studentValidation.isValid}
+                  className="w-full px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 dark:disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>
-                    {myStudentDelivery
-                      ? 'လိပ်စာ ပြင်ဆင်သိမ်းဆည်းမည် (Update Address)'
-                      : 'လိပ်စာ အတည်ပြုပေးပို့မည် (Submit Address)'}
-                  </span>
+                  <ShieldCheck className="w-4.5 h-4.5 shrink-0" />
+                  <span>လိပ်စာအတည်ပြုပေးပို့မည်</span>
                 </button>
               </div>
-            )}
-          </form>
+            </form>
+          )}
 
           {/* Right: Live SwanArh Academy Parcel Slip Preview */}
           <div className="lg:col-span-6 neu-card rounded-2xl p-5 sm:p-6 space-y-3">
@@ -1804,7 +2321,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                 စာအုပ်ပို့မည့် လိပ်စာကတ် နမူနာ (Live Slip Preview)
               </h4>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                SwanArh Official Slip
+                Delivery Label Preview
               </span>
             </div>
 
@@ -1814,11 +2331,130 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
               templateImg={templateImg}
             />
 
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              အထက်ပါ ပုံစံအတိုင်း A4 Landscape တစ်ရွက် (၄) ယောက်စာ ကွက်တိ PDF လိပ်စာကတ် ထွက်ရှိမည်ဖြစ်ပါသည်။
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              သင့်အချက်အလက်များသည် ပို့ဆောင်ရေး Sticker Label နှင့် SwanArh Parcel Slip တွင် အထက်ပါအတိုင်း တိကျစွာ ထွက်ရှိမည်ဖြစ်ပါသည်။
             </p>
           </div>
         </div>
+
+        {/* Double-Check Confirmation Modal (Backdrop click close STRICTLY DISABLED) */}
+        {showConfirmSubmitModal &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+              <div
+                role="dialog"
+                aria-modal="true"
+                className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5 my-auto"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
+                      လိပ်စာနှင့် အချက်အလက်များကို သေချာပြန်စစ်ပါ
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      အတည်ပြုပေးပို့ပြီးပါက ပြန်လည်ပြင်ဆင်ခွင့် အလိုအလျောက် ပိတ်သွားမည်ဖြစ်သောကြောင့် အောက်ပါ Delivery Label ကို သေချာစွာ စစ်ဆေးပေးပါ။
+                    </p>
+                  </div>
+                </div>
+
+                {/* Crisp Delivery Label Preview Card */}
+                <div className="rounded-xl border-2 border-dashed border-indigo-200 dark:border-indigo-800/80 bg-slate-50/90 dark:bg-slate-800/60 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700">
+                    <span className="text-xs font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                      Roll No. {studentValidation.cleanRoll}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold">
+                      {studentValidation.cleanDelivery}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-slate-500 dark:text-slate-400 shrink-0">အမည်:</span>
+                      <span className="font-bold text-slate-900 dark:text-white text-right">
+                        {studentValidation.cleanName}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-slate-500 dark:text-slate-400 shrink-0">ဖုန်းနံပါတ်:</span>
+                      <span className="font-bold font-mono text-slate-900 dark:text-white text-right">
+                        {studentValidation.phoneResult.normalized}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                        တိုင်း / ပြည်နယ်:
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white text-right">
+                        {studentValidation.resolvedLoc.region}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-slate-500 dark:text-slate-400 shrink-0">မြို့နယ်:</span>
+                      <span className="font-bold text-slate-900 dark:text-white text-right">
+                        {studentValidation.resolvedLoc.township}
+                      </span>
+                    </div>
+                    <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-700/80">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">
+                        လိပ်စာအပြည့်အစုံ (Full Address):
+                      </div>
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white leading-relaxed break-words">
+                        {studentValidation.fullAddress}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Mandatory Confirmation Checkbox */}
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={confirmCheckboxChecked}
+                    onChange={(e) => setConfirmCheckboxChecked(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                  />
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
+                    အထက်ပါ အချက်အလက်များ အားလုံးမှန်ကန်ကြောင်းနှင့် အတည်ပြုပေးပို့ပြီးပါက ပြန်လည်ပြင်ဆင်ခွင့် ပိတ်သွားမည်ဖြစ်ကြောင်း သိရှိအတည်ပြုပါသည်။
+                  </span>
+                </label>
+
+                <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={isSubmittingStudentAddress}
+                    onClick={() => setShowConfirmSubmitModal(false)}
+                    className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
+                  >
+                    ပြန်ပြင်မည် (Edit)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!confirmCheckboxChecked || isSubmittingStudentAddress}
+                    onClick={handleConfirmedStudentSubmitAndLock}
+                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
+                  >
+                    {isSubmittingStudentAddress ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        <span>သိမ်းဆည်းနေပါသည်...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-4 h-4 shrink-0" />
+                        <span>သေချာပါသည် — အတည်ပြုပေးပို့မည် (Confirm &amp; Lock)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
 
         {/* Accidental-Click Protection Confirmation Dialog */}
         {studentConfirmReceivedOpen && myStudentDelivery && (
@@ -1837,7 +2473,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
    * ============================================================================ */
   const readyPrintTargetCount =
     selectedIdsInCurrentStage.length > 0 ? selectedIdsInCurrentStage.length : filteredRecords.length;
-  const readyPrintPagesCount = Math.max(1, Math.ceil(readyPrintTargetCount / 4));
+  const readyPrintPagesCount = Math.max(1, Math.ceil(readyPrintTargetCount / itemsPerPage));
 
   const pipelineTabs: Array<{
     id: LogisticsStageTab;
@@ -2061,28 +2697,53 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
             )}
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                activeStage === 'no_address'
-                  ? 'ကျောင်းသားအမည်, @username, ဖုန်း ရှာရန်...'
-                  : 'Roll No., အမည်, Batch #, လိပ်စာ, ဖုန်း ရှာရန်...'
-              }
-              className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+            {/* Compact Region / State Filter (works for structured & legacy addresses) */}
+            {activeStage !== 'no_address' && activeStageRegionCounts.length > 0 && (
+              <div className="relative sm:w-56">
+                <Filter className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <select
+                  aria-label="တိုင်း/ပြည်နယ် စစ်ထုတ်ရန်"
+                  value={regionFilter}
+                  onChange={(e) => {
+                    setRegionFilter(e.target.value);
+                    setPreviewPageIdx(0);
+                  }}
+                  className="w-full pl-8 pr-7 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                >
+                  <option value="">တိုင်း/ပြည်နယ် အားလုံး</option>
+                  {activeStageRegionCounts.map(([regionName, count]) => (
+                    <option key={regionName} value={regionName}>
+                      {regionName} ({count})
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
+
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  activeStage === 'no_address'
+                    ? 'ကျောင်းသားအမည်, @username, ဖုန်း ရှာရန်...'
+                    : 'Roll No., အမည်, မြို့နယ်, ဖုန်း ရှာရန်...'
+                }
+                className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -2254,7 +2915,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
                         <button
                           type="button"
                           onClick={() =>
@@ -2266,18 +2927,31 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                               : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
                           }`}
                         >
-                          {isFiltered ? 'Filter ဖြုတ်မည်' : `ပို့ပြီး (${batch.shippedCount}) ကြည့်ရန်`}
+                          {isFiltered ? 'Filter ဖြုတ်မည်' : `ပို့ပြီး (${batch.shippedCount})`}
                         </button>
 
-                        <button
-                          type="button"
-                          disabled={isGeneratingPdf}
-                          onClick={() => handleReprintBatchPdf(batch)}
-                          className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-indigo-700 dark:text-indigo-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
-                        >
-                          <Printer className="w-3.5 h-3.5 shrink-0" />
-                          <span>Re-print PDF</span>
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isGeneratingPdf}
+                            onClick={() => handleReprintBatchPdf(batch, 'sticker_2x4')}
+                            title="Re-print A4 Sticker Labels (2×4) — Status မပြောင်းပါ"
+                            className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                          >
+                            <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                            <span>Sticker (2×4)</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isGeneratingPdf}
+                            onClick={() => handleReprintBatchPdf(batch, 'table_a4')}
+                            title="Re-print A4 Summary Table Checklist — Status မပြောင်းပါ"
+                            className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                          >
+                            <Table className="w-3.5 h-3.5 shrink-0" />
+                            <span>Table (A4)</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -2328,7 +3002,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                       <button
                         type="button"
                         disabled={isGeneratingPdf}
-                        onClick={handlePrintReadyToShipPdf}
+                        onClick={() => handlePrintReadyToShipPdf()}
                         className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         <Printer className="w-3.5 h-3.5" />
@@ -2397,7 +3071,17 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                 <div className="space-y-2.5 max-h-[720px] overflow-y-auto pr-1">
                   {filteredRecords.map((rec, idx) => {
                     const isSelected = selectedIds.includes(rec.id);
-                    const pageNumber = Math.floor(idx / 4) + 1;
+                    const pageNumber = Math.floor(idx / itemsPerPage) + 1;
+                    const isPendingStage = rec.status === 'pending' || rec.status === 'printed';
+                    const displayAddr = formatStructuredAddress({
+                      streetAddress: rec.streetAddress,
+                      township: rec.township,
+                      region: rec.region,
+                      fallbackAddress: rec.address,
+                    });
+                    const locationBadgeText = [rec.region, rec.township]
+                      .filter((v) => v && v.trim())
+                      .join(' · ');
 
                     return (
                       <div
@@ -2438,10 +3122,23 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                                 <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                                   · Page {pageNumber}
                                 </span>
+                                {isPendingStage && rec.editUnlocked && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                                    <Unlock className="w-3 h-3" />
+                                    <span>Edit Unlocked</span>
+                                  </span>
+                                )}
                               </div>
 
+                              {locationBadgeText && (
+                                <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
+                                  <MapPin className="w-3 h-3 shrink-0" />
+                                  <span>{locationBadgeText}</span>
+                                </div>
+                              )}
+
                               <p className="text-xs text-slate-700 dark:text-slate-300 break-words leading-relaxed">
-                                {rec.address}
+                                {displayAddr}
                               </p>
 
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -2482,7 +3179,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
-                              onClick={() => setPreviewPageIdx(Math.floor(idx / 4))}
+                              onClick={() => setPreviewPageIdx(Math.floor(idx / itemsPerPage))}
                               className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-[11px] font-semibold cursor-pointer"
                               title="ဤကျောင်းသားပါဝင်သော A4 စာမျက်နှာကို ကြည့်မည်"
                             >
@@ -2492,7 +3189,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                               type="button"
                               onClick={() => setEditingRecord(rec)}
                               className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                              title="ပြင်ဆင်မည် (Admin Override)"
+                              title="ပြင်ဆင်မည် (Admin Direct Edit)"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
@@ -2507,17 +3204,50 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                           </div>
                         </div>
 
-                        {/* Admin 1-Click Stage Override Bar */}
+                        {/* Admin 1-Click Unlock Edit (Pending Only) + Stage Override Bar */}
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 pl-7">
-                          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                            အခြေအနေ ပြောင်းရန်
-                          </span>
+                          <div className="flex items-center gap-2">
+                            {isPendingStage ? (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleStudentEditUnlock(rec)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                                  rec.editUnlocked
+                                    ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700 hover:bg-indigo-100'
+                                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                                }`}
+                                title={
+                                  rec.editUnlocked
+                                    ? 'ကျောင်းသား ပြင်ဆင်ခွင့် ပြန်ပိတ်မည်'
+                                    : 'ကျောင်းသားဘက်မှ လိပ်စာပြန်ပြင်နိုင်ရန် ၁ ကြိမ် ဖွင့်ပေးမည်'
+                                }
+                              >
+                                {rec.editUnlocked ? (
+                                  <>
+                                    <Lock className="w-3 h-3 shrink-0" />
+                                    <span>ပြန်ပိတ်မည် (Re-Lock)</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Unlock className="w-3 h-3 shrink-0" />
+                                    <span>ပြင်ခွင့်ပြန်ဖွင့်မည် (Unlock Edit)</span>
+                                  </>
+                                )}
+                              </button>
+                            ) : (
+                              <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 inline-flex items-center gap-1">
+                                <Lock className="w-3 h-3 shrink-0" />
+                                <span>ပို့ပြီး Lock</span>
+                              </span>
+                            )}
+                          </div>
+
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleBatchMarkStatus([rec.id], 'pending')}
                               className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                                rec.status === 'pending' || rec.status === 'printed'
+                                isPendingStage
                                   ? 'bg-amber-600 text-white border-amber-600'
                                   : 'bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-amber-400'
                               }`}
@@ -2567,12 +3297,16 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
               )}
             </div>
 
-            {/* RIGHT COLUMN (5 cols): Live A4 Landscape (4-Up) Preview & Batch PDF Dispatch */}
+            {/* RIGHT COLUMN (5 cols): Multi-Format A4 Preview & Batch PDF Dispatch */}
             <div className="xl:col-span-5 neu-card rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                    A4 Landscape (၄ ယောက်စာ ကွက်တိ) Label Preview
+                    {pdfLayout === 'sticker_2x4'
+                      ? 'A4 Sticker Labels (2×4 = 8 Cards / Page)'
+                      : pdfLayout === 'table_a4'
+                      ? 'A4 Summary Table List (Courier Handoff)'
+                      : 'SwanArh Official Slip (2×2 A4 Landscape)'}
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                     {previewRecords.length} ဦး · A4 {a4Pages.length} ရွက်
@@ -2581,13 +3315,56 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                 </div>
               </div>
 
+              {/* Dual-Format (+ Official Slip) PDF Layout Selector */}
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/80">
+                {(
+                  [
+                    {
+                      id: 'sticker_2x4' as const,
+                      label: 'Sticker (2×4)',
+                      icon: <LayoutGrid className="w-3.5 h-3.5 shrink-0" />,
+                    },
+                    {
+                      id: 'table_a4' as const,
+                      label: 'Table (A4)',
+                      icon: <Table className="w-3.5 h-3.5 shrink-0" />,
+                    },
+                    {
+                      id: 'official_slip_2x2' as const,
+                      label: 'Slip (2×2)',
+                      icon: <Printer className="w-3.5 h-3.5 shrink-0" />,
+                    },
+                  ] as const
+                ).map((fmt) => {
+                  const isActive = pdfLayout === fmt.id;
+                  return (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      onClick={() => {
+                        setPdfLayout(fmt.id);
+                        setPreviewPageIdx(0);
+                      }}
+                      className={`px-2 py-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {fmt.icon}
+                      <span className="truncate">{fmt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Primary Stage-Aware PDF Print CTA */}
               {activeStage === 'ready' ? (
                 <div className="space-y-2">
                   <button
                     type="button"
                     disabled={isGeneratingPdf || readyPrintTargetCount === 0}
-                    onClick={handlePrintReadyToShipPdf}
+                    onClick={() => handlePrintReadyToShipPdf()}
                     className="w-full py-3.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
                   >
                     <Printer className={`w-4.5 h-4.5 shrink-0 ${isGeneratingPdf ? 'animate-pulse' : ''}`} />
@@ -2595,8 +3372,8 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                       {isGeneratingPdf
                         ? 'Batch PDF ထုတ်ယူနေပါသည်...'
                         : selectedIdsInCurrentStage.length > 0
-                        ? `Print Labels PDF — Selected Only (${readyPrintTargetCount} ဦး · Batch #${nextBatchNumber})`
-                        : `Print Labels PDF (Ready to Ship Only · ${readyPrintTargetCount} ဦး · ${readyPrintPagesCount} ရွက်)`}
+                        ? `Print ${pdfLayout === 'sticker_2x4' ? 'Stickers' : pdfLayout === 'table_a4' ? 'Table' : 'Slips'} PDF — Selected (${readyPrintTargetCount} ဦး · Batch #${nextBatchNumber})`
+                        : `Print ${pdfLayout === 'sticker_2x4' ? 'Stickers (2×4)' : pdfLayout === 'table_a4' ? 'Table List' : 'Official Slips'} PDF (${readyPrintTargetCount} ဦး · ${readyPrintPagesCount} ရွက်)`}
                     </span>
                   </button>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -2624,7 +3401,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                   <span>
                     {isGeneratingPdf
                       ? 'PDF ထုတ်ယူနေပါသည်...'
-                      : `Re-print Labels PDF (${previewRecords.length} ဦး · A4 ${a4Pages.length} ရွက်)`}
+                      : `Re-print ${pdfLayout === 'sticker_2x4' ? 'Sticker (2×4)' : pdfLayout === 'table_a4' ? 'Table (A4)' : 'Slip (2×2)'} PDF (${previewRecords.length} ဦး · ${a4Pages.length} ရွက်)`}
                   </span>
                 </button>
               )}
@@ -2658,14 +3435,18 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                 </div>
               )}
 
-              {/* Live A4 Landscape Canvas Preview Stage */}
+              {/* Live A4 Canvas Preview Stage */}
               <div className="p-3 rounded-xl bg-slate-200/80 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 flex flex-col items-center">
                 <canvas
                   ref={a4PreviewCanvasRef}
                   className="w-full h-auto rounded-lg shadow-md bg-white border border-slate-300"
                 />
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 text-center">
-                  A4 Landscape (297mm × 210mm) · ၁ ရွက် ၄ ယောက်စာ · Batch #, Date နှင့် အစဉ်လိုက် # ပါဝင်ပါသည်။
+                  {pdfLayout === 'sticker_2x4'
+                    ? 'A4 Portrait (210mm × 297mm) · 2×4 = ၁ ရွက် ၈ ယောက်စာ · ဖြတ်မျဉ်း (Dashed Cut Borders) ပါဝင်ပါသည်။'
+                    : pdfLayout === 'table_a4'
+                    ? 'A4 Portrait (210mm × 297mm) · ၁ ရွက် ၁၆ ဦးစာ · Courier / Gate Sign-off ဇယားပုံစံ။'
+                    : 'A4 Landscape (297mm × 210mm) · ၁ ရွက် ၄ ယောက်စာ · SwanArh Official Parcel Slip။'}
                 </p>
               </div>
             </div>
@@ -2673,69 +3454,70 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
         </>
       )}
 
-      {/* MODAL 0: Batch PDF Print -> Safe Auto-Mark as Shipped Confirmation Modal */}
-      {pendingBatchConfirm && (
-        <div
-          onClick={() => setPendingBatchConfirm(null)}
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-5"
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                <Truck className="w-5 h-5" />
+      {/* MODAL 0: Batch PDF Print -> Safe Auto-Mark as Shipped Confirmation Modal (Backdrop click close DISABLED) */}
+      {pendingBatchConfirm &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-5"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Truck className="w-5 h-5" />
+                </div>
+                <div className="space-y-1.5 min-w-0">
+                  <h4 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
+                    PDF ထုတ်ယူပြီးပါပြီ ({pendingBatchConfirm.studentCount} ဦး) — ဤကျောင်းသားများကို Batch #{pendingBatchConfirm.batchNumber} အဖြစ် &lsquo;စာအုပ်ပို့ပြီး (Shipped)&rsquo; သတ်မှတ်မည်လား?
+                  </h4>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    အတည်ပြုလိုက်ပါက ဤကျောင်းသား {pendingBatchConfirm.studentCount} ဦးလုံးကို{' '}
+                    <strong>Batch #{pendingBatchConfirm.batchNumber}</strong> ဖြင့်{' '}
+                    <strong>ပို့ပြီး (Shipped)</strong> သို့ ပြောင်းလဲသိမ်းဆည်းမည်ဖြစ်ပြီး ကျောင်းသားဘက်တွင် လိပ်စာ Lock ချ၍ စာအုပ်ရရှိကြောင်း အတည်ပြုရန် အသိပေးချက် ပေါ်လာပါမည်။
+                  </p>
+                </div>
               </div>
-              <div className="space-y-1.5 min-w-0">
-                <h4 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
-                  PDF ထုတ်ယူပြီးပါပြီ ({pendingBatchConfirm.studentCount} ဦး) — ဤကျောင်းသားများကို Batch #{pendingBatchConfirm.batchNumber} အဖြစ် &lsquo;စာအုပ်ပို့ပြီး (Shipped)&rsquo; သတ်မှတ်မည်လား?
-                </h4>
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  အတည်ပြုလိုက်ပါက ဤကျောင်းသား {pendingBatchConfirm.studentCount} ဦးလုံးကို{' '}
-                  <strong>Batch #{pendingBatchConfirm.batchNumber}</strong> ဖြင့်{' '}
-                  <strong>ပို့ပြီး (Shipped)</strong> သို့ ပြောင်းလဲသိမ်းဆည်းမည်ဖြစ်ပြီး ကျောင်းသားဘက်တွင် လိပ်စာ Lock ချ၍ စာအုပ်ရရှိကြောင်း အတည်ပြုရန် အသိပေးချက် ပေါ်လာပါမည်။
-                </p>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Courier / Delivery Note (Optional မှတ်ချက်)
+                </label>
+                <input
+                  type="text"
+                  value={pendingBatchConfirm.shippingNote}
+                  onChange={(e) =>
+                    setPendingBatchConfirm((prev) =>
+                      prev ? { ...prev, shippingNote: e.target.value } : null
+                    )
+                  }
+                  placeholder="ဥပမာ - Royal Express / ဂိတ်တင်ပြီး"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingBatchConfirm(null)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
+                >
+                  Preview ကြည့်ရုံသာ (Keep as Pending)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmBatchMarkShipped}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>အတည်ပြုပြီး ပို့ပြီးမှတ်မည် (Confirm &amp; Mark Shipped)</span>
+                </button>
               </div>
             </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Courier / Delivery Note (Optional မှတ်ချက်)
-              </label>
-              <input
-                type="text"
-                value={pendingBatchConfirm.shippingNote}
-                onChange={(e) =>
-                  setPendingBatchConfirm((prev) =>
-                    prev ? { ...prev, shippingNote: e.target.value } : null
-                  )
-                }
-                placeholder="ဥပမာ - Royal Express / ဂိတ်တင်ပြီး"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-
-            <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setPendingBatchConfirm(null)}
-                className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
-              >
-                Preview ကြည့်ရုံသာ (Keep as Pending)
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmBatchMarkShipped}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
-              >
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>အတည်ပြုပြီး ပို့ပြီးမှတ်မည် (Confirm &amp; Mark Shipped)</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* MODAL 1: Add / Edit Single Student Delivery Address */}
       {editingRecord && (
@@ -2876,11 +3658,15 @@ const SingleDeliveryEditorModal: React.FC<{
   const [studentName, setStudentName] = useState(
     initialRecord?.studentName || prefillStudent?.name || ''
   );
-  const [address, setAddress] = useState(
-    initialRecord?.address || prefillStudent?.address || ''
+  const [locationVal, setLocationVal] = useState<MyanmarLocationValue>(() =>
+    locationValueFromRecord(initialRecord)
+  );
+  const [streetAddress, setStreetAddress] = useState(
+    initialRecord?.streetAddress ||
+      (initialRecord?.region ? '' : initialRecord?.address || prefillStudent?.address || '')
   );
   const [phone, setPhone] = useState(
-    initialRecord?.phone || prefillStudent?.phone || ''
+    normalizeMyanmarDigits(initialRecord?.phone || prefillStudent?.phone || '')
   );
   const [note, setNote] = useState(initialRecord?.note || 'Royal Express');
   const [status, setStatus] = useState<BookDeliveryStatus>(
@@ -2896,10 +3682,18 @@ const SingleDeliveryEditorModal: React.FC<{
     const stu = enrolledStudents.find((s) => s.id === stuId);
     if (stu) {
       setStudentName(stu.name || '');
-      if (stu.phone) setPhone(stu.phone);
-      if (stu.address) setAddress(stu.address);
+      if (stu.phone) setPhone(normalizeMyanmarDigits(stu.phone));
+      if (stu.address) setStreetAddress(stu.address);
     }
   };
+
+  const resolvedLoc = resolveLocationOutput(locationVal);
+  const composedAddress = formatStructuredAddress({
+    streetAddress: streetAddress.trim(),
+    township: resolvedLoc.township,
+    region: resolvedLoc.region,
+    fallbackAddress: streetAddress.trim(),
+  });
 
   const previewRec: BookDeliveryRecord = {
     id: initialRecord?.id || 'preview',
@@ -2907,7 +3701,10 @@ const SingleDeliveryEditorModal: React.FC<{
     studentId: selectedStudentId || 'preview',
     rollNo: sanitizeEnglishRollNo(rollNo),
     studentName: studentName.trim(),
-    address: address.trim(),
+    region: resolvedLoc.region || undefined,
+    township: resolvedLoc.township || undefined,
+    streetAddress: streetAddress.trim() || undefined,
+    address: composedAddress,
     phone: phone.trim(),
     note: note.trim() || 'Royal Express',
     status,
@@ -2920,7 +3717,7 @@ const SingleDeliveryEditorModal: React.FC<{
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!studentName.trim() || !address.trim()) return;
+    if (!studentName.trim() || !composedAddress.trim()) return;
     const parsedBatch = parseInt(batchNumberInput.replace(/[^0-9]/g, ''), 10);
     ClassroomDB.saveBookDelivery(
       {
@@ -2929,8 +3726,11 @@ const SingleDeliveryEditorModal: React.FC<{
         studentId: selectedStudentId || undefined,
         rollNo: sanitizeEnglishRollNo(rollNo),
         studentName: studentName.trim(),
-        address: address.trim(),
-        phone: phone.trim(),
+        region: resolvedLoc.region || undefined,
+        township: resolvedLoc.township || undefined,
+        streetAddress: streetAddress.trim() || undefined,
+        address: composedAddress,
+        phone: normalizeMyanmarDigits(phone).trim(),
         note: note.trim() || 'Royal Express',
         status,
         batchNumber: !Number.isNaN(parsedBatch) && parsedBatch > 0 ? parsedBatch : undefined,
@@ -3017,16 +3817,22 @@ const SingleDeliveryEditorModal: React.FC<{
             </div>
           </div>
 
+          <MyanmarLocationPicker
+            value={locationVal}
+            onChange={setLocationVal}
+            required={false}
+          />
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Address (လိပ်စာအပြည့်အစုံ) <span className="text-rose-500">*</span>
+              Street / Full Address (အိမ်အမှတ်၊ လမ်း၊ ရပ်ကွက်) <span className="text-rose-500">*</span>
             </label>
             <textarea
               rows={2}
               required
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder="အိမ်အမှတ်၊ လမ်း၊ ရပ်ကွက်၊ မြို့နယ် (သို့) ကားဂိတ်အမည်"
+              value={streetAddress}
+              onChange={(e) => setStreetAddress(e.target.value)}
+              placeholder="အိမ်အမှတ်၊ လမ်း၊ ရပ်ကွက် (သို့) ကားဂိတ်အမည်"
               className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-900 dark:text-white"
             />
           </div>
@@ -3039,9 +3845,9 @@ const SingleDeliveryEditorModal: React.FC<{
               <input
                 type="text"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="09-XXXXXXXXX"
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white"
+                onChange={(e) => setPhone(normalizeMyanmarDigits(e.target.value))}
+                placeholder="09xxxxxxxxx"
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold font-mono text-slate-900 dark:text-white"
               />
             </div>
 

@@ -13173,10 +13173,14 @@ export class ClassroomDB {
       studentId?: string;
       rollNo: string;
       studentName: string;
+      region?: string;
+      township?: string;
+      streetAddress?: string;
       address: string;
       phone: string;
       note?: string;
       status?: BookDeliveryStatus;
+      editUnlocked?: boolean;
       batchNumber?: number;
       shippingNote?: string;
     },
@@ -13210,9 +13214,16 @@ export class ClassroomDB {
 
     const prev = matchIndex >= 0 ? existing[matchIndex] : undefined;
 
-    // Address Lock After Shipping: Once shipped or received, students cannot modify their address (Admin/Co-Admin can still edit or revert)
-    if (!isStaff && prev && (prev.status === 'shipped' || prev.status === 'received')) {
-      return prev;
+    // Strict Immediate Post-Submission Lock Enforcement for Students:
+    // Once submitted, a student cannot update their address UNLESS Admin explicitly unlocked it (`editUnlocked === true`)
+    // AND the delivery status is still `pending` (or legacy `printed`).
+    if (!isStaff && prev) {
+      if (prev.status === 'shipped' || prev.status === 'received') {
+        throw new Error('စာအုပ်ပို့ဆောင်ပြီးဖြစ်သောကြောင့် လိပ်စာပြင်ဆင်ခွင့် ပိတ်ထားပါသည်။');
+      }
+      if (prev.editUnlocked !== true) {
+        throw new Error('လိပ်စာအတည်ပြုပြီးဖြစ်သောကြောင့် Admin ထံမှ ပြင်ဆင်ခွင့်ဖွင့်ပေးမှသာ ပြန်ပြင်နိုင်ပါသည်။');
+      }
     }
 
     const recordId =
@@ -13220,12 +13231,21 @@ export class ClassroomDB {
       (isStaff && input.id ? input.id : undefined) ||
       `bookdel-${input.course.id}-${nowMs}-${Math.random().toString(36).slice(2, 6)}`;
 
-    // Students cannot set status to 'shipped' — only preserve existing status or default to 'pending'
+    // Students cannot set status to 'shipped' — always force 'pending' on new/unlocked student submission
     const nextStatus: BookDeliveryStatus = isStaff
       ? input.status || prev?.status || 'pending'
-      : prev?.status || 'pending';
+      : 'pending';
 
     const isDispatched = nextStatus === 'shipped' || nextStatus === 'received';
+    // Automatically lock on student submission/re-submission AND whenever dispatched
+    const nextEditUnlocked: boolean = isDispatched
+      ? false
+      : isStaff
+      ? input.editUnlocked !== undefined
+        ? Boolean(input.editUnlocked)
+        : Boolean(prev?.editUnlocked)
+      : false;
+
     const nextBatchNumber = isDispatched
       ? isStaff && input.batchNumber !== undefined
         ? input.batchNumber
@@ -13237,6 +13257,15 @@ export class ClassroomDB {
         : prev?.shippingNote
       : undefined;
 
+    const cleanRegion =
+      input.region !== undefined ? input.region.trim() || undefined : prev?.region;
+    const cleanTownship =
+      input.township !== undefined ? input.township.trim() || undefined : prev?.township;
+    const cleanStreetAddress =
+      input.streetAddress !== undefined
+        ? input.streetAddress.trim() || undefined
+        : prev?.streetAddress;
+
     const record: BookDeliveryRecord = {
       id: recordId,
       courseId: input.course.id,
@@ -13245,10 +13274,14 @@ export class ClassroomDB {
       studentId: targetStudentId,
       rollNo: (input.rollNo || '').replace(/[^0-9]/g, ''),
       studentName: (input.studentName || '').trim(),
+      region: cleanRegion,
+      township: cleanTownship,
+      streetAddress: cleanStreetAddress,
       address: (input.address || '').trim(),
       phone: (input.phone || '').trim(),
       note: input.note?.trim() || undefined,
       status: nextStatus,
+      editUnlocked: nextEditUnlocked,
       batchNumber: nextBatchNumber,
       shippingNote: nextShippingNote,
       shippedAt: isDispatched ? prev?.shippedAt || timeLabel : undefined,
@@ -13276,6 +13309,41 @@ export class ClassroomDB {
     }
 
     return record;
+  }
+
+  static setBookDeliveryEditUnlocked(
+    recordId: string,
+    unlocked: boolean,
+    actor: User
+  ): BookDeliveryRecord | null {
+    if (actor.role !== 'admin' && actor.role !== 'co_admin') return null;
+    const existing = this.getItem<BookDeliveryRecord[]>(STORAGE_KEYS.BOOK_DELIVERIES, []);
+    const target = existing.find((r) => r.id === recordId);
+    if (!target) return null;
+    // Permanently disabled once shipped or received
+    if (target.status === 'shipped' || target.status === 'received') {
+      return target;
+    }
+
+    const nowMs = Date.now();
+    const updated: BookDeliveryRecord = {
+      ...target,
+      editUnlocked: Boolean(unlocked),
+      updatedByRole: actor.role,
+      updatedAtMs: nowMs,
+    };
+
+    const nextList = existing.map((r) => (r.id === recordId ? updated : r));
+    this.setItem(STORAGE_KEYS.BOOK_DELIVERIES, nextList);
+    this.markLocalWrite(updated.id);
+
+    try {
+      SupabaseService.upsertBookDelivery(updated).catch(() => {});
+    } catch {
+      // ignore
+    }
+
+    return updated;
   }
 
   static bulkImportBookDeliveries(
@@ -13364,6 +13432,7 @@ export class ClassroomDB {
       const updated: BookDeliveryRecord = {
         ...r,
         status: 'shipped',
+        editUnlocked: false,
         batchNumber,
         shippingNote: cleanNote,
         shippedAt: timeLabel,
@@ -13406,6 +13475,7 @@ export class ClassroomDB {
       const updated: BookDeliveryRecord = {
         ...r,
         status,
+        editUnlocked: isDispatched ? false : Boolean(r.editUnlocked),
         batchNumber: isDispatched
           ? options?.batchNumber ?? r.batchNumber
           : undefined,

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { BookDeliveryRecord, User } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
 import { PackageCheck, Truck, CheckCircle2, Clock, AlertCircle } from 'lucide-react';
@@ -25,11 +26,14 @@ export function formatShortShippedDate(record: BookDeliveryRecord): string {
   const ts = resolveShippedTimestampMs(record);
   if (!ts) return '-';
   try {
-    return new Date(ts).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    });
+    return (
+      new Date(ts).toLocaleDateString('en-US', {
+        timeZone: 'Asia/Yangon',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }) + ' MMT'
+    );
   } catch {
     return '-';
   }
@@ -41,10 +45,11 @@ export const ConfirmBookReceivedDialog: React.FC<{
   onCancel: () => void;
   onConfirm: () => void;
 }> = ({ record, isSubmitting = false, onCancel, onConfirm }) => {
-  return (
+  if (typeof document === 'undefined') return null;
+  return createPortal(
     <div
       onClick={onCancel}
-      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+      className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -109,7 +114,8 @@ export const ConfirmBookReceivedDialog: React.FC<{
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 
@@ -276,11 +282,12 @@ export const StudentBookDeliveryReminderBanner: React.FC<StudentBookDeliveryRemi
       )}
 
       {/* Polite >3 Days Login Reminder Modal (Shown Once Per Session) */}
-      {overdueModalRecord && !confirmingRecord && (
-        <div
-          onClick={() => setOverdueModalRecord(null)}
-          className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm"
-        >
+      {overdueModalRecord && !confirmingRecord && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              onClick={() => setOverdueModalRecord(null)}
+              className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm"
+            >
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4"
@@ -337,8 +344,10 @@ export const StudentBookDeliveryReminderBanner: React.FC<StudentBookDeliveryRemi
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+            document.body
+          )
+        : null}
     </>
   );
 };

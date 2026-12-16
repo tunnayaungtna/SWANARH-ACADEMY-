@@ -736,8 +736,11 @@ CREATE TABLE IF NOT EXISTS public.book_deliveries (
   recipient_name TEXT NOT NULL,
   phone TEXT NOT NULL,
   address TEXT NOT NULL,
+  region TEXT,
+  township TEXT,
   township_or_city TEXT,
   status TEXT DEFAULT 'pending',
+  edit_unlocked BOOLEAN DEFAULT FALSE,
   batch_number INTEGER,
   shipped_at TIMESTAMPTZ,
   received_at TIMESTAMPTZ,
@@ -747,7 +750,10 @@ CREATE TABLE IF NOT EXISTS public.book_deliveries (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS region TEXT;
+ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS township TEXT;
 ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending';
+ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS edit_unlocked BOOLEAN DEFAULT FALSE;
 ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS batch_number INTEGER;
 ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMPTZ;
 ALTER TABLE public.book_deliveries ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ;
