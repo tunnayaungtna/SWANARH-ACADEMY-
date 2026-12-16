@@ -2474,12 +2474,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
 
           {/* Segmented Library Section Controls & Search (Responsive across Mobile, Tablet & Browser) */}
-          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-            <div className="neu-inset p-1.5 rounded-2xl grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 text-xs font-bold">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 min-w-0">
+            <div className="neu-inset p-1.5 rounded-2xl no-scrollbar flex items-center overflow-x-auto whitespace-nowrap snap-x gap-1.5 text-xs font-bold min-w-0 max-w-full">
               <button
                 type="button"
                 onClick={() => setFilterTab('all')}
-                className={`col-span-2 sm:col-span-1 px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer text-center ${
+                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer text-center ${
                   filterTab === 'all'
                     ? 'neu-raised-sm text-indigo-700 dark:text-indigo-300'
                     : 'text-slate-600 dark:text-slate-400'
@@ -2491,53 +2491,53 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterTab('ebook')}
-                className={`px-2.5 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   filterTab === 'ebook'
                     ? 'neu-raised-sm text-emerald-700 dark:text-emerald-300'
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 <BookOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span className="truncate">eBook စာအုပ်စင် ({counts.ebook})</span>
+                <span>eBook စာအုပ်စင် ({counts.ebook})</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setFilterTab('long_note')}
-                className={`px-2.5 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   filterTab === 'long_note'
                     ? 'neu-raised-sm text-amber-700 dark:text-amber-300'
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 <FileText className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                <span className="truncate">စာရှည်မှတ်စုများ ({counts.long_note})</span>
+                <span>စာရှည်မှတ်စုများ ({counts.long_note})</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setFilterTab('youtube')}
-                className={`px-2.5 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   filterTab === 'youtube'
                     ? 'neu-raised-sm text-rose-700 dark:text-rose-300'
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 <Youtube className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-                <span className="truncate">YouTube ဗီဒီယို ({counts.youtube})</span>
+                <span>YouTube ဗီဒီယို ({counts.youtube})</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setFilterTab('tiktok')}
-                className={`px-2.5 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   filterTab === 'tiktok'
                     ? 'neu-raised-sm text-cyan-700 dark:text-cyan-300'
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 <Video className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                <span className="truncate">TikTok ဗီဒီယို ({counts.tiktok})</span>
+                <span>TikTok ဗီဒီယို ({counts.tiktok})</span>
               </button>
             </div>
 

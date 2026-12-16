@@ -11,6 +11,7 @@ import { ClassroomDB } from '../services/storage';
 import { SupabaseService } from '../services/supabase';
 import { AutoAttendanceStatusBar } from './AutoAttendanceStatusBar';
 import { AutoAttendanceSchedulePanel } from './AutoAttendanceSchedulePanel';
+import { ResponsiveTableContainer } from './ui/ResponsivePrimitives';
 import {
   DEFAULT_AUTO_ATTENDANCE_DURATION_MINUTES,
   addMinutesToUtcIso,
@@ -2253,7 +2254,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   </div>
                 </div>
 
-                <div className="overflow-x-auto max-h-[500px] overflow-y-auto">
+                <ResponsiveTableContainer bordered={false} className="max-h-[500px] overflow-y-auto">
                   <table className="w-full text-left border-collapse">
                     <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800">
                       <tr className="border-b border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
@@ -2372,7 +2373,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       })}
                     </tbody>
                   </table>
-                </div>
+                </ResponsiveTableContainer>
 
                 {filteredSummaryStudents.length > visibleRosterLimit && (
                   <div className="p-3 border-t border-slate-200/60 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">

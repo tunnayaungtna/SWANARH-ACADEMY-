@@ -8,6 +8,7 @@ import {
   User,
 } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
+import { ResponsiveTableContainer } from './ui/ResponsivePrimitives';
 import {
   ClipboardList,
   Plus,
@@ -2043,7 +2044,7 @@ export const DataFormResponsesModal: React.FC<{
                   </div>
                 </div>
               ) : (
-                <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
+                <ResponsiveTableContainer className="rounded-2xl">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-extrabold border-b border-slate-200 dark:border-slate-700">
@@ -2103,7 +2104,7 @@ export const DataFormResponsesModal: React.FC<{
                       })}
                     </tbody>
                   </table>
-                </div>
+                </ResponsiveTableContainer>
               )}
             </div>
           </>

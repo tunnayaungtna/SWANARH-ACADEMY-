@@ -30,7 +30,7 @@ class RootErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 p-6 text-center">
+        <div className="min-h-[100dvh] flex flex-col items-center justify-center bg-slate-50 p-6 text-center">
           <div className="max-w-sm bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
             <h2 className="text-base font-bold text-slate-900">
               SwanArh Classroom ပြန်လည်ချိတ်ဆက်ရန် လိုအပ်ပါသည်

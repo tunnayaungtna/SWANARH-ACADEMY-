@@ -12,6 +12,8 @@ import { AcademyRulesModal } from './components/AcademyRulesModal';
 import { FirstLoginPasswordChangeModal } from './components/FirstLoginPasswordChangeModal';
 import { SelectionDictionaryTrigger } from './components/SelectionDictionaryTrigger';
 import { StudentBookDeliveryReminderBanner } from './components/BookDeliveryReminderBanner';
+import { AdaptiveAppShell } from './components/ui/AdaptiveAppShell';
+import { ResponsiveModal, ResponsiveGrid } from './components/ui/ResponsivePrimitives';
 
 const CertificateModal = React.lazy(() =>
   import('./components/CertificateModal').then((m) => ({ default: m.CertificateModal }))
@@ -154,8 +156,10 @@ export default function App() {
     'stream' | 'attendance' | 'quizzes' | 'book_delivery' | 'library' | 'private_notes' | 'people'
   >('stream');
   const [bookDeliveryRefreshTick, setBookDeliveryRefreshTick] = useState(0);
+  const [showNavDrawer, setShowNavDrawer] = useState(false);
 
   // Mobile Back Key step-by-step navigation handlers (outer to inner)
+  useBackHandler(showNavDrawer, () => setShowNavDrawer(false));
   useBackHandler(!!selectedCourse, () => setSelectedCourse(null));
   useBackHandler(!!activeCertificate, () => setActiveCertificate(null));
   useBackHandler(showArchitectureModal, () => setShowArchitectureModal(false));
@@ -1028,7 +1032,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden neu-canvas text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-300">
+    <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip neu-canvas text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-300">
       <Suspense fallback={null}>
         {/* Top Bar Contract Navbar */}
         <Navbar
@@ -1057,11 +1061,42 @@ export default function App() {
             setCurrentUser(updated);
             refreshData();
           }}
+          onToggleNavDrawer={() => setShowNavDrawer((prev) => !prev)}
+          activeCourseTitle={selectedCourse?.title}
         />
       </Suspense>
 
-      {/* Main Container - Responsive padding for mobile, tablet & desktop screens */}
-      <main className="flex-1 max-w-7xl w-full min-w-0 mx-auto px-2.5 sm:px-6 py-4 sm:py-8">
+      {/* Unified Adaptive App Shell: Desktop Persistent Left Sidebar + Tablet Drawer + Centered max-w-6xl Workspace + Mobile Bottom Nav */}
+      <AdaptiveAppShell
+        currentUser={currentUser}
+        courses={courses}
+        selectedCourse={selectedCourse}
+        onNavigateHome={() => setSelectedCourse(null)}
+        onSelectCourse={(course) => handleOpenCourse(course, 'stream')}
+        onOpenLibrary={() => setShowLibraryModal(true)}
+        onOpenWebsite={() => setShowWebsiteModal(true)}
+        onOpenStudyNotebook={() => setShowStudyNotebookModal(true)}
+        onOpenDigitalIdCard={() => setShowDigitalIdCardModal(true)}
+        onOpenRules={() => setShowRulesModal(true)}
+        onOpenGuide={() => setShowGuideModal(true)}
+        onOpenTelegramHotline={() => setShowTelegramHotlineModal(true)}
+        onOpenCreateCourse={
+          currentUser.role === 'admin' || currentUser.role === 'co_admin'
+            ? () => setShowCreateCourseModal(true)
+            : undefined
+        }
+        onOpenStudentDirectory={
+          currentUser.role === 'admin' || currentUser.role === 'co_admin'
+            ? () => setShowStudentDirectoryModal(true)
+            : undefined
+        }
+        onOpenAuditLog={
+          currentUser.role === 'admin' ? () => setShowAuditLogModal(true) : undefined
+        }
+        isDrawerOpen={showNavDrawer}
+        onOpenDrawer={() => setShowNavDrawer(true)}
+        onCloseDrawer={() => setShowNavDrawer(false)}
+      >
 
         {/* Live Private Note / Leave Request Instant Alert Banner for Admin, Co-Admin & Students */}
         {(() => {
@@ -1732,7 +1767,7 @@ export default function App() {
                 </div>
               ) : (
                 <Suspense fallback={null}>
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-6">
+                  <ResponsiveGrid cols={3} className="sm:gap-6">
                     {courses
                       .filter((c) => {
                         if (!courseSearch.trim()) return true;
@@ -1760,13 +1795,13 @@ export default function App() {
                           />
                         );
                       })}
-                  </div>
+                  </ResponsiveGrid>
                 </Suspense>
               )}
             </div>
           </div>
         )}
-      </main>
+      </AdaptiveAppShell>
 
       <Suspense fallback={null}>
         {/* Verified Certificate Modal */}
@@ -1875,42 +1910,30 @@ export default function App() {
         )}
 
         {/* Standalone Academy-Wide Digital Library Modal (Opened alongside Official Website) */}
-        {showLibraryModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-4 bg-slate-950/75 backdrop-blur-sm animate-fade-in">
-            <div className="relative w-full max-w-7xl h-[94dvh] sm:h-[92dvh] neu-canvas rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col">
-              <div className="px-3.5 sm:px-6 py-2.5 sm:py-3 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2.5 shrink-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <BookOpen className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                  <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                    Swanarh Academy — Library စာကြည့်တိုက် (eBooks · Notes · YouTube · TikTok)
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowLibraryModal(false)}
-                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold cursor-pointer shrink-0"
-                >
-                  ✕ ပိတ်မည်
-                </button>
+        <ResponsiveModal
+          isOpen={showLibraryModal}
+          onClose={() => setShowLibraryModal(false)}
+          size="full"
+          title="Swanarh Academy — Library စာကြည့်တိုက်"
+          subtitle="eBooks · Notes · YouTube · TikTok"
+          icon={<BookOpen className="w-4 h-4 text-amber-600 dark:text-amber-400" />}
+          surfaceClassName="neu-canvas h-[94dvh] sm:h-[92dvh]"
+          bodyClassName="p-2.5 sm:p-5 overflow-x-clip"
+        >
+          <Suspense
+            fallback={
+              <div className="p-8 text-center text-xs font-bold text-slate-500 dark:text-slate-400">
+                ⏳ Loading Digital Library...
               </div>
-              <div className="flex-1 overflow-y-auto overflow-x-hidden p-2.5 sm:p-5">
-                <Suspense
-                  fallback={
-                    <div className="p-8 text-center text-xs font-bold text-slate-500 dark:text-slate-400">
-                      ⏳ Loading Digital Library...
-                    </div>
-                  }
-                >
-                  <LibraryView
-                    course={selectedCourse || courses[0]}
-                    currentUser={currentUser}
-                    onRefresh={refreshData}
-                  />
-                </Suspense>
-              </div>
-            </div>
-          </div>
-        )}
+            }
+          >
+            <LibraryView
+              course={selectedCourse || courses[0]}
+              currentUser={currentUser}
+              onRefresh={refreshData}
+            />
+          </Suspense>
+        </ResponsiveModal>
 
         {/* Cross-Device Live Push Notification Banner (Phone, Tablet & Computer Browser) */}
         {livePushBanner && (
@@ -1973,8 +1996,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Persistent Premium Circular Floating Dictionary Button (Bottom-Right across Dashboard & All Classrooms) */}
-        <div className="fixed bottom-5 right-4 sm:bottom-7 sm:right-7 z-40 group">
+        {/* Persistent Premium Circular Floating Dictionary Button (Positioned safely above Mobile Bottom Nav Bar) */}
+        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-7 right-3.5 md:right-7 z-40 group">
           {/* Hover Tooltip Label on Desktop */}
           <div className="pointer-events-none absolute right-full mr-3 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 translate-x-2 group-hover:translate-x-0 transition-all duration-200 hidden sm:flex items-center">
             <div className="neu-raised px-3.5 py-2 rounded-2xl border border-indigo-500/25 shadow-xl whitespace-nowrap flex items-center gap-2">
@@ -2070,49 +2093,48 @@ export default function App() {
         )}
 
         {/* Primary Admin Local Cache Reset Confirmation Modal */}
-        {showResetConfirmModal && currentUser.role === 'admin' && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
-            <div className="neu-raised w-full max-w-md rounded-2xl p-6 border border-rose-500/20">
-              <div className="flex items-center gap-3 mb-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-600 dark:text-rose-400">
-                  <AlertTriangle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                    Reset Local Demo Data?
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Primary Admin Action Only
-                  </p>
-                </div>
+        {currentUser.role === 'admin' && (
+          <ResponsiveModal
+            isOpen={showResetConfirmModal}
+            onClose={() => setShowResetConfirmModal(false)}
+            size="sm"
+            zTier="elevated"
+            title="Reset Local Demo Data?"
+            subtitle="Primary Admin Action Only"
+            icon={
+              <div className="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="w-4 h-4" />
               </div>
-              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-5">
-                ဤလုပ်ဆောင်ချက်သည် ယခု Browser ပေါ်ရှိ Local Cache Data များကို မူလ Default အနေအထားသို့ ပြန်လည်သတ်မှတ်ပြီး Supabase Cloud မှ Data အသစ်များကို ပြန်လည်ဆွဲယူပေးမည် ဖြစ်ပါသည်။
-              </p>
-              <div className="flex items-center justify-end gap-2.5">
+            }
+            footer={
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowResetConfirmModal(false)}
-                  className="neu-btn px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                  className="neu-btn px-4 py-2.5 min-h-[42px] rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={confirmResetData}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm cursor-pointer"
+                  className="px-4 py-2.5 min-h-[42px] rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm cursor-pointer"
                 >
                   Confirm Reset
                 </button>
               </div>
-            </div>
-          </div>
+            }
+          >
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              ဤလုပ်ဆောင်ချက်သည် ယခု Browser ပေါ်ရှိ Local Cache Data များကို မူလ Default အနေအထားသို့ ပြန်လည်သတ်မှတ်ပြီး Supabase Cloud မှ Data အသစ်များကို ပြန်လည်ဆွဲယူပေးမည် ဖြစ်ပါသည်။
+            </p>
+          </ResponsiveModal>
         )}
       </Suspense>
 
-      {/* Quiet Footer */}
-      <footer className="mt-auto py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-        <div className="max-w-7xl mx-auto px-4 flex items-center justify-center">
+      {/* Quiet Footer (Extra mobile bottom padding clears fixed mobile nav bar) */}
+      <footer className="mt-auto pt-4 pb-20 md:py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+        <div className="max-w-6xl mx-auto px-4 flex items-center justify-center">
           <span>Dr. Si Thu Aung · Swanarh Academy · Classroom OS Learning Platform</span>
         </div>
       </footer>

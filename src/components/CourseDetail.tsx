@@ -10,6 +10,7 @@ import {
   getServerSyncedNowMs,
 } from '../utils/attendanceSchedule';
 import { useBackHandler } from '../utils/backNavigation';
+import { HorizontalScrollTabs } from './ui/ResponsivePrimitives';
 import {
   ArrowLeft,
   MessageSquare,
@@ -528,17 +529,14 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
           </div>
         </div>
 
-        {/* Bottom Row: Sculpted 7-Tab Executive Command Dock */}
-        <div
+        {/* Bottom Row: Single-Row Horizontally Scrollable Tab Dock on Mobile/Tablet -> 7-Column Executive Dock on xl Desktop */}
+        <HorizontalScrollTabs
           role="tablist"
           aria-label="Classroom Navigation Tabs"
-          className="premium-tab-dock p-1.5 rounded-2xl grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5"
+          className="premium-tab-dock p-1.5 rounded-2xl xl:grid xl:grid-cols-7 gap-1.5"
         >
-          {tabDefinitions.map((tab, idx) => {
+          {tabDefinitions.map((tab) => {
             const isActive = activeTab === tab.id;
-            // On 2-column mobile screens, let the first tab ('Stream') span full width or keep balanced 2-col with 7th item spanning 2 columns
-            const mobileSpanClass =
-              idx === tabDefinitions.length - 1 ? 'col-span-2 sm:col-span-1' : '';
 
             return (
               <button
@@ -547,7 +545,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
                 aria-selected={isActive}
                 type="button"
                 onClick={() => handleSwitchTab(tab.id)}
-                className={`relative group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left transition-all duration-150 cursor-pointer overflow-hidden ${mobileSpanClass} ${
+                className={`relative group shrink-0 snap-start flex items-center justify-between gap-2 px-3 py-2 min-h-[44px] rounded-xl text-left transition-all duration-150 cursor-pointer overflow-hidden whitespace-nowrap ${
                   isActive
                     ? 'premium-tab-active'
                     : tab.isAlert
@@ -555,9 +553,9 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
                     : 'hover:bg-white/60 dark:hover:bg-slate-800/50 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
                   <div
-                    className={`w-8 h-8 rounded-xl flex items-center justify-center transition-transform duration-150 shrink-0 ${
+                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center transition-transform duration-150 shrink-0 ${
                       isActive
                         ? tab.activeIconBg
                         : 'neu-inset-sm text-slate-600 dark:text-slate-300 group-hover:text-indigo-600 dark:group-hover:text-indigo-400'
@@ -593,7 +591,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
               </button>
             );
           })}
-        </div>
+        </HorizontalScrollTabs>
       </div>
 
       {/* Live Attendance Open/Close Transition Notification Banner */}

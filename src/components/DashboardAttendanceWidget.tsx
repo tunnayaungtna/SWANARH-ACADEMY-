@@ -6,6 +6,7 @@ import {
   computeAttendanceLifecycle,
   getServerSyncedNowMs,
 } from '../utils/attendanceSchedule';
+import { ResponsiveTableContainer } from './ui/ResponsivePrimitives';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -730,7 +731,7 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
                     </div>
                   )}
 
-                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                  <ResponsiveTableContainer>
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
@@ -845,7 +846,7 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </ResponsiveTableContainer>
                 </>
               );
             })()}

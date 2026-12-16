@@ -5,6 +5,7 @@ import { SupabaseService } from '../services/supabase';
 import { ProfilePictureModal } from './ProfilePictureModal';
 import { EditUserAccountModal } from './EditUserAccountModal';
 import { useBackHandler } from '../utils/backNavigation';
+import { ResponsiveTableContainer } from './ui/ResponsivePrimitives';
 import {
   Users,
   UserPlus,
@@ -4684,7 +4685,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                             ဤကျောင်းသား၏ အတန်းများတွင် စာမေးပွဲ/Quiz မရှိသေးပါ။
                           </div>
                         ) : (
-                          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
+                          <ResponsiveTableContainer className="rounded-2xl">
                             <table className="w-full text-left border-collapse">
                               <thead>
                                 <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold border-b border-slate-200 dark:border-slate-700">
@@ -4746,7 +4747,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                                 ))}
                               </tbody>
                             </table>
-                          </div>
+                          </ResponsiveTableContainer>
                         )}
                       </div>
 
@@ -4764,7 +4765,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                             ဤကျောင်းသား၏ အတန်းများတွင် Assignment မရှိသေးပါ။
                           </div>
                         ) : (
-                          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
+                          <ResponsiveTableContainer className="rounded-2xl">
                             <table className="w-full text-left border-collapse">
                               <thead>
                                 <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold border-b border-slate-200 dark:border-slate-700">
@@ -4829,7 +4830,7 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                                 ))}
                               </tbody>
                             </table>
-                          </div>
+                          </ResponsiveTableContainer>
                         )}
                       </div>
                     </>

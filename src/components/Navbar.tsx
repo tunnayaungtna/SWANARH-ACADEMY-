@@ -32,6 +32,7 @@ import {
   Award,
   NotebookPen,
   Send,
+  PanelLeft,
 } from 'lucide-react';
 import { OFFICIAL_ACADEMY_WEBSITE_URL } from './OfficialWebsiteModal';
 
@@ -61,6 +62,8 @@ interface NavbarProps {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onUpdateCurrentUser: (user: User) => void;
+  onToggleNavDrawer?: () => void;
+  activeCourseTitle?: string;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -86,6 +89,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   theme,
   onToggleTheme,
   onUpdateCurrentUser,
+  onToggleNavDrawer,
+  activeCourseTitle,
 }) => {
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -215,9 +220,21 @@ export const Navbar: React.FC<NavbarProps> = ({
         />
       )}
 
-      <div className="relative z-50 max-w-7xl mx-auto neu-raised rounded-2xl px-2.5 sm:px-4 lg:px-5 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-3 min-w-0 w-full">
-        {/* Zone 1: Brand Wordmark & Role Indicator */}
-        <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial shrink-0">
+      <div className="relative z-50 max-w-[1600px] mx-auto neu-raised rounded-2xl px-2.5 sm:px-4 lg:px-5 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-3 min-w-0 w-full">
+        {/* Zone 1: Tablet Drawer Toggle, Brand Wordmark & Active Context */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 sm:flex-initial">
+          {onToggleNavDrawer && (
+            <button
+              type="button"
+              onClick={onToggleNavDrawer}
+              aria-label="Toggle navigation sidebar"
+              title="Navigation Menu"
+              className="hidden md:inline-flex lg:hidden items-center justify-center min-w-[40px] min-h-[40px] rounded-xl neu-btn text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer shrink-0"
+            >
+              <PanelLeft className="w-4 h-4" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -225,21 +242,46 @@ export const Navbar: React.FC<NavbarProps> = ({
               setShowUserDropdown(false);
               setShowNotifications(false);
             }}
-            className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer text-left flex items-center gap-2 min-w-0 max-w-full"
+            className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer text-left flex items-center gap-2 min-w-0 max-w-full min-h-[44px]"
           >
             <div className="neu-inset-sm p-1 sm:p-1.5 rounded-xl shrink-0">
               <AcademyLogo size="sm" />
             </div>
-            <span className="truncate">SwanArh Classroom</span>
+            <div className="min-w-0 flex flex-col">
+              <span className="truncate leading-tight">
+                {activeCourseTitle ? (
+                  <>
+                    <span className="md:hidden">{activeCourseTitle}</span>
+                    <span className="hidden md:inline">SwanArh Classroom</span>
+                  </>
+                ) : (
+                  'SwanArh Classroom'
+                )}
+              </span>
+              {activeCourseTitle && (
+                <span className="md:hidden text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 truncate leading-tight">
+                  SwanArh Classroom
+                </span>
+              )}
+            </div>
           </button>
 
-          <span className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 hidden 2xl:inline-block shrink-0">
-            · {currentUser.role === 'admin' ? 'Lead Mentor (Admin)' : currentUser.role === 'co_admin' ? 'Co-Admin (တွဲဖက်)' : 'Student (ကျောင်းသား)'}
-          </span>
+          {activeCourseTitle ? (
+            <span className="hidden lg:inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400 min-w-0 max-w-[260px] xl:max-w-[360px]">
+              <span className="text-slate-300 dark:text-slate-600">/</span>
+              <span className="truncate font-bold text-slate-700 dark:text-slate-200">
+                {activeCourseTitle}
+              </span>
+            </span>
+          ) : (
+            <span className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 hidden xl:inline-block shrink-0">
+              · {currentUser.role === 'admin' ? 'Lead Mentor (Admin)' : currentUser.role === 'co_admin' ? 'Co-Admin (တွဲဖက်)' : 'Student (ကျောင်းသား)'}
+            </span>
+          )}
         </div>
 
-        {/* Zone 2: Desktop Navigation Links (hidden on mobile/tablet, visible on lg+ with compact spacing so all links fit 1024px-1440px+ cleanly) */}
-        <nav className="hidden lg:flex items-center gap-2 xl:gap-3.5 text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+        {/* Zone 2: Quick Portal Pill (Hidden on < xl since desktop Left Sidebar serves as primary nav) */}
+        <nav className="hidden 2xl:flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">
           <button
             type="button"
             onClick={() => {

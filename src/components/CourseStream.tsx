@@ -2166,11 +2166,11 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
                   </div>
 
                   {/* Post Title & Content */}
-                  <div className="mt-3 select-text">
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                  <div className="mt-3 select-text min-w-0">
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
                       {post.title}
                     </h3>
-                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed whitespace-pre-line">
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed whitespace-pre-line break-anywhere">
                       {renderTextWithLinks(post.content)}
                     </p>
                     {post.content && post.content.trim().length > 0 && (

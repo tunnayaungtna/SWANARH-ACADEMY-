@@ -134,26 +134,26 @@ export const ZoomMeetingCard: React.FC<ZoomMeetingCardProps> = ({ meeting, curre
       )}
 
       {/* Action Buttons Row */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2.5 pt-1 min-w-0">
         {/* Primary 1-Click Launch Zoom App Button */}
         <button
           type="button"
           onClick={handleLaunchNativeZoom}
-          className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-98 text-white text-xs font-semibold rounded-xl shadow-xs transition-all cursor-pointer"
+          className="flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-blue-600 hover:bg-blue-700 active:scale-98 text-white text-xs font-semibold rounded-xl shadow-xs transition-all cursor-pointer"
         >
-          <Laptop className="w-4 h-4" />
+          <Laptop className="w-4 h-4 shrink-0" />
           <span>Launch in Zoom App (zoomus://)</span>
         </button>
 
         {/* Secondary Browser Fallback */}
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <a
             href={parsed.browserFallbackUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-medium rounded-xl transition-colors cursor-pointer"
+            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-medium rounded-xl transition-colors cursor-pointer"
           >
-            <ExternalLink className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+            <ExternalLink className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
             <span>Join via Browser</span>
           </a>
 

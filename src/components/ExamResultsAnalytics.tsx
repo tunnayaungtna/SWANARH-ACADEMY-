@@ -628,8 +628,8 @@ export const ExamQuestionAnalysisTab: React.FC<ExamQuestionAnalysisTabProps> = (
                 key={item.q.id || item.qIdx}
                 className="p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3.5"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2.5">
-                  <div className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug flex-1 min-w-[200px]">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 min-w-0">
+                  <div className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug flex-1 min-w-0 break-words">
                     <span className="font-mono text-indigo-600 dark:text-indigo-400 mr-1.5">
                       Q{item.qIdx + 1}.
                     </span>

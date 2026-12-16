@@ -942,7 +942,7 @@ export const PrivateNotesView: React.FC<PrivateNotesViewProps> = ({
                   <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
                     {note.subject}
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed neu-inset-sm p-3.5 rounded-2xl">
+                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-anywhere leading-relaxed neu-inset-sm p-3.5 rounded-2xl">
                     {note.content}
                   </p>
                 </div>
@@ -1111,7 +1111,7 @@ export const PrivateNotesView: React.FC<PrivateNotesViewProps> = ({
                         )}
                       </div>
                     </div>
-                    <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap leading-relaxed">
+                    <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-anywhere leading-relaxed">
                       {note.replyContent}
                     </p>
                   </div>

@@ -1003,8 +1003,8 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
       </div>
 
       {/* Sleek Segmented Filter Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="inline-flex items-center p-1 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 self-start overflow-x-auto max-w-full">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+        <div className="no-scrollbar inline-flex items-center p-1 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 self-start overflow-x-auto max-w-full">
           <button
             type="button"
             onClick={() => setRoomFilter('all')}
@@ -3659,7 +3659,7 @@ const TeacherQuizScoreboardModal: React.FC<{
         </div>
 
         {/* Google Forms-Style 3-Tab Switcher */}
-        <div className="px-4 sm:px-6 pt-2 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto shrink-0">
+        <div className="no-scrollbar px-4 sm:px-6 pt-2 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto shrink-0">
           <button
             type="button"
             onClick={() => setAnalyticsTab('summary')}

@@ -8,6 +8,7 @@ import {
   BookDeliverySenderConfig,
 } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
+import { ResponsiveModal } from './ui/ResponsivePrimitives';
 import {
   Package,
   Download,
@@ -2338,123 +2339,115 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
         </div>
 
         {/* Double-Check Confirmation Modal (Backdrop click close STRICTLY DISABLED) */}
-        {showConfirmSubmitModal &&
-          typeof document !== 'undefined' &&
-          createPortal(
-            <div className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
-              <div
-                role="dialog"
-                aria-modal="true"
-                className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5 my-auto"
+        <ResponsiveModal
+          isOpen={showConfirmSubmitModal}
+          onClose={() => !isSubmittingStudentAddress && setShowConfirmSubmitModal(false)}
+          closeOnBackdropClick={false}
+          closeOnEscape={false}
+          showCloseButton={false}
+          size="md"
+          zTier="critical"
+          title="လိပ်စာနှင့် အချက်အလက်များကို သေချာပြန်စစ်ပါ"
+          subtitle="အတည်ပြုပေးပို့ပြီးပါက ပြန်လည်ပြင်ဆင်ခွင့် အလိုအလျောက် ပိတ်သွားမည်ဖြစ်သောကြောင့် အောက်ပါ Delivery Label ကို သေချာစွာ စစ်ဆေးပေးပါ။"
+          icon={
+            <div className="w-10 h-10 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+          }
+          bodyClassName="space-y-4"
+          footer={
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={isSubmittingStudentAddress}
+                onClick={() => setShowConfirmSubmitModal(false)}
+                className="px-4 py-2.5 min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
               >
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h4 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
-                      လိပ်စာနှင့် အချက်အလက်များကို သေချာပြန်စစ်ပါ
-                    </h4>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      အတည်ပြုပေးပို့ပြီးပါက ပြန်လည်ပြင်ဆင်ခွင့် အလိုအလျောက် ပိတ်သွားမည်ဖြစ်သောကြောင့် အောက်ပါ Delivery Label ကို သေချာစွာ စစ်ဆေးပေးပါ။
-                    </p>
-                  </div>
+                ပြန်ပြင်မည် (Edit)
+              </button>
+              <button
+                type="button"
+                disabled={!confirmCheckboxChecked || isSubmittingStudentAddress}
+                onClick={handleConfirmedStudentSubmitAndLock}
+                className="px-4 py-2.5 min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
+              >
+                {isSubmittingStudentAddress ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    <span>သိမ်းဆည်းနေပါသည်...</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-4 h-4 shrink-0" />
+                    <span>သေချာပါသည် — အတည်ပြုပေးပို့မည် (Confirm &amp; Lock)</span>
+                  </>
+                )}
+              </button>
+            </div>
+          }
+        >
+          {/* Crisp Delivery Label Preview Card */}
+          <div className="rounded-xl border-2 border-dashed border-indigo-200 dark:border-indigo-800/80 bg-slate-50/90 dark:bg-slate-800/60 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700">
+              <span className="text-xs font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                Roll No. {studentValidation.cleanRoll}
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold">
+                {studentValidation.cleanDelivery}
+              </span>
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400 shrink-0">အမည်:</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right break-words min-w-0">
+                  {studentValidation.cleanName}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400 shrink-0">ဖုန်းနံပါတ်:</span>
+                <span className="font-bold font-mono text-slate-900 dark:text-white text-right">
+                  {studentValidation.phoneResult.normalized}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                  တိုင်း / ပြည်နယ်:
+                </span>
+                <span className="font-bold text-slate-900 dark:text-white text-right break-words min-w-0">
+                  {studentValidation.resolvedLoc.region}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400 shrink-0">မြို့နယ်:</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right break-words min-w-0">
+                  {studentValidation.resolvedLoc.township}
+                </span>
+              </div>
+              <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-700/80">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">
+                  လိပ်စာအပြည့်အစုံ (Full Address):
                 </div>
-
-                {/* Crisp Delivery Label Preview Card */}
-                <div className="rounded-xl border-2 border-dashed border-indigo-200 dark:border-indigo-800/80 bg-slate-50/90 dark:bg-slate-800/60 p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700">
-                    <span className="text-xs font-mono font-bold text-indigo-700 dark:text-indigo-300">
-                      Roll No. {studentValidation.cleanRoll}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold">
-                      {studentValidation.cleanDelivery}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1.5 text-xs">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="text-slate-500 dark:text-slate-400 shrink-0">အမည်:</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-right">
-                        {studentValidation.cleanName}
-                      </span>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="text-slate-500 dark:text-slate-400 shrink-0">ဖုန်းနံပါတ်:</span>
-                      <span className="font-bold font-mono text-slate-900 dark:text-white text-right">
-                        {studentValidation.phoneResult.normalized}
-                      </span>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="text-slate-500 dark:text-slate-400 shrink-0">
-                        တိုင်း / ပြည်နယ်:
-                      </span>
-                      <span className="font-bold text-slate-900 dark:text-white text-right">
-                        {studentValidation.resolvedLoc.region}
-                      </span>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="text-slate-500 dark:text-slate-400 shrink-0">မြို့နယ်:</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-right">
-                        {studentValidation.resolvedLoc.township}
-                      </span>
-                    </div>
-                    <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-700/80">
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">
-                        လိပ်စာအပြည့်အစုံ (Full Address):
-                      </div>
-                      <div className="text-xs font-semibold text-slate-900 dark:text-white leading-relaxed break-words">
-                        {studentValidation.fullAddress}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Mandatory Confirmation Checkbox */}
-                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={confirmCheckboxChecked}
-                    onChange={(e) => setConfirmCheckboxChecked(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
-                  />
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
-                    အထက်ပါ အချက်အလက်များ အားလုံးမှန်ကန်ကြောင်းနှင့် အတည်ပြုပေးပို့ပြီးပါက ပြန်လည်ပြင်ဆင်ခွင့် ပိတ်သွားမည်ဖြစ်ကြောင်း သိရှိအတည်ပြုပါသည်။
-                  </span>
-                </label>
-
-                <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    disabled={isSubmittingStudentAddress}
-                    onClick={() => setShowConfirmSubmitModal(false)}
-                    className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
-                  >
-                    ပြန်ပြင်မည် (Edit)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!confirmCheckboxChecked || isSubmittingStudentAddress}
-                    onClick={handleConfirmedStudentSubmitAndLock}
-                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
-                  >
-                    {isSubmittingStudentAddress ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                        <span>သိမ်းဆည်းနေပါသည်...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Lock className="w-4 h-4 shrink-0" />
-                        <span>သေချာပါသည် — အတည်ပြုပေးပို့မည် (Confirm &amp; Lock)</span>
-                      </>
-                    )}
-                  </button>
+                <div className="text-xs font-semibold text-slate-900 dark:text-white leading-relaxed break-anywhere">
+                  {studentValidation.fullAddress}
                 </div>
               </div>
-            </div>,
-            document.body
-          )}
+            </div>
+          </div>
+
+          {/* Mandatory Confirmation Checkbox */}
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={confirmCheckboxChecked}
+              onChange={(e) => setConfirmCheckboxChecked(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
+            />
+            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
+              အထက်ပါ အချက်အလက်များ အားလုံးမှန်ကန်ကြောင်းနှင့် အတည်ပြုပေးပို့ပြီးပါက ပြန်လည်ပြင်ဆင်ခွင့် ပိတ်သွားမည်ဖြစ်ကြောင်း သိရှိအတည်ပြုပါသည်။
+            </span>
+          </label>
+        </ResponsiveModal>
 
         {/* Accidental-Click Protection Confirmation Dialog */}
         {studentConfirmReceivedOpen && myStudentDelivery && (
@@ -2596,11 +2589,11 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
           </div>
         </div>
 
-        {/* 4-Stage Logistics Pipeline Filter Tabs */}
+        {/* 4-Stage Logistics Pipeline Filter Tabs (Horizontal smooth scroll on narrow phones, 2-col tablet, 4-col desktop) */}
         <div
           role="tablist"
           aria-label="Book Delivery 4-Stage Pipeline"
-          className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+          className="no-scrollbar flex overflow-x-auto snap-x gap-2.5 pb-1 sm:pb-0 sm:grid sm:grid-cols-2 lg:grid-cols-4 sm:gap-3"
         >
           {pipelineTabs.map((tab) => {
             const isActive = activeStage === tab.id;
@@ -2611,7 +2604,7 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => handleStageSwitch(tab.id)}
-                className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                className={`shrink-0 min-w-[156px] sm:min-w-0 snap-start p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
                   isActive
                     ? `${tab.activeClass} shadow-sm`
                     : 'bg-slate-50/70 dark:bg-slate-900/70 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 text-slate-900 dark:text-white'
@@ -3455,69 +3448,72 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
       )}
 
       {/* MODAL 0: Batch PDF Print -> Safe Auto-Mark as Shipped Confirmation Modal (Backdrop click close DISABLED) */}
-      {pendingBatchConfirm &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
-            <div
-              role="dialog"
-              aria-modal="true"
-              className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-5"
+      <ResponsiveModal
+        isOpen={Boolean(pendingBatchConfirm)}
+        onClose={() => setPendingBatchConfirm(null)}
+        closeOnBackdropClick={false}
+        closeOnEscape={false}
+        showCloseButton={false}
+        size="md"
+        zTier="critical"
+        title={
+          pendingBatchConfirm
+            ? `PDF ထုတ်ယူပြီးပါပြီ (${pendingBatchConfirm.studentCount} ဦး) — Batch #${pendingBatchConfirm.batchNumber} အဖြစ် ‘စာအုပ်ပို့ပြီး (Shipped)’ သတ်မှတ်မည်လား?`
+            : ''
+        }
+        icon={
+          <div className="w-10 h-10 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <Truck className="w-5 h-5" />
+          </div>
+        }
+        bodyClassName="space-y-4"
+        footer={
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setPendingBatchConfirm(null)}
+              className="px-4 py-2.5 min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
             >
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                  <Truck className="w-5 h-5" />
-                </div>
-                <div className="space-y-1.5 min-w-0">
-                  <h4 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
-                    PDF ထုတ်ယူပြီးပါပြီ ({pendingBatchConfirm.studentCount} ဦး) — ဤကျောင်းသားများကို Batch #{pendingBatchConfirm.batchNumber} အဖြစ် &lsquo;စာအုပ်ပို့ပြီး (Shipped)&rsquo; သတ်မှတ်မည်လား?
-                  </h4>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    အတည်ပြုလိုက်ပါက ဤကျောင်းသား {pendingBatchConfirm.studentCount} ဦးလုံးကို{' '}
-                    <strong>Batch #{pendingBatchConfirm.batchNumber}</strong> ဖြင့်{' '}
-                    <strong>ပို့ပြီး (Shipped)</strong> သို့ ပြောင်းလဲသိမ်းဆည်းမည်ဖြစ်ပြီး ကျောင်းသားဘက်တွင် လိပ်စာ Lock ချ၍ စာအုပ်ရရှိကြောင်း အတည်ပြုရန် အသိပေးချက် ပေါ်လာပါမည်။
-                  </p>
-                </div>
-              </div>
+              Preview ကြည့်ရုံသာ (Keep as Pending)
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmBatchMarkShipped}
+              className="px-4 py-2.5 min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>အတည်ပြုပြီး ပို့ပြီးမှတ်မည် (Confirm &amp; Mark Shipped)</span>
+            </button>
+          </div>
+        }
+      >
+        {pendingBatchConfirm && (
+          <>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              အတည်ပြုလိုက်ပါက ဤကျောင်းသား {pendingBatchConfirm.studentCount} ဦးလုံးကို{' '}
+              <strong>Batch #{pendingBatchConfirm.batchNumber}</strong> ဖြင့်{' '}
+              <strong>ပို့ပြီး (Shipped)</strong> သို့ ပြောင်းလဲသိမ်းဆည်းမည်ဖြစ်ပြီး ကျောင်းသားဘက်တွင် လိပ်စာ Lock ချ၍ စာအုပ်ရရှိကြောင်း အတည်ပြုရန် အသိပေးချက် ပေါ်လာပါမည်။
+            </p>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Courier / Delivery Note (Optional မှတ်ချက်)
-                </label>
-                <input
-                  type="text"
-                  value={pendingBatchConfirm.shippingNote}
-                  onChange={(e) =>
-                    setPendingBatchConfirm((prev) =>
-                      prev ? { ...prev, shippingNote: e.target.value } : null
-                    )
-                  }
-                  placeholder="ဥပမာ - Royal Express / ဂိတ်တင်ပြီး"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-
-              <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setPendingBatchConfirm(null)}
-                  className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
-                >
-                  Preview ကြည့်ရုံသာ (Keep as Pending)
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmBatchMarkShipped}
-                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
-                >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>အတည်ပြုပြီး ပို့ပြီးမှတ်မည် (Confirm &amp; Mark Shipped)</span>
-                </button>
-              </div>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Courier / Delivery Note (Optional မှတ်ချက်)
+              </label>
+              <input
+                type="text"
+                value={pendingBatchConfirm.shippingNote}
+                onChange={(e) =>
+                  setPendingBatchConfirm((prev) =>
+                    prev ? { ...prev, shippingNote: e.target.value } : null
+                  )
+                }
+                placeholder="ဥပမာ - Royal Express / ဂိတ်တင်ပြီး"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
             </div>
-          </div>,
-          document.body
+          </>
         )}
+      </ResponsiveModal>
 
       {/* MODAL 1: Add / Edit Single Student Delivery Address */}
       {editingRecord && (
@@ -3574,46 +3570,44 @@ export const BookDeliveryView: React.FC<BookDeliveryViewProps> = ({
       )}
 
       {/* MODAL 4: Delete Confirmation Modal */}
-      {deleteConfirmRecord && (
-        <div
-          onClick={() => setDeleteConfirmRecord(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4"
-          >
-            <h4 className="text-base font-bold text-slate-900 dark:text-white">
-              လိပ်စာစာရင်း ဖျက်သိမ်းမည်လား?
-            </h4>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Roll No. ({deleteConfirmRecord.rollNo}) —{' '}
-              <strong>{deleteConfirmRecord.studentName}</strong> ၏ စာအုပ်ပို့ရန် လိပ်စာကို ဖျက်သိမ်းပါမည်။
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setDeleteConfirmRecord(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
-              >
-                မဖျက်တော့ပါ
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  ClassroomDB.deleteBookDelivery(deleteConfirmRecord.id, currentUser);
-                  setDeleteConfirmRecord(null);
-                  setRefreshTick((t) => t + 1);
-                  onRefresh();
-                }}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
-              >
-                ဖျက်သိမ်းမည်
-              </button>
-            </div>
+      <ResponsiveModal
+        isOpen={Boolean(deleteConfirmRecord)}
+        onClose={() => setDeleteConfirmRecord(null)}
+        size="sm"
+        zTier="elevated"
+        title="လိပ်စာစာရင်း ဖျက်သိမ်းမည်လား?"
+        footer={
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDeleteConfirmRecord(null)}
+              className="px-4 py-2.5 min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+            >
+              မဖျက်တော့ပါ
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!deleteConfirmRecord) return;
+                ClassroomDB.deleteBookDelivery(deleteConfirmRecord.id, currentUser);
+                setDeleteConfirmRecord(null);
+                setRefreshTick((t) => t + 1);
+                onRefresh();
+              }}
+              className="px-4 py-2.5 min-h-[42px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+            >
+              ဖျက်သိမ်းမည်
+            </button>
           </div>
-        </div>
-      )}
+        }
+      >
+        {deleteConfirmRecord && (
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Roll No. ({deleteConfirmRecord.rollNo}) —{' '}
+            <strong>{deleteConfirmRecord.studentName}</strong> ၏ စာအုပ်ပို့ရန် လိပ်စာကို ဖျက်သိမ်းပါမည်။
+          </p>
+        )}
+      </ResponsiveModal>
     </div>
   );
 };
