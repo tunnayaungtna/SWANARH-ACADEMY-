@@ -10,7 +10,6 @@ import {
   getServerSyncedNowMs,
 } from '../utils/attendanceSchedule';
 import { useBackHandler } from '../utils/backNavigation';
-import { HorizontalScrollTabs } from './ui/ResponsivePrimitives';
 import {
   ArrowLeft,
   MessageSquare,
@@ -329,19 +328,22 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
   const tabDefinitions: {
     id: ClassroomTab;
     label: string;
+    mobileLabel: string;
     subLabel: string;
     icon: React.ReactNode;
     activeIconBg: string;
     activeText: string;
     activeBar: string;
     badge?: React.ReactNode;
+    mobileBadge?: (isActive: boolean) => React.ReactNode;
     isAlert?: boolean;
   }[] = [
     {
       id: 'stream',
       label: 'Stream',
+      mobileLabel: 'Stream',
       subLabel: 'သင်ခန်းစာများ',
-      icon: <MessageSquare className="w-4 h-4 shrink-0" />,
+      icon: <MessageSquare className="w-4 h-4 sm:w-[18px] sm:h-[18px] md:w-4 md:h-4 shrink-0" />,
       activeIconBg: 'bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-xs',
       activeText: 'text-indigo-700 dark:text-indigo-300',
       activeBar: 'from-indigo-500 to-sky-400',
@@ -351,12 +353,28 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
             {posts.filter((p) => p.status !== 'scheduled').length}
           </span>
         ) : undefined,
+      mobileBadge: (isActive) => {
+        const count = posts.filter((p) => p.status !== 'scheduled').length;
+        if (count <= 0) return null;
+        return (
+          <span
+            className={`min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ${
+              isActive
+                ? 'bg-white/25 text-white'
+                : 'bg-slate-200/90 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {count}
+          </span>
+        );
+      },
     },
     {
       id: 'attendance',
       label: 'Attendance',
+      mobileLabel: 'Attendance',
       subLabel: 'Roll Call',
-      icon: <CalendarCheck className="w-4 h-4 shrink-0" />,
+      icon: <CalendarCheck className="w-4 h-4 sm:w-[18px] sm:h-[18px] md:w-4 md:h-4 shrink-0" />,
       activeIconBg: 'bg-gradient-to-br from-emerald-500 to-teal-700 text-white shadow-xs',
       activeText: 'text-emerald-700 dark:text-emerald-300',
       activeBar: 'from-emerald-500 to-teal-400',
@@ -380,12 +398,58 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
           {studentAttendancePct}%
         </span>
       ) : undefined,
+      mobileBadge: (isActive) => {
+        if (hasOpenAttendance) {
+          return (
+            <span
+              className="relative flex h-2.5 w-2.5"
+              title="Attendance Check-in Open"
+            >
+              <span
+                className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-80 ${
+                  isActive ? 'bg-emerald-200' : 'bg-emerald-400'
+                }`}
+              />
+              <span
+                className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                  isActive ? 'bg-emerald-300 ring-1 ring-white' : 'bg-emerald-500'
+                }`}
+              />
+            </span>
+          );
+        }
+        if (hasScheduledAttendance) {
+          return (
+            <span
+              className={`h-2 w-2 rounded-full ${
+                isActive ? 'bg-amber-300' : 'bg-amber-500'
+              }`}
+              title="Scheduled Auto-Attendance (MMT)"
+            />
+          );
+        }
+        if (studentAttendancePct !== null) {
+          return (
+            <span
+              className={`px-1 h-[16px] rounded-full font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ${
+                isActive
+                  ? 'bg-white/25 text-white'
+                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {studentAttendancePct}%
+            </span>
+          );
+        }
+        return null;
+      },
     },
     {
       id: 'quizzes',
       label: 'Exam Room',
+      mobileLabel: 'Exam',
       subLabel: 'စာမေးပွဲခန်း',
-      icon: <FileQuestion className="w-4 h-4 shrink-0" />,
+      icon: <FileQuestion className="w-4 h-4 sm:w-[18px] sm:h-[18px] md:w-4 md:h-4 shrink-0" />,
       activeIconBg: 'bg-gradient-to-br from-violet-500 to-indigo-700 text-white shadow-xs',
       activeText: 'text-indigo-700 dark:text-indigo-300',
       activeBar: 'from-violet-500 to-indigo-500',
@@ -395,12 +459,23 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
             {courseQuizzesCount}
           </span>
         ) : undefined,
+      mobileBadge: (isActive) =>
+        courseQuizzesCount > 0 ? (
+          <span
+            className={`min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ${
+              isActive ? 'bg-white text-indigo-700' : 'bg-indigo-600 text-white'
+            }`}
+          >
+            {courseQuizzesCount}
+          </span>
+        ) : null,
     },
     {
       id: 'library',
       label: 'Library',
+      mobileLabel: 'Library',
       subLabel: 'စာကြည့်တိုက်',
-      icon: <BookOpen className="w-4 h-4 shrink-0" />,
+      icon: <BookOpen className="w-4 h-4 sm:w-[18px] sm:h-[18px] md:w-4 md:h-4 shrink-0" />,
       activeIconBg: 'bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-xs',
       activeText: 'text-amber-800 dark:text-amber-300',
       activeBar: 'from-amber-500 to-orange-400',
@@ -410,12 +485,25 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
             {courseLibraryCount}
           </span>
         ) : undefined,
+      mobileBadge: (isActive) =>
+        courseLibraryCount > 0 ? (
+          <span
+            className={`min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ${
+              isActive
+                ? 'bg-white/25 text-white'
+                : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+            }`}
+          >
+            {courseLibraryCount}
+          </span>
+        ) : null,
     },
     {
       id: 'book_delivery',
       label: 'စာအုပ်ယူရန်',
+      mobileLabel: 'စာအုပ်ယူရန်',
       subLabel: 'Book Delivery',
-      icon: <Package className="w-4 h-4 shrink-0" />,
+      icon: <Package className="w-4 h-4 sm:w-[18px] sm:h-[18px] md:w-4 md:h-4 shrink-0" />,
       activeIconBg: 'bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-xs',
       activeText: 'text-sky-700 dark:text-sky-300',
       activeBar: 'from-sky-500 to-indigo-400',
@@ -426,12 +514,24 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
             {courseBookDeliveriesCount}
           </span>
         ) : undefined,
+      mobileBadge: (isActive) =>
+        courseBookDeliveriesCount > 0 &&
+        (currentUser.role === 'admin' || currentUser.role === 'co_admin') ? (
+          <span
+            className={`min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ${
+              isActive ? 'bg-white text-indigo-700' : 'bg-sky-600 text-white'
+            }`}
+          >
+            {courseBookDeliveriesCount}
+          </span>
+        ) : null,
     },
     {
       id: 'private_notes',
       label: 'သီးသန့်စာ',
+      mobileLabel: 'သီးသန့်စာ',
       subLabel: 'ခွင့်တိုင် / မေးမြန်း',
-      icon: <Lock className="w-4 h-4 shrink-0" />,
+      icon: <Lock className="w-4 h-4 sm:w-[18px] sm:h-[18px] md:w-4 md:h-4 shrink-0" />,
       activeIconBg: 'bg-gradient-to-br from-amber-500 to-rose-600 text-white shadow-xs',
       activeText: 'text-amber-800 dark:text-amber-300',
       activeBar: 'from-amber-500 to-rose-500',
@@ -442,17 +542,35 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
             {unreadPrivateNotesCount}
           </span>
         ) : undefined,
+      mobileBadge: () =>
+        unreadPrivateNotesCount > 0 ? (
+          <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white font-mono text-[9px] font-extrabold flex items-center justify-center animate-pulse tabular-nums leading-none ring-1 ring-white dark:ring-slate-900">
+            {unreadPrivateNotesCount}
+          </span>
+        ) : null,
     },
     {
       id: 'people',
       label: 'People',
+      mobileLabel: 'People',
       subLabel: 'အတန်းဖော်များ',
-      icon: <Users className="w-4 h-4 shrink-0" />,
+      icon: <Users className="w-4 h-4 sm:w-[18px] sm:h-[18px] md:w-4 md:h-4 shrink-0" />,
       activeIconBg: 'bg-gradient-to-br from-indigo-500 to-slate-700 text-white shadow-xs',
       activeText: 'text-indigo-700 dark:text-indigo-300',
       activeBar: 'from-indigo-500 to-slate-500',
       badge: (
         <span className="px-1.5 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px] font-bold tabular-nums">
+          {course.enrolledStudentIds.length}
+        </span>
+      ),
+      mobileBadge: (isActive) => (
+        <span
+          className={`min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ${
+            isActive
+              ? 'bg-white/25 text-white'
+              : 'bg-slate-200/90 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+          }`}
+        >
           {course.enrolledStudentIds.length}
         </span>
       ),
@@ -529,14 +647,17 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
           </div>
         </div>
 
-        {/* Bottom Row: Single-Row Horizontally Scrollable Tab Dock on Mobile/Tablet -> 7-Column Executive Dock on xl Desktop */}
-        <HorizontalScrollTabs
+        {/* Bottom Row: All-Visible Compact Icon Grid on Mobile (<768px) -> Clean Single-Row Horizontal Tab Bar on Tablet & Desktop (>=768px) */}
+        <div
           role="tablist"
           aria-label="Classroom Navigation Tabs"
-          className="premium-tab-dock p-1.5 rounded-2xl xl:grid xl:grid-cols-7 gap-1.5"
+          className={`bg-slate-100/80 dark:bg-slate-900/75 p-1.5 rounded-2xl border border-slate-200/70 dark:border-slate-800 min-w-0 grid ${
+            tabDefinitions.length === 4 ? 'grid-cols-4' : 'grid-cols-3'
+          } gap-2 md:flex md:flex-wrap md:items-center md:gap-1.5`}
         >
           {tabDefinitions.map((tab) => {
             const isActive = activeTab === tab.id;
+            const renderedMobileBadge = tab.mobileBadge ? tab.mobileBadge(isActive) : null;
 
             return (
               <button
@@ -545,53 +666,54 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
                 aria-selected={isActive}
                 type="button"
                 onClick={() => handleSwitchTab(tab.id)}
-                className={`relative group shrink-0 snap-start flex items-center justify-between gap-2 px-3 py-2 min-h-[44px] rounded-xl text-left transition-all duration-150 cursor-pointer overflow-hidden whitespace-nowrap ${
+                className={`relative group min-w-0 flex flex-col items-center justify-center gap-1 py-2 px-1.5 rounded-xl min-h-[56px] text-center transition-all duration-150 cursor-pointer md:flex-row md:min-h-[42px] md:px-3.5 md:py-2 md:gap-2 md:text-left md:whitespace-nowrap ${
                   isActive
-                    ? 'premium-tab-active'
+                    ? 'bg-indigo-600 text-white shadow-sm md:bg-white md:dark:bg-slate-800 md:text-indigo-700 md:dark:text-indigo-300 md:ring-1 md:ring-indigo-200 md:dark:ring-indigo-500/40'
                     : tab.isAlert
-                    ? 'bg-emerald-500/10 dark:bg-emerald-500/15 ring-1 ring-emerald-500/40 hover:bg-white/70 dark:hover:bg-slate-800/70'
-                    : 'hover:bg-white/60 dark:hover:bg-slate-800/50 text-slate-600 dark:text-slate-400'
+                    ? 'bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-300/70 dark:ring-emerald-700/60 hover:bg-white/80 dark:hover:bg-slate-800/70'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-white/65 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <div
-                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center transition-transform duration-150 shrink-0 ${
-                      isActive
-                        ? tab.activeIconBg
-                        : 'neu-inset-sm text-slate-600 dark:text-slate-300 group-hover:text-indigo-600 dark:group-hover:text-indigo-400'
-                    }`}
-                  >
-                    {tab.icon}
-                  </div>
-                  <div className="min-w-0">
-                    <div
-                      className={`text-xs font-extrabold leading-tight truncate ${
-                        isActive
-                          ? tab.activeText
-                          : 'text-slate-800 dark:text-slate-200 group-hover:text-slate-950 dark:group-hover:text-white'
-                      }`}
-                    >
-                      {tab.label}
-                    </div>
-                    <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {tab.subLabel}
-                    </div>
-                  </div>
-                </div>
-
-                {tab.badge && <div className="shrink-0">{tab.badge}</div>}
-
-                {/* Luminous Bottom Active Accent Bar */}
-                {isActive && (
-                  <span
-                    className={`absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-gradient-to-r ${tab.activeBar}`}
-                    aria-hidden="true"
-                  />
+                {/* Mobile Top-Right Corner Status Dot / Badge */}
+                {renderedMobileBadge && (
+                  <span className="md:hidden absolute top-1.5 right-2 pointer-events-none">
+                    {renderedMobileBadge}
+                  </span>
                 )}
+
+                {/* Tab Icon */}
+                <span
+                  className={`shrink-0 transition-transform duration-150 ${
+                    isActive
+                      ? 'text-white md:text-indigo-600 md:dark:text-indigo-400'
+                      : tab.isAlert
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-500 dark:text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400'
+                  }`}
+                >
+                  {tab.icon}
+                </span>
+
+                {/* Concise Mobile Label (<768px) */}
+                <span
+                  className={`md:hidden text-[11px] font-semibold leading-tight line-clamp-1 max-w-full ${
+                    isActive ? 'text-white' : ''
+                  }`}
+                >
+                  {tab.mobileLabel}
+                </span>
+
+                {/* Full Label on Tablet & Desktop (>=768px) */}
+                <span className="hidden md:inline text-xs lg:text-sm font-semibold leading-tight">
+                  {tab.label}
+                </span>
+
+                {/* Inline Badge on Tablet & Desktop (>=768px) */}
+                {tab.badge && <span className="hidden md:inline-flex shrink-0">{tab.badge}</span>}
               </button>
             );
           })}
-        </HorizontalScrollTabs>
+        </div>
       </div>
 
       {/* Live Attendance Open/Close Transition Notification Banner */}
