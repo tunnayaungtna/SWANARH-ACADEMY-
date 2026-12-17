@@ -2997,7 +2997,7 @@ const QuizAnswerReviewModal: React.FC<{
   if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-4">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-0 md:p-4">
       <div
         onClick={onClose}
         className="fixed inset-0 z-[65] bg-slate-950/80 backdrop-blur-sm"
@@ -3005,10 +3005,69 @@ const QuizAnswerReviewModal: React.FC<{
       />
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative z-[70] w-full max-w-4xl max-h-[94dvh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
+        className="relative z-[70] w-full h-[100dvh] max-h-[100dvh] rounded-none border-0 md:h-auto md:max-w-4xl md:max-h-[94dvh] bg-white dark:bg-slate-900 md:rounded-3xl shadow-2xl md:border md:border-slate-200 md:dark:border-slate-800 flex flex-col overflow-hidden"
       >
-        {/* Modal Header */}
-        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        {/* Mobile-Only Ultra-Slim Single-Row Sticky Top Bar (< 768px) */}
+        <div className="md:hidden shrink-0 px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] min-h-[52px] border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 flex items-center gap-2">
+            <span className="truncate font-semibold text-sm text-slate-900 dark:text-white">
+              {isAnswerKeyOnly
+                ? quiz.title
+                : liveSubmission?.studentName || quiz.title}
+            </span>
+            {liveSubmission && !isAnswerKeyOnly && (
+              <span
+                className={`shrink-0 px-2 py-0.5 rounded-full font-mono text-[11px] font-extrabold tabular-nums ${
+                  stats.passed
+                    ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300/70 dark:border-emerald-700/70'
+                    : 'bg-rose-100 dark:bg-rose-950/80 text-rose-700 dark:text-rose-300 border border-rose-300/70 dark:border-rose-700/70'
+                }`}
+              >
+                {stats.correct}/{questions.length}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {(onPrevStudent || onNextStudent) && !isAnswerKeyOnly && (
+              <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 p-0.5">
+                <button
+                  type="button"
+                  onClick={onPrevStudent}
+                  disabled={!hasPrevStudent}
+                  aria-label="Previous Student"
+                  title="ရှေ့ကျောင်းသား (Previous Student)"
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onNextStudent}
+                  disabled={!hasNextStudent}
+                  aria-label="Next Student"
+                  title="နောက်ကျောင်းသား (Next Student)"
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close answer sheet"
+              title="ပိတ်မည် (Close)"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-slate-700 dark:text-slate-200 hover:text-rose-600 cursor-pointer shrink-0 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Tablet & Desktop Modal Header (>= 768px — preserved identically) */}
+        <div className="hidden md:flex px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
@@ -3075,22 +3134,22 @@ const QuizAnswerReviewModal: React.FC<{
         {/* Saving submission... / Retry Status Banner inside Review Modal */}
         {(syncState.status === 'saving' || syncState.status === 'error') && !isAnswerKeyOnly && (
           <div
-            className={`px-4 sm:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold shrink-0 ${
+            className={`px-3 md:px-6 py-2 md:py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold shrink-0 ${
               syncState.status === 'saving'
                 ? 'bg-amber-100 dark:bg-amber-950/90 text-amber-950 dark:text-amber-100 border-amber-300 dark:border-amber-800'
                 : 'bg-rose-100 dark:bg-rose-950/90 text-rose-950 dark:text-rose-100 border-rose-300 dark:border-rose-800'
             }`}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               {syncState.status === 'saving' ? (
                 <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700" />
-                  <span>⏳ Saving submission... (Server တွင် အမှတ်စစ်ဆေး သိမ်းဆည်းနေပါသည်...)</span>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700 shrink-0" />
+                  <span className="break-words">⏳ Saving submission... (Server တွင် အမှတ်စစ်ဆေး သိမ်းဆည်းနေပါသည်...)</span>
                 </>
               ) : (
                 <>
-                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
-                  <span>
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                  <span className="break-words">
                     ⚠️ {syncState.error || 'အင်တာနက်လိုင်း ပြတ်တောက်နေပါသည်။ Retry နှိပ်၍ ပြန်ပို့ပေးပါ။'}
                   </span>
                 </>
@@ -3105,7 +3164,7 @@ const QuizAnswerReviewModal: React.FC<{
                     liveSubmission?.studentId || currentUser.id
                   );
                 }}
-                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer shrink-0"
               >
                 Retry (ပြန်ပို့မည်)
               </button>
@@ -3113,10 +3172,10 @@ const QuizAnswerReviewModal: React.FC<{
           </div>
         )}
 
-        {/* Score Summary Banner (When viewing a submission) */}
+        {/* Tablet & Desktop Pinned Score Summary Banner (>= 768px — preserved identically) */}
         {liveSubmission && !isAnswerKeyOnly && (
           <div
-            className={`px-4 sm:px-6 py-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0 ${
+            className={`hidden md:flex px-4 sm:px-6 py-4 border-b flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0 ${
               stats.passed
                 ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60'
                 : 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/60'
@@ -3203,12 +3262,148 @@ const QuizAnswerReviewModal: React.FC<{
           </div>
         )}
 
-        {/* Question-by-Question Answer Breakdown */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
+        {/* Unified Scrollable Body (On Mobile: Summary Card + Questions Scroll Together; On md+: Question Breakdown) */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 md:p-6 space-y-3 md:space-y-4 pb-[max(2rem,env(safe-area-inset-bottom))] md:pb-6">
+          {/* Mobile-Only Scrollable Student Info & Score Summary Card (Scrolls naturally out of the way) */}
+          <div className="md:hidden space-y-2.5 min-w-0">
+            {isAnswerKeyOnly ? (
+              <div className="p-3.5 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/70 space-y-1 min-w-0">
+                <div className="text-[11px] font-extrabold text-indigo-700 dark:text-indigo-300">
+                  🔑 ဆရာသုံး အဖြေမှန်စာရင်း (Answer Key)
+                </div>
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug break-words">
+                  {quiz.title}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  စုစုပေါင်း မေးခွန်း {questions.length} ပုဒ် · အောင်မှတ် {quiz.passingScore}%
+                </div>
+              </div>
+            ) : liveSubmission ? (
+              <div
+                className={`p-3.5 rounded-2xl border space-y-3 min-w-0 ${
+                  stats.passed
+                    ? 'bg-emerald-50/85 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/70'
+                    : 'bg-rose-50/85 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/70'
+                }`}
+              >
+                {/* Top Meta Row: Exam Title & Student Nav Position */}
+                <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
+                      {quiz.title}
+                    </div>
+                    <div className="text-sm font-extrabold text-slate-900 dark:text-white break-words leading-snug mt-0.5">
+                      {liveSubmission.studentName}
+                    </div>
+                  </div>
+                  {studentNavLabel && (
+                    <span className="shrink-0 px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono font-extrabold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                      {studentNavLabel}
+                    </span>
+                  )}
+                </div>
+
+                {/* Score Box + Pass/Fail + Correct/Wrong Breakdown */}
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-14 h-14 rounded-2xl flex flex-col items-center justify-center text-white font-mono shadow-xs shrink-0 ${
+                      stats.passed ? 'bg-emerald-600' : 'bg-rose-600'
+                    }`}
+                  >
+                    <span className="text-sm font-black leading-none tabular-nums">
+                      {stats.correct}/{questions.length}
+                    </span>
+                    <span className="text-[10px] font-extrabold mt-0.5 tabular-nums">
+                      {stats.score}%
+                    </span>
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
+                          stats.passed
+                            ? 'bg-emerald-100 dark:bg-emerald-900/80 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700'
+                            : 'bg-rose-100 dark:bg-rose-900/80 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-700'
+                        }`}
+                      >
+                        {stats.passed ? '✓ PASSED' : '✗ FAILED'}
+                      </span>
+                      <span className="text-[11px] font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                        အောင်မှတ် {quiz.passingScore}%
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                      <span className="font-extrabold text-emerald-700 dark:text-emerald-400">
+                        ✓ မှန် {stats.correct}
+                      </span>
+                      <span className="font-extrabold text-rose-600 dark:text-rose-400">
+                        ✗ မှား {stats.wrong}
+                      </span>
+                      {liveSubmission.timeSpentSeconds ? (
+                        <span>⏱ {formatDurationSeconds(liveSubmission.timeSpentSeconds)}</span>
+                      ) : null}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 break-words">
+                      📅 {liveSubmission.submittedAt}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Mobile Filter Buttons (Inside Scrollable Summary Card) */}
+                <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                  <button
+                    type="button"
+                    onClick={() => setFilterMode('all')}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold text-center cursor-pointer transition-colors ${
+                      filterMode === 'all'
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
+                        : 'bg-white/85 dark:bg-slate-800/90 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    အားလုံး ({questions.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFilterMode('correct')}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold text-center cursor-pointer transition-colors ${
+                      filterMode === 'correct'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'bg-white/85 dark:bg-slate-800/90 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    ✓ မှန် ({stats.correct})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFilterMode('wrong')}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold text-center cursor-pointer transition-colors ${
+                      filterMode === 'wrong'
+                        ? 'bg-rose-600 text-white shadow-xs'
+                        : 'bg-white/85 dark:bg-slate-800/90 text-rose-600 dark:text-rose-300'
+                    }`}
+                  >
+                    ✗ မှား ({stats.wrong})
+                  </button>
+                </div>
+
+                {onRetake && (
+                  <button
+                    type="button"
+                    onClick={onRetake}
+                    className="w-full py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>ပြန်လည်ဖြေဆိုမည် (Retake)</span>
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </div>
+
           {isLoadingReviewKey && !hasAnswerKeyOnClient && (
-            <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center gap-2.5 text-xs font-bold text-indigo-800 dark:text-indigo-200">
+            <div className="p-3.5 md:p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center gap-2.5 text-xs font-bold text-indigo-800 dark:text-indigo-200 min-w-0">
               <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
-              <span>အဖြေမှန်စာရင်း (Answer Key) နှင့် ရမှတ်များကို တိုက်ဆိုင်စစ်ဆေးနေပါသည်...</span>
+              <span className="break-words">အဖြေမှန်စာရင်း (Answer Key) နှင့် ရမှတ်များကို တိုက်ဆိုင်စစ်ဆေးနေပါသည်...</span>
             </div>
           )}
 
@@ -3233,7 +3428,7 @@ const QuizAnswerReviewModal: React.FC<{
             return (
               <div
                 key={q.id}
-                className={`p-4 sm:p-5 rounded-2xl border-2 space-y-3 transition-all ${
+                className={`p-3.5 sm:p-5 rounded-2xl border-2 space-y-3 transition-all min-w-0 ${
                   isAnswerKeyOnly
                     ? 'bg-slate-50/70 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
                     : isCorrect
@@ -3241,8 +3436,8 @@ const QuizAnswerReviewModal: React.FC<{
                     : 'bg-rose-50/60 dark:bg-rose-950/30 border-rose-400 dark:border-rose-700'
                 }`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-relaxed">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-3 min-w-0">
+                  <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-relaxed min-w-0 break-words">
                     <span className="font-mono text-indigo-600 dark:text-indigo-400 mr-1.5">
                       #{index + 1}.
                     </span>
@@ -3251,7 +3446,7 @@ const QuizAnswerReviewModal: React.FC<{
 
                   {!isAnswerKeyOnly && (
                     <span
-                      className={`px-3 py-1 rounded-full text-[11px] font-extrabold shrink-0 inline-flex items-center gap-1 shadow-xs ${
+                      className={`px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-extrabold shrink-0 self-start inline-flex items-center gap-1 shadow-xs ${
                         isCorrect
                           ? 'bg-emerald-600 text-white'
                           : isUnanswered
@@ -3261,14 +3456,14 @@ const QuizAnswerReviewModal: React.FC<{
                     >
                       {isCorrect ? (
                         <>
-                          <Check className="w-3.5 h-3.5" />
+                          <Check className="w-3.5 h-3.5 shrink-0" />
                           <span>အဖြေမှန် (+၁ မှတ် / 1 pt)</span>
                         </>
                       ) : isUnanswered ? (
                         <span>မဖြေဆိုခဲ့ပါ (၀ မှတ် / 0 pt)</span>
                       ) : (
                         <>
-                          <X className="w-3.5 h-3.5" />
+                          <X className="w-3.5 h-3.5 shrink-0" />
                           <span>အဖြေမှား (၀ မှတ် / 0 pt)</span>
                         </>
                       )}
@@ -3277,7 +3472,7 @@ const QuizAnswerReviewModal: React.FC<{
                 </div>
 
                 {/* Options with Clear GREEN for Correct Answer & RED for Wrong Student Answer */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
                   {q.options.map((opt, oIdx) => {
                     const isRightAnswer = oIdx === correctOption;
                     const isStudentPicked = !isAnswerKeyOnly && selectedOption === oIdx;
@@ -3301,9 +3496,9 @@ const QuizAnswerReviewModal: React.FC<{
                     return (
                       <div
                         key={oIdx}
-                        className={`p-3 rounded-xl border text-xs flex items-start justify-between gap-2 ${cardStyle}`}
+                        className={`p-3 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-start justify-between gap-2 min-w-0 ${cardStyle}`}
                       >
-                        <div className="flex items-start gap-2 min-w-0">
+                        <div className="flex items-start gap-2 min-w-0 flex-1">
                           <span
                             className={`w-6 h-6 rounded-lg font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0 ${
                               isRightAnswer
@@ -3315,26 +3510,28 @@ const QuizAnswerReviewModal: React.FC<{
                           >
                             {OPTION_LABELS[oIdx] || oIdx + 1}
                           </span>
-                          <span className="leading-relaxed break-words pt-0.5">{opt}</span>
+                          <span className="leading-relaxed break-words min-w-0 pt-0.5">{opt}</span>
                         </div>
 
-                        <div className="flex flex-col items-end gap-1 shrink-0">
-                          {isStudentPicked && isRightAnswer && (
-                            <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold whitespace-nowrap shadow-xs">
-                              ✓ သင်ရွေးချယ်ခဲ့သော အဖြေမှန် (+၁ မှတ်)
-                            </span>
-                          )}
-                          {isStudentPicked && !isRightAnswer && (
-                            <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold whitespace-nowrap shadow-xs">
-                              ✗ သင်ဖြေဆိုခဲ့သော အဖြေမှား (၀ မှတ်)
-                            </span>
-                          )}
-                          {!isStudentPicked && isRightAnswer && (
-                            <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold whitespace-nowrap shadow-xs">
-                              ✓ အဖြေမှန် (Correct Answer)
-                            </span>
-                          )}
-                        </div>
+                        {(isStudentPicked || isRightAnswer) && (
+                          <div className="flex flex-col items-start sm:items-end gap-1 shrink-0 pl-8 sm:pl-0">
+                            {isStudentPicked && isRightAnswer && (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold shadow-xs break-words">
+                                ✓ သင်ရွေးချယ်ခဲ့သော အဖြေမှန် (+၁ မှတ်)
+                              </span>
+                            )}
+                            {isStudentPicked && !isRightAnswer && (
+                              <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold shadow-xs break-words">
+                                ✗ သင်ဖြေဆိုခဲ့သော အဖြေမှား (၀ မှတ်)
+                              </span>
+                            )}
+                            {!isStudentPicked && isRightAnswer && (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold shadow-xs break-words">
+                                ✓ အဖြေမှန် (Correct Answer)
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -3343,10 +3540,10 @@ const QuizAnswerReviewModal: React.FC<{
                 {/* Clear Summary Callout: Confirm Correct Answer OR Show Wrong Answer vs True Correct Answer */}
                 {!isAnswerKeyOnly && (
                   isCorrect ? (
-                    <div className="p-3 rounded-xl bg-emerald-100/80 dark:bg-emerald-950/60 border border-emerald-400 dark:border-emerald-700 text-xs text-emerald-950 dark:text-emerald-200 flex items-center justify-between gap-2 font-bold">
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <span>
+                    <div className="p-3 rounded-xl bg-emerald-100/80 dark:bg-emerald-950/60 border border-emerald-400 dark:border-emerald-700 text-xs text-emerald-950 dark:text-emerald-200 flex items-start sm:items-center justify-between gap-2 font-bold min-w-0">
+                      <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+                        <span className="break-words min-w-0">
                           ✓ သင်ဖြေဆိုခဲ့သောအဖြေ မှန်ကန်ပါသည် ({correctAnswerLabel}) — ၁ မှတ် (+1 Point) ရရှိပါသည်။
                         </span>
                       </div>
@@ -3355,22 +3552,22 @@ const QuizAnswerReviewModal: React.FC<{
                       </span>
                     </div>
                   ) : (
-                    <div className="p-3.5 rounded-xl bg-white/95 dark:bg-slate-900/90 border-2 border-rose-300 dark:border-rose-800 text-xs space-y-2 shadow-xs">
-                      <div className="flex flex-wrap items-start gap-2 text-rose-700 dark:text-rose-300 font-bold">
+                    <div className="p-3 sm:p-3.5 rounded-xl bg-white/95 dark:bg-slate-900/90 border-2 border-rose-300 dark:border-rose-800 text-xs space-y-2 shadow-xs min-w-0">
+                      <div className="flex items-start gap-2 text-rose-700 dark:text-rose-300 font-bold min-w-0">
                         <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                        <div>
+                        <div className="min-w-0 break-words">
                           <span className="font-extrabold">သင်ဖြေဆိုခဲ့သော အဖြေမှား: </span>
                           <span className="underline decoration-rose-500">{studentChosenLabel}</span>
-                          <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-mono text-[10px] font-black">
+                          <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-mono text-[10px] font-black inline-block">
                             ၀ မှတ် (0 Point)
                           </span>
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-start gap-2 text-emerald-800 dark:text-emerald-300 font-bold pt-1.5 border-t border-slate-200 dark:border-slate-800">
+                      <div className="flex items-start gap-2 text-emerald-800 dark:text-emerald-300 font-bold pt-1.5 border-t border-slate-200 dark:border-slate-800 min-w-0">
                         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                        <div>
+                        <div className="min-w-0 break-words">
                           <span className="font-extrabold">အဖြေမှန် (Correct Answer): </span>
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-200 border border-emerald-400 dark:border-emerald-700 font-extrabold">
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-200 border border-emerald-400 dark:border-emerald-700 font-extrabold inline-block break-words">
                             {correctAnswerLabel}
                           </span>
                         </div>
@@ -3381,9 +3578,9 @@ const QuizAnswerReviewModal: React.FC<{
 
                 {/* Explanation Box */}
                 {q.explanation && (
-                  <div className="p-3 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800/60 text-xs text-indigo-950 dark:text-indigo-200 flex items-start gap-2">
+                  <div className="p-3 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800/60 text-xs text-indigo-950 dark:text-indigo-200 flex items-start gap-2 min-w-0">
                     <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-                    <div>
+                    <div className="min-w-0 break-words">
                       <span className="font-extrabold">ရှင်းလင်းချက်: </span>
                       <span>{q.explanation}</span>
                     </div>
@@ -3394,8 +3591,8 @@ const QuizAnswerReviewModal: React.FC<{
           })}
         </div>
 
-        {/* Footer */}
-        <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 flex items-center justify-between gap-2 shrink-0">
+        {/* Tablet & Desktop Footer (>= 768px — preserved identically) */}
+        <div className="hidden md:flex px-4 sm:px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 items-center justify-between gap-2 shrink-0">
           <span className="text-xs text-slate-500 dark:text-slate-400">
             စုစုပေါင်း မေးခွန်း ({questions.length}) ပုဒ် · ၁ ပုဒ်မှန် = ၁ မှတ် (စုစုပေါင်း {questions.length} မှတ်) · အောင်မှတ် {quiz.passingScore}%
           </span>
