@@ -26,10 +26,10 @@ import {
 import { resolveAvatarUrl, DEFAULT_AVATAR_SVG } from '../data/presetAvatars';
 import {
   LIBRARY_READS_UPDATED_EVENT,
-  canUserSeeLibraryStreamPost,
   extractLibraryStreamUpdateFromPost,
   getEligibleUnreadLibraryItems,
   isLibraryStreamReferenceUrl,
+  stripLibraryUpdateMarker,
 } from '../utils/libraryHelpers';
 import {
   BookOpen,
@@ -220,11 +220,44 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
     [currentUser, course.id, libraryReadsTick, posts.length]
   );
 
-  // Filter out Library Update announcement posts for ineligible students so restricted items never leak
-  const visibleStreamPosts = useMemo(
-    () => posts.filter((p) => canUserSeeLibraryStreamPost(p, currentUser, course.id)),
-    [posts, currentUser, course.id, libraryReadsTick]
-  );
+  const [restrictedLibraryNotice, setRestrictedLibraryNotice] = useState<{
+    title: string;
+    reasons: string[];
+    itemId: string;
+  } | null>(null);
+
+  // Show all Stream posts (including Library Update Announcement Cards) to enrolled students in this course
+  const visibleStreamPosts = posts;
+
+  const handleOpenStreamLibraryItem = (itemId: string, fallbackTitle: string) => {
+    if (!onOpenLibrary) return;
+    if (currentUser.role === 'student') {
+      const targetItem =
+        ClassroomDB.getLibraryItems(course.id).find((i) => i.id === itemId) ||
+        ClassroomDB.getLibraryItems().find((i) => i.id === itemId);
+
+      if (targetItem) {
+        const access = ClassroomDB.evaluateLibraryItemAccess(
+          course.id || targetItem.courseId,
+          currentUser,
+          targetItem.accessRules,
+          targetItem.itemType
+        );
+        if (!access.allowed) {
+          setRestrictedLibraryNotice({
+            title: targetItem.title || fallbackTitle,
+            reasons:
+              access.missingReasons.length > 0
+                ? access.missingReasons
+                : ['သတ်မှတ်ထားသော Roll Call၊ Exam နှင့် Data Form လိုအပ်ချက်များ ပြည့်မီရန် လိုအပ်ပါသည်။'],
+            itemId,
+          });
+          return;
+        }
+      }
+    }
+    onOpenLibrary(itemId);
+  };
 
   // Sync server clock once and tick every 15 seconds so Scheduled -> Open -> Auto-Closed transitions happen live
   useEffect(() => {
@@ -788,7 +821,8 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
   };
 
   const handleCopyPostCard = async (post: CoursePost) => {
-    const fullText = `${post.title}\n\n${post.content}`.trim();
+    const cleanBody = stripLibraryUpdateMarker(post.content);
+    const fullText = `${post.title}\n\n${cleanBody}`.trim();
     try {
       await navigator.clipboard.writeText(fullText);
       setCopiedPostId(post.id);
@@ -805,7 +839,7 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
   const handleDuplicatePostToComposer = (post: CoursePost) => {
     setIsComposing(true);
     setPostTitle(post.title);
-    setPostContent(post.content);
+    setPostContent(stripLibraryUpdateMarker(post.content));
     setPostType(post.postType);
     setSuccessToast('📋 ပို့စ်စာသားကို Post အသစ်တင်မည့် အကွက်ထဲသို့ ကူးထည့်ပေးပြီးပါပြီ!');
     setTimeout(() => {
@@ -2231,76 +2265,88 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
                   </div>
 
                   {/* Post Title & Content */}
-                  <div className="mt-3 select-text min-w-0">
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
-                      {post.title}
-                    </h3>
-                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed whitespace-pre-line break-anywhere">
-                      {renderTextWithLinks(post.content)}
-                    </p>
-                    {post.content && post.content.trim().length > 0 && (
-                      <div className="mt-2.5">
-                        <AudioReaderPlayer
-                          title={post.title}
-                          rawTextOrHtml={post.content}
-                          compact
-                        />
+                  {(() => {
+                    const cleanPostContent = stripLibraryUpdateMarker(post.content);
+                    return (
+                      <div className="mt-3 select-text min-w-0">
+                        <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
+                          {post.title}
+                        </h3>
+                        {cleanPostContent && (
+                          <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed whitespace-pre-line break-anywhere">
+                            {renderTextWithLinks(cleanPostContent)}
+                          </p>
+                        )}
+                        {cleanPostContent.length > 0 && (
+                          <div className="mt-2.5">
+                            <AudioReaderPlayer
+                              title={post.title}
+                              rawTextOrHtml={cleanPostContent}
+                              compact
+                            />
+                          </div>
+                        )}
+                        {/* Linked Auto-Open Attendance Live Status Strip (Zoom link above remains clickable always) */}
+                        {(() => {
+                          const linkedSession = attendanceByPostIdMap.get(post.id);
+                          if (!linkedSession || !linkedSession.autoManaged) return null;
+                          return (
+                            <div className="mt-3">
+                              <AutoAttendanceStatusBar
+                                session={linkedSession}
+                                currentUser={currentUser}
+                                isInstructor={isInstructor}
+                                nowMs={liveNowMs}
+                                enrolledCount={course.enrolledStudentIds.length}
+                                onStudentCheckIn={(sessId, status) =>
+                                  handleStreamStudentAttendance(sessId, status)
+                                }
+                                onCloseNow={handleCloseAutoSessionNow}
+                                onExtend30m={handleExtendAutoSession30m}
+                                onOpenAttendanceTab={onOpenAttendance}
+                              />
+                            </div>
+                          );
+                        })()}
+                        {/* Direct Library Update Announcement Card (Inserted into public.posts via ||LIB_UPDATE:...|| marker) */}
+                        {libraryRef && onOpenLibrary && (
+                          <div className="mt-3 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-50/90 via-white to-indigo-50/85 dark:from-amber-950/35 dark:via-slate-900 dark:to-indigo-950/35 border border-amber-300/70 dark:border-amber-700/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                              <span
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0 ${
+                                  libraryRef.itemType === 'ebook'
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-amber-500 text-slate-950'
+                                }`}
+                              >
+                                {libraryRef.itemType === 'ebook'
+                                  ? '📚 eBook အသစ်'
+                                  : '📝 စာရှည်မှတ်စု အသစ်'}
+                              </span>
+                              {libraryRef.category && (
+                                <span className="px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-semibold">
+                                  {libraryRef.category}
+                                </span>
+                              )}
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                                Swanarh Academy Digital Library
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenStreamLibraryItem(libraryRef.itemId, post.title)
+                              }
+                              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs shrink-0 transition-colors"
+                            >
+                              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                              <span>စာကြည့်တိုက်တွင် တိုက်ရိုက်ဖတ်ရှုရန်</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                    {/* Linked Auto-Open Attendance Live Status Strip (Zoom link above remains clickable always) */}
-                    {(() => {
-                      const linkedSession = attendanceByPostIdMap.get(post.id);
-                      if (!linkedSession || !linkedSession.autoManaged) return null;
-                      return (
-                        <div className="mt-3">
-                          <AutoAttendanceStatusBar
-                            session={linkedSession}
-                            currentUser={currentUser}
-                            isInstructor={isInstructor}
-                            nowMs={liveNowMs}
-                            enrolledCount={course.enrolledStudentIds.length}
-                            onStudentCheckIn={(sessId, status) =>
-                              handleStreamStudentAttendance(sessId, status)
-                            }
-                            onCloseNow={handleCloseAutoSessionNow}
-                            onExtend30m={handleExtendAutoSession30m}
-                            onOpenAttendanceTab={onOpenAttendance}
-                          />
-                        </div>
-                      );
-                    })()}
-                    {/* Direct Library Update Card Action (Auto-Posted from Digital Library) */}
-                    {libraryRef && onOpenLibrary && (
-                      <div className="mt-3 p-3 sm:p-3.5 rounded-2xl bg-gradient-to-r from-amber-50/90 via-white to-indigo-50/80 dark:from-amber-950/30 dark:via-slate-900 dark:to-indigo-950/30 border border-amber-300/60 dark:border-amber-700/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-                          <span
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0 ${
-                              libraryRef.itemType === 'ebook'
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-amber-500 text-slate-950'
-                            }`}
-                          >
-                            {libraryRef.itemType === 'ebook'
-                              ? '📚 eBook အသစ်'
-                              : '📝 စာရှည်မှတ်စု အသစ်'}
-                          </span>
-                          {libraryRef.category && (
-                            <span className="px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-semibold">
-                              {libraryRef.category}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onOpenLibrary(libraryRef.itemId)}
-                          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs shrink-0 transition-colors"
-                        >
-                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                          <span>စာကြည့်တိုက်တွင် ဖတ်ရှုရန် →</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Attachments Section - Any File Format */}
@@ -2740,6 +2786,63 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Delete Post & SQL Row</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Friendly Student Eligibility Notice Modal when clicking a restricted Library Announcement */}
+      {restrictedLibraryNotice && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+          onClick={() => setRestrictedLibraryNotice(null)}
+        >
+          <div
+            className="relative w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-amber-300/60 dark:border-amber-700/50 p-5 sm:p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                  စာအုပ် / မှတ်စု ဖတ်ရှုရန် လိုအပ်ချက်များ
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 break-words">
+                  &ldquo;{restrictedLibraryNotice.title}&rdquo; ကို ဖတ်ရှုခွင့်ရရှိရန် အောက်ပါသတ်မှတ်ချက်များ ပြည့်မီရန် လိုအပ်ပါသည် —
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 p-3.5 space-y-1.5">
+              <ul className="list-disc pl-4 space-y-1.5 text-xs text-slate-800 dark:text-slate-200 font-medium leading-relaxed">
+                {restrictedLibraryNotice.reasons.map((reason, idx) => (
+                  <li key={idx}>{reason}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              {onOpenLibrary && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRestrictedLibraryNotice(null);
+                    onOpenLibrary();
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer transition-colors"
+                >
+                  စာကြည့်တိုက်သို့ သွားမည်
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setRestrictedLibraryNotice(null)}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer transition-colors"
+              >
+                နားလည်ပါပြီ
               </button>
             </div>
           </div>

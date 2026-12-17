@@ -7931,6 +7931,19 @@ export class SupabaseService {
       }
 
       // Fallback to core columns if optional columns (e.g. scheduled_for, status, is_pinned) are missing
+      const coreRowWithRole = {
+        ...this.formatPostRow(post, true),
+        author_role: post.authorRole || 'admin',
+      };
+      const { error: coreRoleErr } = await supabase
+        .from('posts')
+        .upsert(coreRowWithRole, { onConflict: 'id' });
+      if (!coreRoleErr) {
+        this.recordSignature(sigKey, row);
+        this.notifyRealtimePeers('post', { postPatches: [postPatch] });
+        return true;
+      }
+
       const coreRow = this.formatPostRow(post, true);
       const { error: coreErr } = await supabase.from('posts').upsert(coreRow, { onConflict: 'id' });
       if (!coreErr) {
@@ -7939,9 +7952,161 @@ export class SupabaseService {
         return true;
       }
 
+      console.error('[SupabaseService.upsertPost] Failed to upsert post into public.posts:', {
+        postId: post.id,
+        courseId: post.courseId,
+        primaryError: error,
+        coreError: coreErr,
+      });
       return false;
-    } catch {
+    } catch (err) {
+      console.error('[SupabaseService.upsertPost] Unexpected exception:', err);
       return false;
+    }
+  }
+
+  /**
+   * Batch-insert one or more Stream posts directly into `public.posts` using ONLY existing schema columns
+   * (exact same column shape as normal Course Stream posts). Surfaces exact Supabase errors instead of swallowing them.
+   */
+  static async insertPostsBatch(
+    posts: CoursePost[],
+    coursesById?: Map<string, Course>
+  ): Promise<{ ok: boolean; insertedPosts: CoursePost[]; errorMessage?: string }> {
+    if (!posts || posts.length === 0) {
+      return {
+        ok: false,
+        insertedPosts: [],
+        errorMessage: 'ပို့စ်တင်ရန် သက်ဆိုင်ရာ အတန်း (Course) မတွေ့ရှိပါ။',
+      };
+    }
+
+    try {
+      const fullRows = posts.map((p) => this.formatPostRow(p, false));
+      const postPatches: RealtimePostPatch[] = posts.map((p) => ({
+        type: 'post_upsert',
+        postId: p.id,
+        courseId: p.courseId,
+        post: p,
+      }));
+
+      this.invalidateClientCache('posts');
+
+      let activeError: { code?: string; message?: string; details?: string; hint?: string } | null =
+        null;
+
+      const { error: primaryErr } = await supabase.from('posts').insert(fullRows);
+      if (!primaryErr) {
+        posts.forEach((p, idx) => this.recordSignature(`post:${p.id}`, fullRows[idx]));
+        this.invalidateClientCache('posts');
+        this.notifyRealtimePeers('post', { postPatches });
+        return { ok: true, insertedPosts: posts };
+      }
+      activeError = primaryErr;
+
+      // Retry after ensuring parent courses exist if a foreign key constraint (23503) fired
+      if (
+        coursesById &&
+        coursesById.size > 0 &&
+        (primaryErr.code === '23503' ||
+          (primaryErr.message && primaryErr.message.toLowerCase().includes('foreign key')))
+      ) {
+        const uniqueCourseIds = Array.from(new Set(posts.map((p) => p.courseId)));
+        for (const cid of uniqueCourseIds) {
+          const parent = coursesById.get(cid);
+          if (parent) {
+            await this.upsertCourse(parent);
+          }
+        }
+        const { error: retryFkErr } = await supabase.from('posts').insert(fullRows);
+        if (!retryFkErr) {
+          posts.forEach((p, idx) => this.recordSignature(`post:${p.id}`, fullRows[idx]));
+          this.invalidateClientCache('posts');
+          this.notifyRealtimePeers('post', { postPatches });
+          return { ok: true, insertedPosts: posts };
+        }
+        activeError = retryFkErr;
+      }
+
+      // If any optional column does not exist on this deployment's `public.posts`, retry with core columns
+      const msgLower = String(activeError?.message || '').toLowerCase();
+      const isMissingCol =
+        activeError?.code === '42703' ||
+        activeError?.code === 'PGRST204' ||
+        msgLower.includes('column') ||
+        msgLower.includes('schema cache');
+
+      if (isMissingCol) {
+        const coreRowsWithRole = posts.map((p) => ({
+          ...this.formatPostRow(p, true),
+          author_role: p.authorRole || 'admin',
+        }));
+        const { error: coreRoleErr } = await supabase.from('posts').insert(coreRowsWithRole);
+        if (!coreRoleErr) {
+          posts.forEach((p, idx) => this.recordSignature(`post:${p.id}`, coreRowsWithRole[idx]));
+          this.invalidateClientCache('posts');
+          this.notifyRealtimePeers('post', { postPatches });
+          return { ok: true, insertedPosts: posts };
+        }
+
+        const coreRows = posts.map((p) => this.formatPostRow(p, true));
+        const { error: coreErr } = await supabase.from('posts').insert(coreRows);
+        if (!coreErr) {
+          posts.forEach((p, idx) => this.recordSignature(`post:${p.id}`, coreRows[idx]));
+          this.invalidateClientCache('posts');
+          this.notifyRealtimePeers('post', { postPatches });
+          return { ok: true, insertedPosts: posts };
+        }
+        activeError = coreErr;
+      }
+
+      const errorMessage = [
+        activeError?.message || 'Supabase posts insert failed',
+        activeError?.code ? `(Code: ${activeError.code})` : '',
+        activeError?.details ? `— ${activeError.details}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      console.error('[SupabaseService.insertPostsBatch] Failed to insert into public.posts:', {
+        error: activeError,
+        courseIds: posts.map((p) => p.courseId),
+      });
+
+      return { ok: false, insertedPosts: [], errorMessage };
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      console.error('[SupabaseService.insertPostsBatch] Unexpected exception:', err);
+      return { ok: false, insertedPosts: [], errorMessage };
+    }
+  }
+
+  /**
+   * Lightweight live lookup of active courses from `public.courses` (exact IDs) so All-Courses
+   * Stream announcements always target real Supabase `courses.id` values.
+   */
+  static async fetchLiveActiveCourseRefs(): Promise<Array<{ id: string; code: string; title: string }>> {
+    try {
+      const { data, error } = await supabase
+        .from('courses')
+        .select('id, code, title')
+        .neq('id', 'GLOBAL_LIBRARY');
+      if (error || !Array.isArray(data)) {
+        if (error) {
+          console.error('[SupabaseService.fetchLiveActiveCourseRefs] Error:', error);
+        }
+        return [];
+      }
+      return (data as Array<{ id?: string; code?: string; title?: string }>)
+        .filter((r) => r && r.id && r.id !== 'GLOBAL_LIBRARY')
+        .map((r) => ({
+          id: String(r.id),
+          code: String(r.code || r.id),
+          title: String(r.title || r.code || r.id),
+        }));
+    } catch (err) {
+      console.error('[SupabaseService.fetchLiveActiveCourseRefs] Exception:', err);
+      return [];
     }
   }
 

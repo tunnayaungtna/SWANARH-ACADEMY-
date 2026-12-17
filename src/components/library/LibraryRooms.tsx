@@ -26,6 +26,8 @@ import {
   Clock,
   Calendar,
   Filter,
+  Megaphone,
+  Loader2,
 } from 'lucide-react';
 
 export type LibraryRoomTab =
@@ -93,6 +95,8 @@ interface EbookCardProps {
   onEdit?: (item: LibraryItem) => void;
   onDelete?: (item: LibraryItem) => void;
   onToggleDownloadPermission?: (item: LibraryItem) => void;
+  onAnnounceToStream?: (item: LibraryItem) => void;
+  announcingItemId?: string | null;
 }
 
 export const LibraryEbookCard: React.FC<EbookCardProps> = ({
@@ -108,6 +112,8 @@ export const LibraryEbookCard: React.FC<EbookCardProps> = ({
   onEdit,
   onDelete,
   onToggleDownloadPermission,
+  onAnnounceToStream,
+  announcingItemId,
 }) => {
   const { item, access } = entry;
   const isLocked = !access.allowed;
@@ -271,19 +277,37 @@ export const LibraryEbookCard: React.FC<EbookCardProps> = ({
           <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
             {item.createdAt}
           </span>
-          {isStaff && !previewAsRestrictedStudent && onToggleDownloadPermission && (
-            <button
-              type="button"
-              onClick={() => onToggleDownloadPermission(item)}
-              className={`w-fit px-2 py-0.5 rounded-md text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer border transition-colors ${
-                item.allowDownload
-                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                  : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
-              }`}
-            >
-              {item.allowDownload ? 'DL ဖွင့်ထား' : 'DL ပိတ်ထား'}
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isStaff && !previewAsRestrictedStudent && onToggleDownloadPermission && (
+              <button
+                type="button"
+                onClick={() => onToggleDownloadPermission(item)}
+                className={`w-fit px-2 py-0.5 rounded-md text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer border transition-colors ${
+                  item.allowDownload
+                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                    : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                }`}
+              >
+                {item.allowDownload ? 'DL ဖွင့်ထား' : 'DL ပိတ်ထား'}
+              </button>
+            )}
+            {isStaff && !previewAsRestrictedStudent && onAnnounceToStream && (
+              <button
+                type="button"
+                disabled={announcingItemId === item.id}
+                onClick={() => onAnnounceToStream(item)}
+                className="w-fit px-2 py-0.5 rounded-md text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer border bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border-indigo-500/30 transition-colors disabled:opacity-60"
+                title="သက်ဆိုင်ရာ အတန်း Stream တွင် အသိပေး Post တင်မည်"
+              >
+                {announcingItemId === item.id ? (
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <Megaphone className="w-3 h-3 shrink-0" />
+                )}
+                <span>Stream တွင် အသိပေး Post တင်မည်</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {!isLocked && (
@@ -330,6 +354,8 @@ interface LongNoteCardProps {
   onOpenReader: (item: LibraryItem) => void;
   onEdit?: (item: LibraryItem) => void;
   onDelete?: (item: LibraryItem) => void;
+  onAnnounceToStream?: (item: LibraryItem) => void;
+  announcingItemId?: string | null;
 }
 
 export const LibraryLongNoteCard: React.FC<LongNoteCardProps> = ({
@@ -342,6 +368,8 @@ export const LibraryLongNoteCard: React.FC<LongNoteCardProps> = ({
   onOpenReader,
   onEdit,
   onDelete,
+  onAnnounceToStream,
+  announcingItemId,
 }) => {
   const { item, access } = entry;
   const isLocked = !access.allowed;
@@ -451,17 +479,35 @@ export const LibraryLongNoteCard: React.FC<LongNoteCardProps> = ({
         )}
       </div>
 
-      {/* Footer: Reading Time, MMT Date, Open Reader Button */}
+      {/* Footer: Reading Time, MMT Date, Admin Announce Button, Open Reader Button */}
       <div className="pt-3 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 min-w-0">
-          <span className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-400">
-            <Clock className="w-3 h-3 shrink-0" />
-            <span>~{readingMins} မိနစ် ဖတ်ရှုချိန်</span>
-          </span>
-          <span className="inline-flex items-center gap-1 truncate">
-            <Calendar className="w-3 h-3 shrink-0" />
-            <span className="truncate">{item.createdAt}</span>
-          </span>
+        <div className="flex flex-col gap-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 min-w-0">
+            <span className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-400">
+              <Clock className="w-3 h-3 shrink-0" />
+              <span>~{readingMins} မိနစ် ဖတ်ရှုချိန်</span>
+            </span>
+            <span className="inline-flex items-center gap-1 truncate">
+              <Calendar className="w-3 h-3 shrink-0" />
+              <span className="truncate">{item.createdAt}</span>
+            </span>
+          </div>
+          {isStaff && onAnnounceToStream && (
+            <button
+              type="button"
+              disabled={announcingItemId === item.id}
+              onClick={() => onAnnounceToStream(item)}
+              className="w-fit px-2 py-0.5 rounded-md text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer border bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border-indigo-500/30 transition-colors disabled:opacity-60"
+              title="သက်ဆိုင်ရာ အတန်း Stream တွင် အသိပေး Post တင်မည်"
+            >
+              {announcingItemId === item.id ? (
+                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+              ) : (
+                <Megaphone className="w-3 h-3 shrink-0" />
+              )}
+              <span>Stream တွင် အသိပေး Post တင်မည်</span>
+            </button>
+          )}
         </div>
 
         {!isLocked && (
@@ -595,6 +641,8 @@ interface LibraryOverviewRoomProps {
   onEditItem?: (item: LibraryItem) => void;
   onDeleteItem?: (item: LibraryItem) => void;
   onToggleDownloadPermission?: (item: LibraryItem) => void;
+  onAnnounceToStream?: (item: LibraryItem) => void;
+  announcingItemId?: string | null;
 }
 
 export const LibraryOverviewRoom: React.FC<LibraryOverviewRoomProps> = ({
@@ -616,6 +664,8 @@ export const LibraryOverviewRoom: React.FC<LibraryOverviewRoomProps> = ({
   onEditItem,
   onDeleteItem,
   onToggleDownloadPermission,
+  onAnnounceToStream,
+  announcingItemId,
 }) => {
   // Shelf 1: What's New (recent 14 days OR unread eligible eBooks & Notes, sorted newest first)
   const whatsNewEntries = [...ebookEntries, ...noteEntries]
@@ -736,6 +786,8 @@ export const LibraryOverviewRoom: React.FC<LibraryOverviewRoomProps> = ({
                 onEdit={onEditItem}
                 onDelete={onDeleteItem}
                 onToggleDownloadPermission={onToggleDownloadPermission}
+                onAnnounceToStream={onAnnounceToStream}
+                announcingItemId={announcingItemId}
               />
             ))}
           </div>
@@ -779,6 +831,8 @@ export const LibraryOverviewRoom: React.FC<LibraryOverviewRoomProps> = ({
                 onOpenReader={onOpenReader}
                 onEdit={onEditItem}
                 onDelete={onDeleteItem}
+                onAnnounceToStream={onAnnounceToStream}
+                announcingItemId={announcingItemId}
               />
             ))}
           </div>

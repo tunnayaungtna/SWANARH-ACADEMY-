@@ -7791,13 +7791,18 @@ export class ClassroomDB {
         ? '#'
         : att.url,
     }));
+    const existingPostIds = new Set(posts.map((p) => p.id));
+    const uniquePostId = existingPostIds.has(`post-${nowMs}`)
+      ? `post-${nowMs}-${Math.random().toString(36).slice(2, 6)}`
+      : `post-${nowMs}`;
+
     const newPost: CoursePost = {
       ...postData,
       attachments: safeAttachments,
       authorAvatar: currentUser.role !== 'admin' ? '' : currentUser.avatar || postData.authorAvatar,
       isPinned,
       status: isScheduled ? 'scheduled' : 'published',
-      id: `post-${nowMs}`,
+      id: uniquePostId,
       createdAt: isScheduled
         ? `Scheduled for ${postData.scheduledForDisplay || 'upcoming'}`
         : this.formatPostTimestamp(nowMs),
@@ -7867,6 +7872,185 @@ export class ClassroomDB {
     });
 
     return { post: newPost, notifiedCount };
+  }
+
+  /**
+   * Directly batch-insert Library Update announcement posts into Supabase `public.posts`
+   * using ONLY existing schema columns (with compact `||LIB_UPDATE:<itemId>:<ebook|note>||`
+   * embedded inside `content`). Targets exact `courses.id` (single course or every active course
+   * for All Courses), never swallows Supabase errors, and immediately refreshes local Stream cache.
+   */
+  static async publishLibraryStreamAnnouncements(params: {
+    item: LibraryItem;
+    targetCourses: Course[];
+    currentUser: User;
+  }): Promise<{
+    ok: boolean;
+    insertedCount: number;
+    targetCourseNames: string[];
+    errorMessage?: string;
+  }> {
+    const { item, currentUser } = params;
+    const isInstructor = currentUser.role === 'admin' || currentUser.role === 'co_admin';
+    if (!isInstructor) {
+      return {
+        ok: false,
+        insertedCount: 0,
+        targetCourseNames: [],
+        errorMessage: 'ခွင့်ပြုချက် မရှိပါ — Admin နှင့် Co-Admin များသာ Stream အသိပေး Post တင်နိုင်ပါသည်။',
+      };
+    }
+
+    // Build deduplicated target course list with real Supabase courses.id values
+    const localCourses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
+    const localCourseById = new Map<string, Course>(localCourses.map((c) => [c.id, c]));
+
+    let resolvedTargets: Array<{ id: string; code: string; title: string }> = params.targetCourses
+      .filter((c) => c && c.id && c.id !== 'GLOBAL_LIBRARY')
+      .map((c) => ({ id: c.id, code: c.code || c.id, title: c.title || c.code || c.id }));
+
+    // Fallback to live Supabase `public.courses` lookup if local target list is empty
+    if (resolvedTargets.length === 0) {
+      const liveRefs = await SupabaseService.fetchLiveActiveCourseRefs();
+      const blockedSet = new Set(item.accessRules?.blockedCourseIds || []);
+      const allowedIds = (item.accessRules?.allowedCourseIds || []).filter(Boolean);
+      if (allowedIds.length > 0) {
+        resolvedTargets = liveRefs.filter(
+          (c) => allowedIds.includes(c.id) && !blockedSet.has(c.id)
+        );
+      } else if (item.courseId && item.courseId !== 'GLOBAL_LIBRARY') {
+        const match = liveRefs.find((c) => c.id === item.courseId && !blockedSet.has(c.id));
+        resolvedTargets = match ? [match] : [];
+      } else {
+        resolvedTargets = liveRefs.filter((c) => !blockedSet.has(c.id));
+      }
+    }
+
+    // Deduplicate by course.id
+    const uniqueTargets = Array.from(
+      new Map(resolvedTargets.map((c) => [c.id, c])).values()
+    );
+
+    if (uniqueTargets.length === 0) {
+      const errMsg =
+        'Stream Post တင်ရန် သက်ဆိုင်ရာ အတန်း (Active Course) မတွေ့ရှိပါ။ ကျေးဇူးပြု၍ အတန်းတစ်ခုခု ဖွင့်ထားခြင်း သို့မဟုတ် Allowed Classes ရွေးချယ်ထားခြင်း ရှိ/မရှိ စစ်ဆေးပါ။';
+      console.error('[publishLibraryStreamAnnouncements]', errMsg, { itemId: item.id });
+      return {
+        ok: false,
+        insertedCount: 0,
+        targetCourseNames: [],
+        errorMessage: errMsg,
+      };
+    }
+
+    const cleanTitle = String(item.title || '')
+      .trim()
+      .replace(/\.(pdf|epub|docx?|txt)$/i, '')
+      .replace(/_+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    const isNote = item.itemType === 'long_note';
+    const shortType = isNote ? 'note' : 'ebook';
+    const typeLabel = isNote ? 'စာရှည်မှတ်စု အသစ်' : 'eBook အသစ်';
+    const icon = isNote ? '📝' : '📚';
+    const summaryBody =
+      (item.description || '').trim() ||
+      (isNote
+        ? 'စာကြည့်တိုက်တွင် သင်တန်း စာရှည်မှတ်စုအသစ် တင်သွင်းထားပါသည်။ အောက်ပါခလုတ်ကိုနှိပ်၍ စာကြည့်တိုက်တွင် တိုက်ရိုက်ဖတ်ရှုနိုင်ပါသည်။'
+        : 'စာကြည့်တိုက်တွင် သင်တန်း eBook စာအုပ်အသစ် တင်သွင်းထားပါသည်။ အောက်ပါခလုတ်ကိုနှိပ်၍ စာကြည့်တိုက်တွင် တိုက်ရိုက်ဖတ်ရှုနိုင်ပါသည်။');
+
+    const contentWithMarker = `${summaryBody}\n\n||LIB_UPDATE:${item.id}:${shortType}||`;
+    const baseMs = Date.now();
+
+    const newPosts: CoursePost[] = uniqueTargets.map((target, idx) => {
+      const postMs = baseMs + idx;
+      const randSuffix = Math.random().toString(36).slice(2, 6);
+      return {
+        id: `post-lib-${postMs}-${idx}-${randSuffix}`,
+        courseId: target.id,
+        authorId: currentUser.id,
+        authorName: currentUser.name,
+        authorRole: currentUser.role,
+        authorAvatar: currentUser.role !== 'admin' ? '' : currentUser.avatar || '',
+        title: `${icon} [${typeLabel}] ${cleanTitle}`,
+        content: contentWithMarker,
+        postType: 'announcement',
+        status: 'published',
+        isPinned: false,
+        attachments: [],
+        createdAt: this.formatPostTimestamp(postMs),
+        createdAtMs: postMs,
+        likes: [],
+        comments: [],
+      };
+    });
+
+    const insertRes = await SupabaseService.insertPostsBatch(newPosts, localCourseById);
+    if (!insertRes.ok) {
+      return {
+        ok: false,
+        insertedCount: 0,
+        targetCourseNames: [],
+        errorMessage: insertRes.errorMessage || 'Supabase public.posts ထဲသို့ ထည့်သွင်းရာတွင် အမှားဖြစ်ပေါ်နေပါသည်။',
+      };
+    }
+
+    // Confirmed inserted into Supabase `public.posts` -> update local Stream cache immediately
+    const existingPosts = this.getItem<CoursePost[]>(STORAGE_KEYS.POSTS, INITIAL_POSTS);
+    const insertedIdSet = new Set(newPosts.map((p) => p.id));
+    newPosts.forEach((p) => {
+      this.unmarkDeletedId(p.id);
+      this.clearLocalWrite(p.id);
+      this.markPostCloudConfirmed(p.id);
+    });
+
+    const mergedSorted = [
+      ...newPosts,
+      ...existingPosts.filter((p) => !insertedIdSet.has(p.id)),
+    ].sort((a, b) => this.getPostSortTimestamp(b) - this.getPostSortTimestamp(a));
+    this.setItem(STORAGE_KEYS.POSTS, mergedSorted);
+
+    // Notify enrolled students & log audit entry per course
+    newPosts.forEach((post) => {
+      const courseObj = localCourseById.get(post.courseId);
+      if (courseObj) {
+        this.notifyEnrolledStudentsOfCoursePost(
+          courseObj,
+          post,
+          currentUser.name,
+          currentUser.role
+        );
+      }
+    });
+
+    this.recordAuditLog({
+      actor: currentUser,
+      category: 'post',
+      actionCode: 'POST_CREATED',
+      actionLabel: 'Library Update အသိပေး Post တင်ခြင်း',
+      severity: 'info',
+      targetType: 'post',
+      targetId: newPosts[0]?.id || item.id,
+      targetName: cleanTitle,
+      courseId: uniqueTargets[0]?.id,
+      summary: `စာကြည့်တိုက် "${cleanTitle}" (${typeLabel}) အတွက် အတန်း (${uniqueTargets.length}) ခု၏ Stream တွင် အသိပေး Post တင်ပြီးပါပြီ။`,
+      details: `Courses: ${uniqueTargets.map((c) => c.code).join(', ')}`,
+    });
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('classroom-realtime-sync', {
+          detail: { table: 'posts', source: 'library-announcement', count: newPosts.length },
+        })
+      );
+    }
+
+    return {
+      ok: true,
+      insertedCount: newPosts.length,
+      targetCourseNames: uniqueTargets.map((c) => c.code || c.title),
+    };
   }
 
   static updatePost(

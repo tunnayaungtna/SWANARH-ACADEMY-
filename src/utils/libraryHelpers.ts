@@ -200,7 +200,10 @@ export function getEligibleUnreadLibraryItems(
 }
 
 /**
- * Resolve which Course(s) should receive an auto-posted Stream announcement when an eBook or Long-Form Note is saved.
+ * Resolve which active Course(s) should receive a Stream announcement post for an eBook or Long-Form Note.
+ * - Specific allowedCourseIds selected -> target ONLY those exact courses (excluding blocked).
+ * - Item scoped to a single course (courseId !== 'GLOBAL_LIBRARY') with no allowedCourseIds -> target that course.
+ * - Item targets "All Courses" (GLOBAL_LIBRARY with no allowedCourseIds) -> target EVERY active course (excluding blocked).
  */
 export function resolveNotificationTargetCourses(
   item: LibraryItem,
@@ -208,28 +211,71 @@ export function resolveNotificationTargetCourses(
   allCourses: Course[]
 ): Course[] {
   const blockedSet = new Set(item.accessRules?.blockedCourseIds || []);
-  const allowedIds = item.accessRules?.allowedCourseIds || [];
+  const allowedIds = (item.accessRules?.allowedCourseIds || []).filter(Boolean);
+  const activeRealCourses = allCourses.filter(
+    (c) => c && c.id && c.id !== 'GLOBAL_LIBRARY'
+  );
 
+  // 1. Explicit course targeting via allowedCourseIds
   if (allowedIds.length > 0) {
-    return allCourses.filter((c) => allowedIds.includes(c.id) && !blockedSet.has(c.id));
+    return activeRealCourses.filter((c) => allowedIds.includes(c.id) && !blockedSet.has(c.id));
   }
 
-  if (activeCourse.id && activeCourse.id !== 'GLOBAL_LIBRARY') {
-    const matched = allCourses.find((c) => c.id === activeCourse.id) || activeCourse;
-    return blockedSet.has(matched.id) ? [] : [matched];
+  // 2. Single-course item (uploaded inside a specific course with no global scope)
+  const itemCourseId =
+    item.courseId && item.courseId !== 'GLOBAL_LIBRARY'
+      ? item.courseId
+      : activeCourse?.id && activeCourse.id !== 'GLOBAL_LIBRARY'
+      ? activeCourse.id
+      : '';
+
+  if (itemCourseId) {
+    if (blockedSet.has(itemCourseId)) return [];
+    const matched = activeRealCourses.find((c) => c.id === itemCourseId);
+    if (matched) return [matched];
+    if (activeCourse?.id === itemCourseId) {
+      return [activeCourse];
+    }
   }
 
-  return allCourses.filter((c) => c.id !== 'GLOBAL_LIBRARY' && !blockedSet.has(c.id));
+  // 3. All Courses (GLOBAL_LIBRARY with no specific allowedCourseIds)
+  return activeRealCourses.filter((c) => !blockedSet.has(c.id));
 }
 
-// --- Course Stream Library Update Announcement Post Codec (Backward-Compatible, Zero DB Schema Changes) ---
+// --- Course Stream Library Update Announcement Marker Codec (Zero DB Schema Changes) ---
 
 const LIBRARY_LINK_PREFIX = '#swanarh-library:';
+const LIB_UPDATE_MARKER_REGEX = /\|\|LIB_UPDATE:([^|:]+):(ebook|note|long_note|youtube|tiktok)\|\|/i;
+const LIB_UPDATE_MARKER_GLOBAL_REGEX =
+  /\s*\|\|LIB_UPDATE:[^|:]+:(?:ebook|note|long_note|youtube|tiktok)\|\|\s*/gi;
 
 export interface ParsedLibraryStreamUpdate {
   itemId: string;
   itemType: LibraryItemType;
   category?: string;
+}
+
+export function buildLibraryUpdateContentMarker(
+  itemId: string,
+  itemType: LibraryItemType
+): string {
+  const shortType = itemType === 'long_note' ? 'note' : itemType === 'ebook' ? 'ebook' : itemType;
+  return `||LIB_UPDATE:${itemId}:${shortType}||`;
+}
+
+export function appendLibraryUpdateMarker(
+  content: string,
+  itemId: string,
+  itemType: LibraryItemType
+): string {
+  const cleaned = stripLibraryUpdateMarker(content);
+  const marker = buildLibraryUpdateContentMarker(itemId, itemType);
+  return cleaned ? `${cleaned}\n\n${marker}` : marker;
+}
+
+export function stripLibraryUpdateMarker(content?: string): string {
+  if (!content) return '';
+  return content.replace(LIB_UPDATE_MARKER_GLOBAL_REGEX, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function buildLibraryStreamReferenceUrl(itemId: string, itemType: LibraryItemType): string {
@@ -243,6 +289,30 @@ export function isLibraryStreamReferenceUrl(url?: string): boolean {
 export function extractLibraryStreamUpdateFromPost(
   post: CoursePost
 ): ParsedLibraryStreamUpdate | null {
+  // 1. Primary format: compact marker embedded inside existing `content` column
+  if (typeof post.content === 'string' && post.content.includes('||LIB_UPDATE:')) {
+    const match = post.content.match(LIB_UPDATE_MARKER_REGEX);
+    if (match && match[1]) {
+      const itemId = match[1].trim();
+      const rawType = match[2].toLowerCase();
+      const itemType: LibraryItemType =
+        rawType === 'note' || rawType === 'long_note'
+          ? 'long_note'
+          : rawType === 'youtube'
+          ? 'youtube'
+          : rawType === 'tiktok'
+          ? 'tiktok'
+          : 'ebook';
+      const cachedItem = ClassroomDB.getLibraryItems().find((i) => i.id === itemId);
+      return {
+        itemId,
+        itemType: cachedItem?.itemType || itemType,
+        category: cachedItem?.category || undefined,
+      };
+    }
+  }
+
+  // 2. Legacy backward-compatible format inside `attachments`
   if (!Array.isArray(post.attachments)) return null;
   const refAtt = post.attachments.find((att) => isLibraryStreamReferenceUrl(att.url));
   if (!refAtt) return null;
@@ -261,33 +331,14 @@ export function extractLibraryStreamUpdateFromPost(
 }
 
 /**
- * Checks whether a student should see a Library Update announcement post in the Course Stream.
- * Strictly prevents leaking restricted Library updates to ineligible students!
+ * Course Stream Library Announcement cards are visible to all enrolled students in the targeted course;
+ * eligibility requirements are checked cleanly when the student clicks to open the item.
  */
 export function canUserSeeLibraryStreamPost(
-  post: CoursePost,
-  user: User,
-  courseId: string
+  _post: CoursePost,
+  _user: User,
+  _courseId: string
 ): boolean {
-  const ref = extractLibraryStreamUpdateFromPost(post);
-  if (!ref) return true;
-  if (user.role === 'admin' || user.role === 'co_admin') return true;
-
-  const libraryItems = ClassroomDB.getLibraryItems(courseId);
-  const targetItem =
-    libraryItems.find((i) => i.id === ref.itemId) ||
-    ClassroomDB.getLibraryItems().find((i) => i.id === ref.itemId);
-
-  // If the item is not locally cached yet, allow displaying the post (opening it will re-evaluate access inside LibraryView)
-  if (!targetItem) return true;
-
-  const access = ClassroomDB.evaluateLibraryItemAccess(
-    courseId || targetItem.courseId,
-    user,
-    targetItem.accessRules,
-    targetItem.itemType
-  );
-
-  // Strictly hide if restricted/ineligible so restricted students never see leaked notifications
-  return access.allowed;
+  return true;
 }
+

@@ -15,7 +15,6 @@ import { OFFICIAL_ACADEMY_LOGO } from '../assets/officialLogoData';
 import {
   LIBRARY_READS_UPDATED_EVENT,
   LIBRARY_TOPIC_PRESETS,
-  buildLibraryStreamReferenceUrl,
   cleanLibraryDisplayTitle,
   isLibraryItemUnreadForStudent,
   markLibraryItemRead,
@@ -893,9 +892,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [isQuickSyncingLink, setIsQuickSyncingLink] = useState(false);
 
   const [toastMessage, setToastMessage] = useState<{
-    type: 'success' | 'info' | 'warning';
+    type: 'success' | 'info' | 'warning' | 'error';
     text: string;
   } | null>(null);
+  const [isSavingItem, setIsSavingItem] = useState(false);
+  const [announcingItemId, setAnnouncingItemId] = useState<string | null>(null);
 
   // Form states for Create / Edit Library Item
   const [formType, setFormType] = useState<LibraryItemType>('long_note');
@@ -994,11 +995,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const adminUser =
       ClassroomDB.getAllUsers().find((u) => u.role === 'admin') || currentUser;
     return ClassroomDB.getCourses(adminUser);
-  }, [currentUser]);
+  }, [currentUser, showEditorModal, libraryReadsTick]);
 
-  const showToast = (text: string, type: 'success' | 'info' | 'warning' = 'success') => {
+  const showToast = (
+    text: string,
+    type: 'success' | 'info' | 'warning' | 'error' = 'success'
+  ) => {
     setToastMessage({ type, text });
-    setTimeout(() => setToastMessage(null), 4200);
+    setTimeout(() => setToastMessage(null), type === 'error' ? 7500 : 4500);
   };
 
   // Fetch all YouTube & TikTok videos automatically from the channels + Supabase Cloud (works on Cloud Run AND static GitHub Pages)
@@ -1716,9 +1720,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }
       if (match.access.allowed || (isStaff && !previewAsRestrictedStudent)) {
         handleOpenReaderItem(match.item);
-      } else if (!match.access.hideCompletely) {
+      } else {
+        const reasonsText =
+          match.access.missingReasons && match.access.missingReasons.length > 0
+            ? match.access.missingReasons.join(' · ')
+            : 'သတ်မှတ်ထားသော Roll Call / Exam / Form လိုအပ်ချက်များ ပြည့်မီရန် လိုအပ်ပါသည်။';
         showToast(
-          'ဤစာအုပ် / မှတ်စုကို ဖတ်ရှုရန် သတ်မှတ်ထားသော Roll Call / Exam / Form လိုအပ်ချက်များ ပြည့်မီရန် လိုအပ်ပါသည်။',
+          `🔒 "${cleanLibraryDisplayTitle(match.item.title)}" ဖတ်ရှုရန် လိုအပ်ချက် — ${reasonsText}`,
           'warning'
         );
       }
@@ -2044,8 +2052,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
-  const handleSaveItem = (e: React.FormEvent) => {
+  const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingItem) return;
     if (isUploadingEbookFile) {
       showToast('ဖိုင်ကို Supabase Storage သို့ တင်နေဆဲဖြစ်ပါသည်။ ခေတ္တစောင့်ဆိုင်းပေးပါ။', 'info');
       return;
@@ -2055,147 +2064,191 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       return;
     }
 
-    let embedId = '';
-    let channelHandle = '';
-    if (formType === 'youtube') {
-      embedId = extractYouTubeVideoId(formVideoUrl);
-      channelHandle = extractYouTubeHandle(channelConfig.youtubeChannelUrl);
-    } else if (formType === 'tiktok') {
-      embedId = extractTikTokVideoId(formVideoUrl);
-      channelHandle = `@${extractTikTokHandle(formVideoUrl || channelConfig.tiktokProfileUrl)}`;
-    }
-
-    const saved = ClassroomDB.saveLibraryItem(
-      {
-        id: editingItem?.id,
-        course: activeCourse,
-        itemType: formType,
-        title: formTitle,
-        subtitle: formSubtitle,
-        category: formCategory,
-        description: formDescription,
-        content: formContent,
-        fileUrl: formFileUrl,
-        fileName: formFileName,
-        fileSize: formFileSize,
-        videoUrl: formVideoUrl,
-        embedId,
-        channelHandle,
-        isPinned: formIsPinned,
-        watermarkProtected: formWatermark,
-        allowDownload: formType === 'ebook' ? formAllowDownload : false,
-        accessRules: formRules,
-      },
-      currentUser
-    );
-
-    if (formType === 'youtube' && embedId) {
-      const newYt: LiveYouTubeFeedVideo = {
-        videoId: embedId,
-        title: saved.title,
-        publishedAt: saved.createdAt,
-        thumbnailUrl: `https://i.ytimg.com/vi/${embedId}/hqdefault.jpg`,
-        videoUrl: saved.videoUrl || `https://www.youtube.com/watch?v=${embedId}`,
-      };
-      const nextYt = [newYt, ...liveYtVideos.filter((v) => v.videoId !== embedId)];
-      setLiveYtVideos(nextYt);
-      setActiveLiveYtVideoId(embedId);
-      userManuallyPickedYtRef.current = true;
-      try {
-        localStorage.setItem(LIVE_YOUTUBE_CACHE_KEY, JSON.stringify(nextYt));
-      } catch {
-        // ignore
+    setIsSavingItem(true);
+    try {
+      let embedId = '';
+      let channelHandle = '';
+      if (formType === 'youtube') {
+        embedId = extractYouTubeVideoId(formVideoUrl);
+        channelHandle = extractYouTubeHandle(channelConfig.youtubeChannelUrl);
+      } else if (formType === 'tiktok') {
+        embedId = extractTikTokVideoId(formVideoUrl);
+        channelHandle = `@${extractTikTokHandle(formVideoUrl || channelConfig.tiktokProfileUrl)}`;
       }
-      SupabaseService.upsertRemoteLiveChannelFeeds({
-        youtubeChannelId: liveYtChannelId,
-        youtubeVideos: nextYt,
-        tiktokVideos: liveTtVideos,
-      }).catch(() => {});
-    } else if (formType === 'tiktok' && embedId) {
-      const ttHandle = extractTikTokHandle(channelConfig.tiktokProfileUrl);
-      const newTt: LiveTikTokFeedVideo = {
-        videoId: embedId,
-        title: saved.title,
-        publishedAt: formatTikTokUploadDate(embedId, saved.createdAt),
-        timestampMs: decodeTikTokSnowflakeTimestampMs(embedId) || Date.now(),
-        videoUrl: saved.videoUrl || `https://www.tiktok.com/@${ttHandle}/video/${embedId}`,
-      };
-      const nextTt = sortTikTokVideosNewestFirst([
-        newTt,
-        ...liveTtVideos.filter((v) => v.videoId !== embedId),
-      ]);
-      setLiveTtVideos(nextTt);
-      setActiveLiveTtVideoId(embedId);
-      userManuallyPickedTtRef.current = true;
-      try {
-        localStorage.setItem(LIVE_TIKTOK_CACHE_KEY, JSON.stringify(nextTt));
-      } catch {
-        // ignore
-      }
-      SupabaseService.upsertRemoteLiveChannelFeeds({
-        youtubeChannelId: liveYtChannelId,
-        youtubeVideos: liveYtVideos,
-        tiktokVideos: nextTt,
-      }).catch(() => {});
-    }
 
-    // Optional Auto-Notify in targeted Course Stream(s) for eBooks & Long-Form Notes
-    let streamNotifiedCoursesCount = 0;
-    if (formNotifyStream && (formType === 'ebook' || formType === 'long_note')) {
-      const targetCourses = resolveNotificationTargetCourses(
-        saved,
-        activeCourse,
-        allManagedCourses
+      const saved = ClassroomDB.saveLibraryItem(
+        {
+          id: editingItem?.id,
+          course: activeCourse,
+          itemType: formType,
+          title: formTitle,
+          subtitle: formSubtitle,
+          category: formCategory,
+          description: formDescription,
+          content: formContent,
+          fileUrl: formFileUrl,
+          fileName: formFileName,
+          fileSize: formFileSize,
+          videoUrl: formVideoUrl,
+          embedId,
+          channelHandle,
+          isPinned: formIsPinned,
+          watermarkProtected: formWatermark,
+          allowDownload: formType === 'ebook' ? formAllowDownload : false,
+          accessRules: formRules,
+        },
+        currentUser
       );
-      const cleanTitle = cleanLibraryDisplayTitle(saved.title);
-      const typeLabel = formType === 'ebook' ? 'eBook အသစ်' : 'စာရှည်မှတ်စု အသစ်';
-      const summaryLine =
-        saved.description?.trim() ||
-        (formType === 'ebook'
-          ? 'စာကြည့်တိုက်တွင် သင်တန်း eBook စာအုပ်အသစ် တင်သွင်းထားပါသည်။ အောက်ပါခလုတ်ကိုနှိပ်၍ စာကြည့်တိုက်တွင် တိုက်ရိုက်ဖတ်ရှုနိုင်ပါသည်။'
-          : 'စာကြည့်တိုက်တွင် သင်တန်း စာရှည်မှတ်စုအသစ် တင်သွင်းထားပါသည်။ အောက်ပါခလုတ်ကိုနှိပ်၍ စာကြည့်တိုက်တွင် တိုက်ရိုက်ဖတ်ရှုနိုင်ပါသည်။');
 
-      for (const targetCourse of targetCourses) {
-        const res = ClassroomDB.addPost(
-          {
-            courseId: targetCourse.id,
-            authorId: currentUser.id,
-            authorName: currentUser.name,
-            authorRole: currentUser.role,
-            authorAvatar: currentUser.avatar || '',
-            title: `📚 [${typeLabel}] ${cleanTitle}`,
-            content: summaryLine,
-            postType: 'resource',
-            isPinned: false,
-            attachments: [
-              {
-                id: `libref-${saved.id}`,
-                name: cleanTitle,
-                url: buildLibraryStreamReferenceUrl(saved.id, saved.itemType),
-                type: 'other',
-                size: saved.category || '',
-              },
-            ],
-          },
-          currentUser
-        );
-        if (res.post) {
-          streamNotifiedCoursesCount++;
+      if (formType === 'youtube' && embedId) {
+        const newYt: LiveYouTubeFeedVideo = {
+          videoId: embedId,
+          title: saved.title,
+          publishedAt: saved.createdAt,
+          thumbnailUrl: `https://i.ytimg.com/vi/${embedId}/hqdefault.jpg`,
+          videoUrl: saved.videoUrl || `https://www.youtube.com/watch?v=${embedId}`,
+        };
+        const nextYt = [newYt, ...liveYtVideos.filter((v) => v.videoId !== embedId)];
+        setLiveYtVideos(nextYt);
+        setActiveLiveYtVideoId(embedId);
+        userManuallyPickedYtRef.current = true;
+        try {
+          localStorage.setItem(LIVE_YOUTUBE_CACHE_KEY, JSON.stringify(nextYt));
+        } catch {
+          // ignore
         }
+        SupabaseService.upsertRemoteLiveChannelFeeds({
+          youtubeChannelId: liveYtChannelId,
+          youtubeVideos: nextYt,
+          tiktokVideos: liveTtVideos,
+        }).catch(() => {});
+      } else if (formType === 'tiktok' && embedId) {
+        const ttHandle = extractTikTokHandle(channelConfig.tiktokProfileUrl);
+        const newTt: LiveTikTokFeedVideo = {
+          videoId: embedId,
+          title: saved.title,
+          publishedAt: formatTikTokUploadDate(embedId, saved.createdAt),
+          timestampMs: decodeTikTokSnowflakeTimestampMs(embedId) || Date.now(),
+          videoUrl: saved.videoUrl || `https://www.tiktok.com/@${ttHandle}/video/${embedId}`,
+        };
+        const nextTt = sortTikTokVideosNewestFirst([
+          newTt,
+          ...liveTtVideos.filter((v) => v.videoId !== embedId),
+        ]);
+        setLiveTtVideos(nextTt);
+        setActiveLiveTtVideoId(embedId);
+        userManuallyPickedTtRef.current = true;
+        try {
+          localStorage.setItem(LIVE_TIKTOK_CACHE_KEY, JSON.stringify(nextTt));
+        } catch {
+          // ignore
+        }
+        SupabaseService.upsertRemoteLiveChannelFeeds({
+          youtubeChannelId: liveYtChannelId,
+          youtubeVideos: liveYtVideos,
+          tiktokVideos: nextTt,
+        }).catch(() => {});
       }
-    }
 
-    setShowEditorModal(false);
-    onRefresh();
-    showToast(
-      editingItem
-        ? streamNotifiedCoursesCount > 0
-          ? `စာကြည့်တိုက် အချက်အလက် ပြင်ဆင်ပြီး အတန်း (${streamNotifiedCoursesCount}) ခု၏ Stream တွင် အသိပေး Post တင်ပြီးပါပြီ!`
-          : 'စာကြည့်တိုက် အချက်အလက် ပြင်ဆင်သိမ်းဆည်းပြီးပါပြီ!'
-        : streamNotifiedCoursesCount > 0
-        ? `စာကြည့်တိုက်သို့ အသစ်တင်ပြီး သက်ဆိုင်ရာ အတန်း (${streamNotifiedCoursesCount}) ခု၏ Stream တွင် အသိပေး Post အလိုအလျောက် တင်ပြီးပါပြီ!`
-        : 'စာကြည့်တိုက်သို့ အသစ်ထည့်သွင်းပြီးပါပြီ!'
-    );
+      // Optional Auto-Notify in targeted Course Stream(s) — inserts directly into Supabase `public.posts`
+      let announceResult: {
+        ok: boolean;
+        insertedCount: number;
+        targetCourseNames: string[];
+        errorMessage?: string;
+      } | null = null;
+
+      if (formNotifyStream && (formType === 'ebook' || formType === 'long_note')) {
+        const adminUser =
+          ClassroomDB.getAllUsers().find((u) => u.role === 'admin') || currentUser;
+        const freshCourses = ClassroomDB.getCourses(adminUser);
+        const targetCourses = resolveNotificationTargetCourses(
+          saved,
+          activeCourse,
+          freshCourses.length > 0 ? freshCourses : allManagedCourses
+        );
+        announceResult = await ClassroomDB.publishLibraryStreamAnnouncements({
+          item: saved,
+          targetCourses,
+          currentUser,
+        });
+      }
+
+      setShowEditorModal(false);
+      onRefresh();
+
+      if (announceResult && !announceResult.ok) {
+        console.error(
+          '[LibraryView] Stream announcement insert failed after saving library item:',
+          announceResult.errorMessage
+        );
+        showToast(
+          `စာကြည့်တိုက်သို့ သိမ်းပြီးသော်လည်း Course Stream (public.posts) ထဲသို့ အသိပေး Post တင်ရာတွင် အမှားဖြစ်ပေါ်ခဲ့ပါသည်: ${announceResult.errorMessage}`,
+          'error'
+        );
+      } else if (announceResult && announceResult.ok && announceResult.insertedCount > 0) {
+        const coursePreview =
+          announceResult.targetCourseNames.length <= 3
+            ? ` (${announceResult.targetCourseNames.join(', ')})`
+            : '';
+        showToast(
+          editingItem
+            ? `စာကြည့်တိုက် အချက်အလက် ပြင်ဆင်ပြီး အတန်း (${announceResult.insertedCount}) ခု${coursePreview} ၏ Stream တွင် အသိပေး Post တင်ပြီးပါပြီ!`
+            : `စာကြည့်တိုက်သို့ အသစ်တင်ပြီး အတန်း (${announceResult.insertedCount}) ခု${coursePreview} ၏ Stream တွင် အသိပေး Post အလိုအလျောက် တင်ပြီးပါပြီ!`,
+          'success'
+        );
+      } else {
+        showToast(
+          editingItem
+            ? 'စာကြည့်တိုက် အချက်အလက် ပြင်ဆင်သိမ်းဆည်းပြီးပါပြီ!'
+            : 'စာကြည့်တိုက်သို့ အသစ်ထည့်သွင်းပြီးပါပြီ!',
+          'success'
+        );
+      }
+    } finally {
+      setIsSavingItem(false);
+    }
+  };
+
+  // Manual 1-click Stream Announcement for existing eBook & Long-Form Note cards (Admin/Co-Admin)
+  const handleAnnounceItemToStream = async (item: LibraryItem) => {
+    if (!isStaff || announcingItemId) return;
+    setAnnouncingItemId(item.id);
+    try {
+      const adminUser =
+        ClassroomDB.getAllUsers().find((u) => u.role === 'admin') || currentUser;
+      const freshCourses = ClassroomDB.getCourses(adminUser);
+      const targetCourses = resolveNotificationTargetCourses(
+        item,
+        activeCourse,
+        freshCourses.length > 0 ? freshCourses : allManagedCourses
+      );
+
+      const res = await ClassroomDB.publishLibraryStreamAnnouncements({
+        item,
+        targetCourses,
+        currentUser,
+      });
+
+      if (!res.ok) {
+        console.error('[LibraryView] Manual Stream announcement failed:', res.errorMessage);
+        showToast(
+          `Stream အသိပေး Post (public.posts) တင်ရာတွင် အမှားဖြစ်ပေါ်နေပါသည်: ${res.errorMessage}`,
+          'error'
+        );
+        return;
+      }
+
+      onRefresh();
+      const coursePreview =
+        res.targetCourseNames.length <= 3 ? ` (${res.targetCourseNames.join(', ')})` : '';
+      showToast(
+        `📢 "${cleanLibraryDisplayTitle(item.title)}" ကို အတန်း (${res.insertedCount}) ခု${coursePreview} ၏ Stream တွင် အသိပေး Post တင်ပြီးပါပြီ!`,
+        'success'
+      );
+    } finally {
+      setAnnouncingItemId(null);
+    }
   };
 
   const handleToggleDownloadPermission = (item: LibraryItem) => {
@@ -2488,7 +2541,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {toastMessage && (
         <div
           className={`p-3.5 rounded-2xl border text-xs sm:text-sm font-bold flex items-center justify-between gap-3 shadow-sm ${
-            toastMessage.type === 'warning'
+            toastMessage.type === 'error'
+              ? 'bg-rose-50 dark:bg-rose-950/80 border-rose-400 dark:border-rose-700 text-rose-800 dark:text-rose-200'
+              : toastMessage.type === 'warning'
               ? 'bg-amber-50 dark:bg-amber-950/70 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200'
               : 'bg-emerald-50 dark:bg-emerald-950/70 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
           }`}
@@ -2919,6 +2974,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           onEditItem={isStaff ? openEditModal : undefined}
           onDeleteItem={isStaff ? handleDeleteItem : undefined}
           onToggleDownloadPermission={isStaff ? handleToggleDownloadPermission : undefined}
+          onAnnounceToStream={isStaff ? handleAnnounceItemToStream : undefined}
+          announcingItemId={announcingItemId}
         />
       )}
 
@@ -2972,6 +3029,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   onEdit={isStaff ? openEditModal : undefined}
                   onDelete={isStaff ? handleDeleteItem : undefined}
                   onToggleDownloadPermission={isStaff ? handleToggleDownloadPermission : undefined}
+                  onAnnounceToStream={isStaff ? handleAnnounceItemToStream : undefined}
+                  announcingItemId={announcingItemId}
                 />
               ))}
             </div>
@@ -3026,6 +3085,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   onOpenReader={handleOpenReaderItem}
                   onEdit={isStaff ? openEditModal : undefined}
                   onDelete={isStaff ? handleDeleteItem : undefined}
+                  onAnnounceToStream={isStaff ? handleAnnounceItemToStream : undefined}
+                  announcingItemId={announcingItemId}
                 />
               ))}
             </div>
@@ -3658,6 +3719,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         onEdit={isStaff ? openEditModal : undefined}
                         onDelete={isStaff ? handleDeleteItem : undefined}
                         onToggleDownloadPermission={isStaff ? handleToggleDownloadPermission : undefined}
+                        onAnnounceToStream={isStaff ? handleAnnounceItemToStream : undefined}
+                        announcingItemId={announcingItemId}
                       />
                     ))}
                   </div>
@@ -3682,6 +3745,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         onOpenReader={handleOpenReaderItem}
                         onEdit={isStaff ? openEditModal : undefined}
                         onDelete={isStaff ? handleDeleteItem : undefined}
+                        onAnnounceToStream={isStaff ? handleAnnounceItemToStream : undefined}
+                        announcingItemId={announcingItemId}
                       />
                     ))}
                   </div>
@@ -4687,7 +4752,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                          ဖွင့်ထားပါက ရွေးချယ်ထားသော အတန်း(များ)၏ Stream တွင် “စာကြည့်တိုက်တွင် ဖတ်ရှုရန် →” ခလုတ်ပါသော အသိပေး Post အလိုအလျောက် တင်ပေးပါမည် (သတ်မှတ်ချက်ပြည့်မီသော ကျောင်းသားများသာ မြင်ရပါမည်)။
+                          ဖွင့်ထားပါက သက်ဆိုင်ရာ အတန်း(များ)၏ Stream (Supabase posts) တွင် “စာကြည့်တိုက်တွင် တိုက်ရိုက်ဖတ်ရှုရန်” ခလုတ်ပါသော အသိပေး Post အလိုအလျောက် တင်ပေးပါမည်။
                         </p>
                       </div>
                     </label>
@@ -4738,16 +4803,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isSavingItem}
                   onClick={() => setShowEditorModal(false)}
-                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl neu-btn font-bold cursor-pointer"
+                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl neu-btn font-bold cursor-pointer disabled:opacity-60"
                 >
                   မလုပ်တော့ပါ
                 </button>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl neu-btn-primary font-extrabold cursor-pointer"
+                  disabled={isSavingItem || isUploadingEbookFile}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl neu-btn-primary font-extrabold cursor-pointer disabled:opacity-60"
                 >
-                  သိမ်းဆည်းမည်
+                  {isSavingItem ? 'သိမ်းဆည်း၍ Stream တင်နေပါသည်...' : 'သိမ်းဆည်းမည်'}
                 </button>
               </div>
             </form>
