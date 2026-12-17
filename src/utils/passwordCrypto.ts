@@ -184,6 +184,32 @@ export function getDefaultPasswordForRole(role?: UserRole): string {
   return 'student123';
 }
 
+function hexToBytes(hex: string): Uint8Array {
+  const clean = (hex || '').trim();
+  if (clean.length % 2 !== 0) return new Uint8Array(0);
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < clean.length; i += 2) {
+    const parsed = parseInt(clean.slice(i, i + 2), 16);
+    if (Number.isNaN(parsed)) return new Uint8Array(0);
+    out[i / 2] = parsed;
+  }
+  return out;
+}
+
+function bytesToUtf8(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Returns true if the input consists solely of UI mask bullets/asterisks (e.g. '••••••••')
+ * so UI placeholders can NEVER accidentally overwrite a real user password.
+ */
+export function isMaskedPasswordPlaceholder(value?: string | null): boolean {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return false;
+  return /^[•*●▪·]+$/.test(trimmed);
+}
+
 export function isEncryptedPassword(value?: string | null): boolean {
   return typeof value === 'string' && value.startsWith(ENCRYPTION_PREFIX);
 }
@@ -255,6 +281,41 @@ export function verifyPassword(
   const candidateMacHex = computeAuthTag(saltHex, candidateCipherBytes);
   const candidateFull = `${ENCRYPTION_PREFIX}${saltHex}:${candidateCipherHex}:${candidateMacHex}`;
   return constantTimeEqual(candidateFull, raw);
+}
+
+/**
+ * STRICTLY FOR VERIFIED PRIMARY ADMIN FALLBACK ONLY (when `classroom-admin` Edge Function is not yet deployed).
+ * Must ONLY be called after server/integrity-seal verification confirms `actor.role === 'admin'`.
+ */
+export function decryptPasswordForVerifiedAdmin(
+  storedPassword?: string | null,
+  roleFallback?: UserRole
+): string {
+  const raw = (storedPassword || '').trim();
+  if (!raw) return getDefaultPasswordForRole(roleFallback);
+  if (!isEncryptedPassword(raw)) return raw;
+
+  const payload = raw.slice(ENCRYPTION_PREFIX.length);
+  const parts = payload.split(':');
+  if (parts.length !== 3) return '';
+  const [saltHex, cipherHex, macHex] = parts;
+  if (!saltHex || !cipherHex || !macHex) return '';
+  const cipherBytes = hexToBytes(cipherHex);
+  if (cipherBytes.length === 0) return '';
+
+  const expectedMac = computeAuthTag(saltHex, cipherBytes);
+  if (!constantTimeEqual(macHex, expectedMac)) return '';
+
+  const keyStream = deriveKeyStream(saltHex, cipherBytes.length);
+  const plainBytes = new Uint8Array(cipherBytes.length);
+  for (let i = 0; i < cipherBytes.length; i++) {
+    plainBytes[i] = cipherBytes[i] ^ keyStream[i];
+  }
+  try {
+    return bytesToUtf8(plainBytes);
+  } catch {
+    return '';
+  }
 }
 
 /**

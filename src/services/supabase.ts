@@ -25,7 +25,11 @@ import {
   OnlinePresenceUser,
   TelegramHotlineConfig,
 } from '../types/classroom';
-import { encryptPassword, verifyPassword } from '../utils/passwordCrypto';
+import {
+  encryptPassword,
+  verifyPassword,
+  isMaskedPasswordPlaceholder,
+} from '../utils/passwordCrypto';
 import {
   resolveAvatarUrl,
   toCloudAvatarKeyOrUrl,
@@ -7250,46 +7254,51 @@ export class SupabaseService {
     options?: {
       silentRealtime?: boolean;
       sessionLockOnly?: boolean;
+      skipLedgerOverride?: boolean;
     }
   ): Promise<{ success: boolean; error?: string }> {
     try {
       const cleanUName = (user.username || '').trim().replace(/^@+/, '').toLowerCase();
       const cleanEmail = (user.email || '').trim().toLowerCase();
-      let resolvedPassword = user.password;
+      let resolvedPassword = isMaskedPasswordPlaceholder(user.password) ? '' : user.password;
       let resolvedMustChangePwd = user.mustChangePassword;
       let resolvedPwdChangedAt = user.passwordChangedAt;
 
       if (typeof window !== 'undefined') {
-        try {
-          const rawLedger = localStorage.getItem('classroom_pwd_ledger_v1');
-          if (rawLedger) {
-            const ledger = JSON.parse(rawLedger) as Record<
-              string,
-              { encryptedPassword?: string; passwordChangedAt?: string; updatedAtMs?: number }
-            >;
-            const candidates = [
-              ledger[`id:${user.id}`],
-              cleanUName && cleanUName !== 'user' ? ledger[`u:${cleanUName}`] : undefined,
-              cleanEmail ? ledger[`e:${cleanEmail}`] : undefined,
-            ].filter(Boolean) as Array<{
-              encryptedPassword?: string;
-              passwordChangedAt?: string;
-              updatedAtMs?: number;
-            }>;
-            if (candidates.length > 0) {
-              candidates.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
-              const best = candidates[0];
-              if (best.encryptedPassword) {
-                resolvedPassword = best.encryptedPassword;
-                resolvedMustChangePwd = false;
-                if (best.passwordChangedAt) {
-                  resolvedPwdChangedAt = best.passwordChangedAt;
+        const shouldConsultLedger =
+          !options?.skipLedgerOverride && (!resolvedPassword || Boolean(options?.sessionLockOnly));
+        if (shouldConsultLedger) {
+          try {
+            const rawLedger = localStorage.getItem('classroom_pwd_ledger_v1');
+            if (rawLedger) {
+              const ledger = JSON.parse(rawLedger) as Record<
+                string,
+                { encryptedPassword?: string; passwordChangedAt?: string; updatedAtMs?: number }
+              >;
+              const candidates = [
+                ledger[`id:${user.id}`],
+                cleanUName && cleanUName !== 'user' ? ledger[`u:${cleanUName}`] : undefined,
+                cleanEmail ? ledger[`e:${cleanEmail}`] : undefined,
+              ].filter(Boolean) as Array<{
+                encryptedPassword?: string;
+                passwordChangedAt?: string;
+                updatedAtMs?: number;
+              }>;
+              if (candidates.length > 0) {
+                candidates.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+                const best = candidates[0];
+                if (best.encryptedPassword && !isMaskedPasswordPlaceholder(best.encryptedPassword)) {
+                  resolvedPassword = best.encryptedPassword;
+                  resolvedMustChangePwd = false;
+                  if (best.passwordChangedAt) {
+                    resolvedPwdChangedAt = best.passwordChangedAt;
+                  }
                 }
               }
             }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
         }
 
         if (!resolvedPassword || options?.sessionLockOnly) {
@@ -9695,30 +9704,43 @@ export class SupabaseService {
   /**
    * Phase 4 Server-Side Admin Mutation Edge Function (`classroom-admin`):
    * - Validates caller's `sessionToken` against `public.user_sessions` (requiring `admin` or `co_admin` role)
-   * - Executes protected admin operations (`create_user`, `reset_password`, `delete_user`, `delete_course`) using `SUPABASE_SERVICE_ROLE_KEY`.
+   * - Executes protected admin operations (`reveal_password`, `update_user`, `create_user`, `reset_password`, `delete_user`, `delete_course`) using `SUPABASE_SERVICE_ROLE_KEY`.
    */
   static async invokeAdminEdgeFunction(payload: {
-    action: 'create_user' | 'upsert_user' | 'reset_password' | 'delete_user' | 'delete_course';
+    action:
+      | 'reveal_password'
+      | 'update_user'
+      | 'create_user'
+      | 'upsert_user'
+      | 'reset_password'
+      | 'delete_user'
+      | 'delete_course';
     sessionToken?: string;
     user?: Partial<User> & { password?: string };
+    updates?: Record<string, unknown>;
+    targetUserId?: string;
     userId?: string;
     username?: string;
     email?: string;
     newPassword?: string;
     mustChangePassword?: boolean;
+    enrolledCourseIds?: string[];
     courseId?: string;
   }): Promise<{
     success: boolean;
     user?: User;
+    password?: string;
+    passwordChangedAt?: string;
     deletedIds?: string[];
     error?: string;
+    status?: number;
     edgeFunctionUnavailable?: boolean;
   }> {
     if (this.edgeFunctionsAvailable === false) {
       return { success: false, edgeFunctionUnavailable: true };
     }
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), 2500) : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 4500) : null;
     try {
       const token =
         payload.sessionToken ||
@@ -9749,37 +9771,275 @@ export class SupabaseService {
 
       if (response.status === 404) {
         this.edgeFunctionsAvailable = false;
-        return { success: false, edgeFunctionUnavailable: true };
+        return { success: false, status: 404, edgeFunctionUnavailable: true };
       }
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
       if (!contentType.includes('application/json')) {
         this.edgeFunctionsAvailable = false;
-        return { success: false, edgeFunctionUnavailable: true };
+        return { success: false, status: response.status, edgeFunctionUnavailable: true };
       }
 
       const data = (await response.json()) as {
         success?: boolean;
         user?: User;
+        password?: string;
+        passwordChangedAt?: string;
         deletedIds?: string[];
         error?: string;
       };
+
+      // If an older deployed version of classroom-admin does not yet support reveal_password/update_user,
+      // allow graceful fallback to direct Supabase SQL while preserving 401/403/409 security rejections.
+      if (
+        !data.success &&
+        response.status === 400 &&
+        typeof data.error === 'string' &&
+        data.error.toLowerCase().includes('unsupported admin action')
+      ) {
+        return {
+          success: false,
+          status: response.status,
+          error: data.error,
+          edgeFunctionUnavailable: true,
+        };
+      }
 
       this.edgeFunctionsAvailable = true;
 
       if (data.success) {
         return {
           success: true,
+          status: response.status,
           user: data.user ? { ...data.user, password: data.user.password || '' } : undefined,
+          password: data.password,
+          passwordChangedAt: data.passwordChangedAt,
           deletedIds: data.deletedIds,
         };
       }
 
-      return { success: false, error: data.error };
+      return { success: false, status: response.status, error: data.error };
     } catch {
       return { success: false, edgeFunctionUnavailable: true };
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  /**
+   * Primary Admin-only password reveal via `classroom-admin` Edge Function,
+   * with direct profile fetch fallback ONLY when the Edge Function is not yet deployed.
+   */
+  static async adminRevealUserPasswordFromCloud(targetUserId: string): Promise<{
+    success: boolean;
+    password?: string;
+    encryptedPassword?: string;
+    role?: UserRole;
+    error?: string;
+    edgeFunctionUnavailable?: boolean;
+  }> {
+    try {
+      const edgeRes = await this.invokeAdminEdgeFunction({
+        action: 'reveal_password',
+        targetUserId,
+        userId: targetUserId,
+      });
+
+      if (edgeRes.success && edgeRes.password) {
+        return { success: true, password: edgeRes.password };
+      }
+
+      // If Edge Function is deployed and explicitly rejected (e.g. 403 Forbidden / 401), do NOT bypass!
+      if (!edgeRes.edgeFunctionUnavailable) {
+        return { success: false, error: edgeRes.error || 'Password ကြည့်ရှုခွင့် မရှိပါ။' };
+      }
+
+      // Fallback when Edge Function is not yet deployed: fetch latest encrypted ciphertext from Supabase profiles
+      const { data: row, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', targetUserId)
+        .maybeSingle();
+
+      if (error) {
+        return {
+          success: false,
+          error: error.message,
+          edgeFunctionUnavailable: true,
+        };
+      }
+      if (!row) {
+        return {
+          success: false,
+          error: 'Supabase Database တွင် အသုံးပြုသူ အကောင့်ကို မတွေ့ရှိပါ။',
+          edgeFunctionUnavailable: true,
+        };
+      }
+
+      const decoded = decodeTitleAndRules(typeof row.title === 'string' ? row.title : undefined);
+      const encPwd =
+        decoded.encryptedPassword ||
+        (typeof (row as Record<string, unknown>).password === 'string'
+          ? String((row as Record<string, unknown>).password).trim()
+          : '');
+
+      return {
+        success: true,
+        encryptedPassword: encPwd,
+        role: (row.role as UserRole) || 'student',
+        edgeFunctionUnavailable: true,
+      };
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+        edgeFunctionUnavailable: true,
+      };
+    }
+  }
+
+  /**
+   * Verified cloud save for editing user profile fields, optional password change, and course enrollments.
+   * Uses `classroom-admin` Edge Function (`update_user`) first, falling back to awaited direct Supabase SQL upserts.
+   */
+  static async adminUpdateUserAccountInCloud(params: {
+    targetUserId: string;
+    updates: {
+      name: string;
+      username: string;
+      email: string;
+      phone?: string;
+      title?: string;
+      gender?: 'male' | 'female' | 'other';
+      address?: string;
+      newPassword?: string;
+      enrolledCourseIds?: string[];
+    };
+    updatedUser: User;
+    changedCourses: Course[];
+  }): Promise<{ success: boolean; error?: string }> {
+    try {
+      const edgeRes = await this.invokeAdminEdgeFunction({
+        action: 'update_user',
+        targetUserId: params.targetUserId,
+        userId: params.targetUserId,
+        updates: {
+          name: params.updates.name,
+          username: params.updates.username,
+          email: params.updates.email,
+          phone: params.updates.phone,
+          title: params.updates.title,
+          gender: params.updates.gender,
+          address: params.updates.address,
+          ...(params.updates.newPassword &&
+          !isMaskedPasswordPlaceholder(params.updates.newPassword)
+            ? { newPassword: params.updates.newPassword }
+            : {}),
+        },
+        enrolledCourseIds: params.updates.enrolledCourseIds,
+      });
+
+      if (edgeRes.success) {
+        this.invalidateClientCache('profiles');
+        this.invalidateClientCache('profile_candidates');
+        this.invalidateClientCache('courses');
+        this.notifyRealtimePeers('profile');
+        if (params.changedCourses.length > 0) {
+          this.notifyRealtimePeers('course');
+        }
+        return { success: true };
+      }
+
+      if (!edgeRes.edgeFunctionUnavailable) {
+        return {
+          success: false,
+          error: edgeRes.error || 'Supabase Server တွင် အချက်အလက် သိမ်းဆည်းမှု မအောင်မြင်ပါ။',
+        };
+      }
+
+      // Direct Supabase SQL fallback (strictly awaited, zero swallowed errors)
+      const profileRes = await this.upsertProfile(params.updatedUser, true, {
+        skipLedgerOverride: true,
+      });
+      if (!profileRes.success) {
+        return {
+          success: false,
+          error:
+            profileRes.error ||
+            'Supabase profiles ဇယားတွင် သိမ်းဆည်းမှု မအောင်မြင်ပါ (RLS Policy သို့မဟုတ် Network စစ်ဆေးပါ)။',
+        };
+      }
+
+      if (params.changedCourses.length > 0) {
+        for (const course of params.changedCourses) {
+          const ok = await this.upsertCourse(course);
+          if (!ok) {
+            return {
+              success: false,
+              error: `အကောင့်အချက်အလက် သိမ်းပြီးသော်လည်း "${course.code}" အတန်းစာရင်း Supabase သို့ Sync လုပ်ရာတွင် မအောင်မြင်ပါ။`,
+            };
+          }
+        }
+      }
+
+      return { success: true };
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
+   * Verified cloud save for Primary Admin password reset.
+   * Calls `classroom-admin` (`reset_password`) first, falling back to awaited `upsertProfile(..., { skipLedgerOverride: true })`.
+   */
+  static async adminResetPasswordInCloud(
+    targetUserId: string,
+    newPassword: string,
+    updatedUser: User
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const edgeRes = await this.invokeAdminEdgeFunction({
+        action: 'reset_password',
+        targetUserId,
+        userId: targetUserId,
+        newPassword,
+      });
+
+      if (edgeRes.success) {
+        this.invalidateClientCache('profiles');
+        this.invalidateClientCache('profile_candidates');
+        this.notifyRealtimePeers('profile', { targetUserIds: [targetUserId] });
+        return { success: true };
+      }
+
+      if (!edgeRes.edgeFunctionUnavailable) {
+        return {
+          success: false,
+          error: edgeRes.error || 'Supabase Server တွင် Password ပြောင်းလဲမှု မအောင်မြင်ပါ။',
+        };
+      }
+
+      const profileRes = await this.upsertProfile(updatedUser, true, {
+        skipLedgerOverride: true,
+      });
+      if (!profileRes.success) {
+        return {
+          success: false,
+          error:
+            profileRes.error ||
+            'Supabase profiles ဇယားတွင် Password သိမ်းဆည်းမှု မအောင်မြင်ပါ။',
+        };
+      }
+
+      return { success: true };
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 

@@ -125,13 +125,17 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
   // Full Account Info Editing Modal state (Own Account + Student Accounts)
   const [editingAccountUser, setEditingAccountUser] = useState<User | null>(null);
 
-  // Revealed passwords in directory table
+  // Revealed passwords in directory table (strictly transient in-memory for Primary Admin only)
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
+  const [revealedPasswordValues, setRevealedPasswordValues] = useState<Record<string, string>>({});
+  const [revealingPasswordIds, setRevealingPasswordIds] = useState<Record<string, boolean>>({});
 
   // Admin password reset modal state
   const [resettingUser, setResettingUser] = useState<User | null>(null);
   const [newUserPassword, setNewUserPassword] = useState('');
-  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [showResetPassword, setShowResetPassword] = useState(true);
+  const [isSavingResetPassword, setIsSavingResetPassword] = useState(false);
+  const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
 
   // Delete user confirmation state
   const [userToDelete, setUserToDelete] = useState<User | null>(null);
@@ -303,10 +307,26 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
     directoryRefreshTick,
   ]);
 
+  // Clear any transient revealed plaintext passwords from memory when modal closes
+  useEffect(() => {
+    if (!isOpen) {
+      setRevealedPasswords({});
+      setRevealedPasswordValues({});
+      setRevealingPasswordIds({});
+      setResettingUser(null);
+      setNewUserPassword('');
+      setResetPasswordError(null);
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const currentLoggedUser = ClassroomDB.getCurrentUser();
+  const isPrimaryAdmin = currentLoggedUser?.role === 'admin';
   const isCoAdminSession = currentLoggedUser?.role === 'co_admin';
+  const canManagePasswordForTarget = (target: User): boolean =>
+    isPrimaryAdmin &&
+    (target.role === 'co_admin' || target.role === 'student' || target.id === currentLoggedUser?.id);
 
   const allUsers = ClassroomDB.getAllUsers();
   const adminUsers = allUsers.filter((u) => u.role === 'admin');
@@ -1847,28 +1867,114 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
     setTimeout(() => setCopiedAllBatchSuccess(false), 3500);
   };
 
-  const toggleRevealPassword = (studentId: string) => {
-    setRevealedPasswords((prev) => ({
-      ...prev,
-      [studentId]: !prev[studentId],
-    }));
+  const toggleRevealPassword = async (targetUser: User) => {
+    if (!canManagePasswordForTarget(targetUser)) {
+      setToastMsg('🔒 Password ကြည့်ရှုခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်။');
+      setTimeout(() => setToastMsg(null), 3500);
+      return;
+    }
+
+    if (revealedPasswords[targetUser.id]) {
+      setRevealedPasswords((prev) => ({ ...prev, [targetUser.id]: false }));
+      return;
+    }
+
+    if (revealedPasswordValues[targetUser.id]) {
+      setRevealedPasswords((prev) => ({ ...prev, [targetUser.id]: true }));
+      return;
+    }
+
+    setRevealingPasswordIds((prev) => ({ ...prev, [targetUser.id]: true }));
+    try {
+      const res = await ClassroomDB.adminRevealUserPassword(targetUser.id);
+      if (res.success && res.password) {
+        setRevealedPasswordValues((prev) => ({ ...prev, [targetUser.id]: res.password! }));
+        setRevealedPasswords((prev) => ({ ...prev, [targetUser.id]: true }));
+      } else {
+        setToastMsg(`⚠️ ${res.error || 'Password ကြည့်ရှုရာတွင် အမှားဖြစ်ပေါ်ခဲ့ပါသည်။'}`);
+        setTimeout(() => setToastMsg(null), 4000);
+      }
+    } finally {
+      setRevealingPasswordIds((prev) => ({ ...prev, [targetUser.id]: false }));
+    }
   };
 
-  const handleSaveResetPassword = () => {
-    if (!resettingUser) return;
-    const res = ClassroomDB.adminUpdateStudentPassword(resettingUser.id, newUserPassword);
-    if (res.success) {
-      setToastMsg(
-        `✅ အသုံးပြုသူ "${resettingUser.name}" (@${resettingUser.username}) ၏ စကားဝှက်အသစ်ကို ပြောင်းလဲသိမ်းဆည်းပြီးပါပြီ။`
-      );
-      setResettingUser(null);
-      setNewUserPassword('');
-      onRefresh();
-      setTimeout(() => setToastMsg(null), 4000);
-    } else {
-      setErrorMsg(res.error || 'စကားဝှက် ပြောင်းလဲရာတွင် အမှားဖြစ်ပေါ်ခဲ့ပါသည်။');
-      setToastMsg(`⚠️ ${res.error || 'စကားဝှက် ပြောင်းလဲရာတွင် အမှားဖြစ်ပေါ်ခဲ့ပါသည်။'}`);
-      setTimeout(() => setToastMsg(null), 5000);
+  const handleCopyUserCredentialsForAdmin = async (
+    targetUser: User,
+    extra: { courseName?: string; gender?: string; toastText?: string }
+  ) => {
+    if (!canManagePasswordForTarget(targetUser)) {
+      setToastMsg('🔒 Password ပါဝင်သော Login Info Copy ကူးခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်။');
+      setTimeout(() => setToastMsg(null), 3500);
+      return;
+    }
+
+    let plainPwd = revealedPasswordValues[targetUser.id] || '';
+    if (!plainPwd) {
+      setRevealingPasswordIds((prev) => ({ ...prev, [targetUser.id]: true }));
+      try {
+        const res = await ClassroomDB.adminRevealUserPassword(targetUser.id);
+        if (res.success && res.password) {
+          plainPwd = res.password;
+          setRevealedPasswordValues((prev) => ({ ...prev, [targetUser.id]: res.password! }));
+        } else {
+          setToastMsg(`⚠️ ${res.error || 'Password ဖတ်ရှု၍ မရပါ။'}`);
+          setTimeout(() => setToastMsg(null), 4000);
+          return;
+        }
+      } finally {
+        setRevealingPasswordIds((prev) => ({ ...prev, [targetUser.id]: false }));
+      }
+    }
+
+    handleCopyCredentials({
+      name: targetUser.name,
+      username: targetUser.username,
+      password: plainPwd,
+      role: targetUser.role,
+      occupation: targetUser.title,
+      courseName: extra.courseName,
+      gender: extra.gender,
+      address: targetUser.address,
+      loginUrl: getOfficialLoginUrl(),
+    });
+    setToastMsg(
+      extra.toastText ||
+        `📋 "${targetUser.name}" (@${targetUser.username}) ၏ Login Link, Username နှင့် Password အချက်အလက်အားလုံး ကူးယူပြီးပါပြီ။`
+    );
+    setTimeout(() => setToastMsg(null), 3500);
+  };
+
+  const handleSaveResetPassword = async () => {
+    if (!resettingUser || !isPrimaryAdmin || isSavingResetPassword) return;
+    setResetPasswordError(null);
+    const trimmed = newUserPassword.trim();
+    if (trimmed.length < 4) {
+      setResetPasswordError('လျှို့ဝှက်နံပါတ်အသစ်သည် အနည်းဆုံး ၄ လုံး ရှိရပါမည်။');
+      return;
+    }
+
+    setIsSavingResetPassword(true);
+    try {
+      const res = await ClassroomDB.adminUpdateStudentPasswordVerified(resettingUser.id, trimmed);
+      if (res.success) {
+        setRevealedPasswordValues((prev) => ({ ...prev, [resettingUser.id]: trimmed }));
+        setToastMsg(
+          `✅ အသုံးပြုသူ "${resettingUser.name}" (@${resettingUser.username}) ၏ စကားဝှက်အသစ်ကို Supabase တွင် အောင်မြင်စွာ သိမ်းဆည်းပြီးပါပြီ။`
+        );
+        setResettingUser(null);
+        setNewUserPassword('');
+        setResetPasswordError(null);
+        onRefresh();
+        setTimeout(() => setToastMsg(null), 4500);
+      } else {
+        const errText = res.error || 'Supabase တွင် စကားဝှက် ပြောင်းလဲရာတွင် အမှားဖြစ်ပေါ်ခဲ့ပါသည်။';
+        setResetPasswordError(errText);
+        setToastMsg(`⚠️ ${errText}`);
+        setTimeout(() => setToastMsg(null), 5000);
+      }
+    } finally {
+      setIsSavingResetPassword(false);
     }
   };
 
@@ -1920,9 +2026,10 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
       onSwitchToUniqueUsername?: () => void;
     }
   ) => {
-    const isProtectedAdmin = isCoAdminSession && existingUser.role === 'admin';
-    const isPwdRevealed = !isProtectedAdmin && Boolean(revealedPasswords[existingUser.id]);
-    const decryptedPassword = ClassroomDB.getDecryptedPassword(existingUser);
+    const canRevealExisting = canManagePasswordForTarget(existingUser);
+    const isPwdRevealed = canRevealExisting && Boolean(revealedPasswords[existingUser.id]);
+    const revealedExistingPwd = revealedPasswordValues[existingUser.id] || '••••••••';
+    const isRevealingExisting = Boolean(revealingPasswordIds[existingUser.id]);
     const enrolledCoursesForUser =
       existingUser.role === 'student'
         ? courses.filter((c) => c.enrolledStudentIds.includes(existingUser.id))
@@ -2013,43 +2120,35 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
 
           {/* Right: Password + Copy Login Info + Optional Switch Username */}
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {!isProtectedAdmin && (
+            {canRevealExisting ? (
               <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
                 <span className="text-[10px] text-slate-400 font-semibold">🔒 Pwd:</span>
                 <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                  {isPwdRevealed ? decryptedPassword : '••••••••'}
+                  {isRevealingExisting ? '...' : isPwdRevealed ? revealedExistingPwd : '••••••••'}
                 </span>
                 <button
                   type="button"
-                  onClick={() => toggleRevealPassword(existingUser.id)}
-                  className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-                  title={isPwdRevealed ? 'Hide Password' : 'Show Password'}
+                  disabled={isRevealingExisting}
+                  onClick={() => toggleRevealPassword(existingUser)}
+                  className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer disabled:opacity-50"
+                  title={isPwdRevealed ? 'Hide Password' : 'Show Password (Main Admin Only)'}
                 >
                   {isPwdRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
                 <button
                   type="button"
+                  disabled={isRevealingExisting}
                   onClick={() => {
                     const userCoursesLabel =
                       existingUser.role === 'student'
                         ? enrolledCoursesForUser.map((c) => c.code).join(', ')
                         : 'All Courses (Staff Access)';
-                    handleCopyCredentials({
-                      name: existingUser.name,
-                      username: existingUser.username,
-                      password: decryptedPassword,
-                      role: existingUser.role,
-                      occupation: existingUser.title,
+                    handleCopyUserCredentialsForAdmin(existingUser, {
                       courseName: userCoursesLabel || undefined,
-                      address: existingUser.address,
-                      loginUrl: getOfficialLoginUrl(),
+                      toastText: `📋 ရှိပြီးသားအကောင့် "${existingUser.name}" (@${existingUser.username}) ၏ Login Info နှင့် အတန်းစာရင်း (${userCoursesLabel || 'No course'}) ကို Copy ကူးယူပြီးပါပြီ!`,
                     });
-                    setToastMsg(
-                      `📋 ရှိပြီးသားအကောင့် "${existingUser.name}" (@${existingUser.username}) ၏ Login Info နှင့် အတန်းစာရင်း (${userCoursesLabel || 'No course'}) ကို Copy ကူးယူပြီးပါပြီ!`
-                    );
-                    setTimeout(() => setToastMsg(null), 4000);
                   }}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
                   title="ရှိပြီးသားအကောင့်၏ Login Info အပြည့်အစုံကို Copy ကူးမည်"
                 >
                   <Copy className="w-3 h-3" />
@@ -2064,15 +2163,45 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                   <Edit3 className="w-3 h-3" />
                   <span>Edit Info</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteUser(existingUser)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
-                  title="ဤအကောင့်ကို စနစ်မှ အပြီးတိုင်ဖျက်မည် (Delete Account)"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>ဖျက်မည်</span>
-                </button>
+                {existingUser.id !== currentLoggedUser?.id && existingUser.role !== 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteUser(existingUser)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                    title="ဤအကောင့်ကို စနစ်မှ အပြီးတိုင်ဖျက်မည် (Delete Account)"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>ဖျက်မည်</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                  🔒 Password: Admin Only
+                </span>
+                {(existingUser.role === 'student' || existingUser.id === currentLoggedUser?.id) && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingAccountUser(existingUser)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                    title="အကောင့်အချက်အလက် ပြင်ဆင်ရန်"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>Edit Info</span>
+                  </button>
+                )}
+                {isCoAdminSession && existingUser.role === 'student' && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteUser(existingUser)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                    title="ဤကျောင်းသားအကောင့်ကို စနစ်မှ အပြီးတိုင်ဖျက်မည်"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>ဖျက်မည်</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -3974,9 +4103,16 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
               ) : (
                 activePageUsers.slice(0, visibleLimit).map((user, index) => {
                   const isProtectedPrimaryAdmin = isCoAdminSession && user.role === 'admin';
-                  const isRevealed = !isProtectedPrimaryAdmin && revealedPasswords[user.id];
-                  const userPassword = ClassroomDB.getDecryptedPassword(user);
+                  const canManagePwd = canManagePasswordForTarget(user);
+                  const isRevealed = canManagePwd && Boolean(revealedPasswords[user.id]);
+                  const revealedPwdValue = revealedPasswordValues[user.id] || '••••••••';
+                  const isRevealingThis = Boolean(revealingPasswordIds[user.id]);
                   const pwdFingerprint = ClassroomDB.getPasswordFingerprint(user);
+                  const canDeleteThisRow =
+                    user.id !== currentLoggedUser?.id &&
+                    (isPrimaryAdmin
+                      ? user.role !== 'admin'
+                      : isCoAdminSession && user.role === 'student');
                   const normalizedGender = user.gender?.toLowerCase();
                   const enrolledCount =
                     user.role === 'student'
@@ -4118,56 +4254,67 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                             </span>
                           ) : (
                             <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 dark:bg-slate-900/90 px-2.5 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700">
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/70 px-1.5 py-0.5 rounded-md border border-emerald-200/70 dark:border-emerald-800/60"
-                                title={`Encrypted in DB & LocalStorage (${pwdFingerprint})`}
-                              >
-                                🔒 ENC
-                              </span>
-                              <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200 min-w-[64px]">
-                                {isRevealed ? userPassword : '••••••••'}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => toggleRevealPassword(user.id)}
-                                className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-pointer"
-                                title={isRevealed ? 'Hide Password' : 'Decrypt & Show Password'}
-                              >
-                                {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                              </button>
+                              {canManagePwd ? (
+                                <>
+                                  <span
+                                    className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/70 px-1.5 py-0.5 rounded-md border border-emerald-200/70 dark:border-emerald-800/60"
+                                    title={`Encrypted in DB & LocalStorage (${pwdFingerprint})`}
+                                  >
+                                    🔒 ENC
+                                  </span>
+                                  <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200 min-w-[64px]">
+                                    {isRevealingThis
+                                      ? 'Loading...'
+                                      : isRevealed
+                                      ? revealedPwdValue
+                                      : '••••••••'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={isRevealingThis}
+                                    onClick={() => toggleRevealPassword(user)}
+                                    className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-pointer disabled:opacity-50"
+                                    title={isRevealed ? 'Hide Password' : 'Decrypt & Show Password (Main Admin Only)'}
+                                  >
+                                    {isRevealed ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const userEnrolledCourses =
-                                    user.role === 'student'
-                                      ? courses
-                                          .filter((c) => c.enrolledStudentIds.includes(user.id))
-                                          .map((c) => c.code)
-                                          .join(', ')
-                                      : 'All Courses (Staff Access)';
-                                  handleCopyCredentials({
-                                    name: user.name,
-                                    username: user.username,
-                                    password: userPassword,
-                                    role: user.role,
-                                    occupation: user.title,
-                                    courseName: userEnrolledCourses || undefined,
-                                    gender: normalizedGender === 'female' ? 'Female (မ)' : 'Male (ကျား)',
-                                    address: user.address,
-                                    loginUrl: getOfficialLoginUrl(),
-                                  });
-                                  setToastMsg(
-                                    `📋 "${user.name}" (@${user.username}) ၏ Login Link, Username နှင့် Password အချက်အလက်အားလုံး ကူးယူပြီးပါပြီ။`
-                                  );
-                                  setTimeout(() => setToastMsg(null), 3000);
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/80 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold cursor-pointer"
-                                title="Copy Login Link, Name, Username & Password"
-                              >
-                                <Copy className="w-3 h-3" />
-                                <span>Copy</span>
-                              </button>
+                                  <button
+                                    type="button"
+                                    disabled={isRevealingThis}
+                                    onClick={() => {
+                                      const userEnrolledCourses =
+                                        user.role === 'student'
+                                          ? courses
+                                              .filter((c) => c.enrolledStudentIds.includes(user.id))
+                                              .map((c) => c.code)
+                                              .join(', ')
+                                          : 'All Courses (Staff Access)';
+                                      handleCopyUserCredentialsForAdmin(user, {
+                                        courseName: userEnrolledCourses || undefined,
+                                        gender:
+                                          normalizedGender === 'female' ? 'Female (မ)' : 'Male (ကျား)',
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/80 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                    title="Copy Login Link, Name, Username & Password"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700"
+                                  title="Password ကြည့်ရှု/ပြင်ဆင်ခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်"
+                                >
+                                  🔒 Password: Admin Only
+                                </span>
+                              )}
 
                               {user.role === 'student' && (
                                 <button
@@ -4188,30 +4335,33 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                                   type="button"
                                   onClick={() => setEditingAccountUser(user)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60 text-[11px] font-bold cursor-pointer"
-                                  title="အကောင့်အချက်အလက် (အမည်၊ Username၊ Email၊ ဖုန်း၊ အလုပ်အကိုင်၊ လိပ်စာ၊ Password၊ အတန်းများ) ပြင်ဆင်ရန်"
+                                  title="အကောင့်အချက်အလက် ပြင်ဆင်ရန်"
                                 >
                                   <Edit3 className="w-3 h-3" />
                                   <span>Edit</span>
                                 </button>
                               )}
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setResettingUser(user);
-                                  setNewUserPassword(userPassword);
-                                  setShowResetPassword(true);
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/70 hover:bg-amber-100 text-amber-700 dark:text-amber-300 text-[11px] font-bold cursor-pointer"
-                                title="Reset Password"
-                              >
-                                <KeyRound className="w-3 h-3" />
-                                <span>Reset</span>
-                              </button>
+                              {canManagePwd && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResettingUser(user);
+                                    setNewUserPassword('');
+                                    setResetPasswordError(null);
+                                    setShowResetPassword(true);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/70 hover:bg-amber-100 text-amber-700 dark:text-amber-300 text-[11px] font-bold cursor-pointer"
+                                  title="Reset Password (Main Admin Only)"
+                                >
+                                  <KeyRound className="w-3 h-3" />
+                                  <span>Reset</span>
+                                </button>
+                              )}
                             </div>
                           )}
 
-                          {!isProtectedPrimaryAdmin && (
+                          {canDeleteThisRow && (
                             <button
                               type="button"
                               onClick={() => handleDeleteUser(user)}
@@ -4362,26 +4512,52 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
             </div>
           </div>
 
-          {/* Admin Reset Password Modal Dialog */}
-          {resettingUser && (
+          {/* Admin Reset Password Modal Dialog (STRICTLY PRIMARY ADMIN ONLY) */}
+          {resettingUser && isPrimaryAdmin && (
             <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-20">
               <div className="bg-white dark:bg-slate-850 rounded-2xl p-5 border border-slate-200 dark:border-slate-700 shadow-2xl max-w-sm w-full space-y-3 text-xs">
-                <div className="flex items-center gap-2 text-slate-900 dark:text-white font-bold text-sm">
-                  <Lock className="w-4 h-4 text-amber-600" />
-                  <span>စကားဝှက် အသစ် သတ်မှတ်ခြင်း</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-slate-900 dark:text-white font-bold text-sm">
+                    <Lock className="w-4 h-4 text-amber-600" />
+                    <span>စကားဝှက် အသစ် သတ်မှတ်ခြင်း</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+                      let pass = '';
+                      for (let i = 0; i < 8; i++) {
+                        pass += chars.charAt(Math.floor(Math.random() * chars.length));
+                      }
+                      setNewUserPassword(pass);
+                      setShowResetPassword(true);
+                    }}
+                    className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-0.5 cursor-pointer font-bold"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Auto</span>
+                  </button>
                 </div>
                 <p className="text-slate-600 dark:text-slate-300">
                   အသုံးပြုသူ <strong>{resettingUser.name}</strong> (@{resettingUser.username}) အတွက်
                   စကားဝှက်အသစ် ရိုက်ထည့်ပေးပါ:
                 </p>
 
+                {resetPasswordError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200 flex items-start gap-1.5 text-[11px]">
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{resetPasswordError}</span>
+                  </div>
+                )}
+
                 <div className="relative">
                   <input
                     type={showResetPassword ? 'text' : 'password'}
                     value={newUserPassword}
                     onChange={(e) => setNewUserPassword(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white"
-                    placeholder="New password (min 4 chars)"
+                    className="w-full px-3 pr-9 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white"
+                    placeholder="Password အသစ် ရိုက်ထည့်ပါ (min 4 chars)"
+                    autoComplete="new-password"
                     autoFocus
                   />
                   <button
@@ -4396,17 +4572,23 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                 <div className="flex items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setResettingUser(null)}
-                    className="px-3 py-1.5 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                    disabled={isSavingResetPassword}
+                    onClick={() => {
+                      setResettingUser(null);
+                      setResetPasswordError(null);
+                    }}
+                    className="px-3 py-1.5 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="button"
+                    disabled={isSavingResetPassword}
                     onClick={handleSaveResetPassword}
-                    className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold cursor-pointer shadow-xs"
+                    className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold cursor-pointer shadow-xs disabled:opacity-50 inline-flex items-center gap-1.5"
                   >
-                    Save Password
+                    {isSavingResetPassword && <RefreshCw className="w-3 h-3 animate-spin" />}
+                    <span>{isSavingResetPassword ? 'Saving...' : 'Save Password'}</span>
                   </button>
                 </div>
               </div>
@@ -4881,9 +5063,19 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
           onClose={() => setEditingAccountUser(null)}
           onSuccess={(updatedUser) => {
             setEditingAccountUser(null);
+            setRevealedPasswordValues((prev) => {
+              const next = { ...prev };
+              delete next[updatedUser.id];
+              return next;
+            });
+            setRevealedPasswords((prev) => {
+              const next = { ...prev };
+              delete next[updatedUser.id];
+              return next;
+            });
             onRefresh();
             setToastMsg(
-              `✅ "${updatedUser.name}" (@${updatedUser.username}) ၏ အကောင့်အချက်အလက်များကို အောင်မြင်စွာ ပြင်ဆင်သိမ်းဆည်းပြီးပါပြီ!`
+              `✅ "${updatedUser.name}" (@${updatedUser.username}) ၏ အကောင့်အချက်အလက်များကို Supabase တွင် အောင်မြင်စွာ သိမ်းဆည်းပြီးပါပြီ!`
             );
             setTimeout(() => setToastMsg(null), 5000);
           }}

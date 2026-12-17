@@ -56,6 +56,8 @@ import {
   encryptPassword,
   verifyPassword,
   isEncryptedPassword,
+  isMaskedPasswordPlaceholder,
+  decryptPasswordForVerifiedAdmin,
   getDefaultPasswordForRole,
   getEncryptedHashFingerprint,
   computeSessionIntegritySeal,
@@ -2002,10 +2004,129 @@ export class ClassroomDB {
   }
 
   /**
-   * Phase 4 Security: Client-side password decryption is disabled so passwords can never be inspected in DevTools.
+   * Phase 4 Security: Synchronous client-side password decryption remains disabled
+   * so legacy UI callers can never leak passwords or overwrite real passwords with bullets.
    */
   static getDecryptedPassword(_user: User): string {
     return '••••••••';
+  }
+
+  /**
+   * Strictly verifies that the current logged-in session belongs to a genuine Primary Admin
+   * (role === 'admin' AND valid HMAC session integrity seal AND matches authoritative user directory).
+   */
+  private static isVerifiedPrimaryAdmin(actor: User | null): boolean {
+    if (!actor || actor.role !== 'admin') return false;
+    const storedSeal =
+      this.getItem<string | null>(STORAGE_KEYS.SESSION_SEAL, null) ||
+      (typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.SESSION_SEAL) : null);
+    const sealValid =
+      Boolean(storedSeal) &&
+      (verifySessionIntegritySeal(actor.id, actor.role, actor.username, storedSeal) ||
+        verifySessionIntegritySeal(
+          actor.id,
+          actor.role,
+          (actor.username || '').trim().toLowerCase(),
+          storedSeal
+        ));
+    if (!sealValid) return false;
+    const dirRecord = this.getAllUsers().find((u) => u.id === actor.id);
+    return !dirRecord || dirRecord.role === 'admin';
+  }
+
+  /**
+   * Primary Admin-ONLY on-demand password reveal for Co-Admin, Student, or own Admin accounts.
+   * - Co-Admins and Students are strictly rejected.
+   * - Prefers server-side decryption via `classroom-admin` Edge Function (`reveal_password`).
+   * - Falls back to in-memory decryption of the latest Supabase ciphertext ONLY if Edge Function is not yet deployed.
+   * - Plaintext password is NEVER persisted to localStorage.
+   */
+  static async adminRevealUserPassword(
+    targetUserId: string
+  ): Promise<{ success: boolean; password?: string; error?: string }> {
+    const actor = this.getCurrentUser();
+    if (!this.isVerifiedPrimaryAdmin(actor)) {
+      return {
+        success: false,
+        error: 'ခွင့်ပြုချက် မရှိပါ: Password ကြည့်ရှုခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်။',
+      };
+    }
+
+    const users = this.getAllUsers();
+    const targetUser = users.find((u) => u.id === targetUserId);
+    if (targetUser && targetUser.role === 'admin' && targetUser.id !== actor!.id) {
+      return {
+        success: false,
+        error: 'ခွင့်ပြုချက် မရှိပါ: အခြား Main Admin အကောင့်၏ Password ကို ကြည့်ရှုခွင့်မရှိပါ။',
+      };
+    }
+
+    const cloudRes = await SupabaseService.adminRevealUserPasswordFromCloud(targetUserId);
+
+    // Server-side Edge Function succeeded directly
+    if (cloudRes.success && cloudRes.password) {
+      if (targetUser) {
+        this.recordAuditLog({
+          actor: actor!,
+          category: 'security',
+          actionCode: 'PASSWORD_REVEALED',
+          actionLabel: 'Admin မှ အကောင့် Password ကြည့်ရှုခြင်း (Admin Password Reveal)',
+          severity: 'info',
+          targetType: 'user',
+          targetId: targetUser.id,
+          targetName: `${targetUser.name} (@${targetUser.username})`,
+          summary: `Main Admin "${actor!.name}" သည် "${targetUser.name}" (@${targetUser.username} · ${targetUser.role}) ၏ Password ကို ကြည့်ရှုခဲ့ပါသည်။`,
+        });
+      }
+      return { success: true, password: cloudRes.password };
+    }
+
+    // If Edge Function is live and explicitly denied permission, do NOT fall back!
+    if (!cloudRes.edgeFunctionUnavailable) {
+      return {
+        success: false,
+        error: cloudRes.error || 'Password ကြည့်ရှုရာတွင် ခွင့်ပြုချက် မရှိပါ။',
+      };
+    }
+
+    // Edge Function not yet deployed: decrypt fresh cloud ciphertext (or local record) strictly in memory
+    const targetRole: UserRole = cloudRes.role || targetUser?.role || 'student';
+    if (targetRole === 'admin' && targetUserId !== actor!.id) {
+      return {
+        success: false,
+        error: 'ခွင့်ပြုချက် မရှိပါ: အခြား Main Admin အကောင့်၏ Password ကို ကြည့်ရှုခွင့်မရှိပါ။',
+      };
+    }
+
+    const encryptedSource =
+      (cloudRes.encryptedPassword && !isMaskedPasswordPlaceholder(cloudRes.encryptedPassword)
+        ? cloudRes.encryptedPassword
+        : '') ||
+      (targetUser ? this.resolveStoredEncryptedPasswordForUser(targetUser) : '');
+
+    const plainPassword = decryptPasswordForVerifiedAdmin(encryptedSource, targetRole);
+    if (!plainPassword || isMaskedPasswordPlaceholder(plainPassword)) {
+      return {
+        success: false,
+        error: 'ဤအကောင့်၏ Password ကို ဖတ်ရှု၍ မရပါ။ Password အသစ်ပြန်လည်သတ်မှတ်ပေးပါ။',
+      };
+    }
+
+    if (targetUser) {
+      this.recordAuditLog({
+        actor: actor!,
+        category: 'security',
+        actionCode: 'PASSWORD_REVEALED',
+        actionLabel: 'Admin မှ အကောင့် Password ကြည့်ရှုခြင်း (Admin Password Reveal)',
+        severity: 'info',
+        targetType: 'user',
+        targetId: targetUser.id,
+        targetName: `${targetUser.name} (@${targetUser.username})`,
+        summary: `Main Admin "${actor!.name}" သည် "${targetUser.name}" (@${targetUser.username} · ${targetUser.role}) ၏ Password ကို ကြည့်ရှုခဲ့ပါသည်။`,
+      });
+    }
+
+    return { success: true, password: plainPassword };
   }
 
   /**
@@ -2842,10 +2963,10 @@ export class ClassroomDB {
   }
 
   /**
-   * Update Account Information (Admin & Co-Admin can edit their own account info + student account info;
-   * Primary Admin can also edit Co-Admin account info).
+   * Internal preparation & validation shared by `updateUserAccountInfo` and `updateUserAccountInfoVerified`.
+   * Enforces strict Primary Admin-only password editing and prevents UI bullet-mask corruption.
    */
-  static updateUserAccountInfo(
+  private static prepareUserAccountUpdate(
     targetUserId: string,
     updates: {
       name: string;
@@ -2858,7 +2979,19 @@ export class ClassroomDB {
       newPassword?: string;
       enrolledCourseIds?: string[];
     }
-  ): { success: boolean; user?: User; error?: string } {
+  ): {
+    success: boolean;
+    error?: string;
+    actor?: User;
+    targetUser?: User;
+    targetIdx?: number;
+    users?: User[];
+    updatedUser?: User;
+    didChangePassword?: boolean;
+    cleanNewPwd?: string;
+    changedCourses?: Course[];
+    updatedCourses?: Course[];
+  } {
     const actor = this.getCurrentUser();
     if (!actor || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
       return {
@@ -2874,8 +3007,9 @@ export class ClassroomDB {
     }
 
     const targetUser = users[targetIdx];
+    const isEditingSelf = actor.id === targetUserId;
 
-    // Permission check: Co-Admin can edit their own account OR any student account, but cannot edit Primary Admin
+    // Permission check: Co-Admin can edit their own account OR student non-password fields, never Admin or other Co-Admins
     if (actor.role === 'co_admin') {
       if (targetUser.role === 'admin') {
         return {
@@ -2883,10 +3017,35 @@ export class ClassroomDB {
           error: 'ခွင့်ပြုချက် မရှိပါ: Main Admin အကောင့်၏ အချက်အလက်များကို Co-Admin မှ ပြင်ဆင်ခွင့်မရှိပါ။',
         };
       }
-      if (targetUser.role === 'co_admin' && targetUser.id !== actor.id) {
+      if (targetUser.role === 'co_admin' && !isEditingSelf) {
         return {
           success: false,
           error: 'ခွင့်ပြုချက် မရှိပါ: Co-Admin သည် မိမိ၏ အကောင့်နှင့် ကျောင်းသားအကောင့်များကိုသာ ပြင်ဆင်နိုင်ပါသည်။',
+        };
+      }
+    }
+
+    const rawNewPwd = (updates.newPassword || '').trim();
+    const hasRealNewPassword = Boolean(rawNewPwd && !isMaskedPasswordPlaceholder(rawNewPwd));
+
+    // STRICT PASSWORD POLICY: Only Verified Primary Admin can edit Co-Admin or Student passwords!
+    if (hasRealNewPassword) {
+      if (!isEditingSelf && !this.isVerifiedPrimaryAdmin(actor)) {
+        return {
+          success: false,
+          error: 'ခွင့်ပြုချက် မရှိပါ: Password ပြင်ဆင်ခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်။',
+        };
+      }
+      if (targetUser.role === 'admin' && !isEditingSelf) {
+        return {
+          success: false,
+          error: 'ခွင့်ပြုချက် မရှိပါ: အခြား Main Admin အကောင့်၏ Password ကို ပြင်ဆင်ခွင့်မရှိပါ။',
+        };
+      }
+      if (rawNewPwd.length < 4) {
+        return {
+          success: false,
+          error: 'Password အသစ်သည် အနည်းဆုံး စာလုံး (၄) လုံး ရှိရပါမည်။',
         };
       }
     }
@@ -2931,28 +3090,19 @@ export class ClassroomDB {
     let nextPwdChangedAt = targetUser.passwordChangedAt;
     let nextMustChangePwd = Boolean(targetUser.mustChangePassword);
     let didChangePassword = false;
-    if (updates.newPassword !== undefined && updates.newPassword.trim() !== '') {
-      const cleanNewPwd = updates.newPassword.trim();
-      if (cleanNewPwd.length < 4) {
-        return {
-          success: false,
-          error: 'Password အသစ်သည် အနည်းဆုံး စာလုံး (၄) လုံး ရှိရပါမည်။',
-        };
-      }
-      const currentDecrypted = this.getDecryptedPassword(targetUser);
-      resolvedEncryptedPassword = encryptPassword(cleanNewPwd, targetUser.role, targetUser.id);
-      if (cleanNewPwd !== currentDecrypted || !targetUser.passwordChangedAt) {
-        didChangePassword = true;
-        nextPwdChangedAt = new Date().toLocaleString('en-US', {
-          month: 'short',
-          day: 'numeric',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        });
-        nextMustChangePwd = false;
-      }
+
+    if (hasRealNewPassword) {
+      resolvedEncryptedPassword = encryptPassword(rawNewPwd, targetUser.role, targetUser.id);
+      didChangePassword = true;
+      nextPwdChangedAt = new Date().toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      nextMustChangePwd = false;
     }
 
     const updatedUser: User = {
@@ -2971,30 +3121,77 @@ export class ClassroomDB {
       avatar: targetUser.role !== 'admin' ? '' : targetUser.avatar,
     };
 
-    if (didChangePassword && resolvedEncryptedPassword && nextPwdChangedAt) {
-      this.recordPasswordInLedger(updatedUser, resolvedEncryptedPassword, nextPwdChangedAt);
+    const changedCourses: Course[] = [];
+    let updatedCourses: Course[] | undefined;
+    if (targetUser.role === 'student' && Array.isArray(updates.enrolledCourseIds)) {
+      const desiredSet = new Set(updates.enrolledCourseIds);
+      const courses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
+      updatedCourses = courses.map((course) => {
+        const currentlyEnrolled = course.enrolledStudentIds.includes(targetUserId);
+        const shouldBeEnrolled = desiredSet.has(course.id);
+        if (currentlyEnrolled === shouldBeEnrolled) return course;
+
+        const nextEnrolledIds = shouldBeEnrolled
+          ? Array.from(new Set([...course.enrolledStudentIds, targetUserId]))
+          : course.enrolledStudentIds.filter((id) => id !== targetUserId);
+        const nextCourse: Course = {
+          ...course,
+          enrolledStudentIds: nextEnrolledIds,
+        };
+        changedCourses.push(nextCourse);
+        return nextCourse;
+      });
+    }
+
+    return {
+      success: true,
+      actor,
+      targetUser,
+      targetIdx,
+      users,
+      updatedUser,
+      didChangePassword,
+      cleanNewPwd: hasRealNewPassword ? rawNewPwd : undefined,
+      changedCourses,
+      updatedCourses,
+    };
+  }
+
+  private static commitPreparedUserAccountUpdate(
+    prepared: NonNullable<ReturnType<typeof ClassroomDB.prepareUserAccountUpdate>>
+  ): void {
+    const actor = prepared.actor!;
+    const targetUser = prepared.targetUser!;
+    const targetIdx = prepared.targetIdx!;
+    const users = prepared.users!;
+    const updatedUser = prepared.updatedUser!;
+
+    if (prepared.didChangePassword && updatedUser.password && updatedUser.passwordChangedAt) {
+      this.recordPasswordInLedger(updatedUser, updatedUser.password, updatedUser.passwordChangedAt);
     }
 
     users[targetIdx] = updatedUser;
     this.setItem(STORAGE_KEYS.USERS, users);
+    this.markLocalWrite(updatedUser.id);
 
     // Update current logged-in session if editing own profile
-    if (actor.id === targetUserId) {
+    if (actor.id === updatedUser.id) {
       this.setCurrentUser(updatedUser);
     }
 
     // Propagate updated Name to authored Posts, Comments, and Submissions if name changed
-    if (targetUser.name !== cleanName) {
+    if (targetUser.name !== updatedUser.name) {
       const posts = this.getItem<CoursePost[]>(STORAGE_KEYS.POSTS, INITIAL_POSTS);
       let postsChanged = false;
       const updatedPosts = posts.map((post) => {
         let postModified = false;
-        const nextPostAuthorName = post.authorId === targetUserId ? cleanName : post.authorName;
+        const nextPostAuthorName =
+          post.authorId === updatedUser.id ? updatedUser.name : post.authorName;
         if (nextPostAuthorName !== post.authorName) postModified = true;
         const nextComments = post.comments.map((cm) => {
-          if (cm.authorId === targetUserId && cm.authorName !== cleanName) {
+          if (cm.authorId === updatedUser.id && cm.authorName !== updatedUser.name) {
             postModified = true;
-            return { ...cm, authorName: cleanName };
+            return { ...cm, authorName: updatedUser.name };
           }
           return cm;
         });
@@ -3018,9 +3215,9 @@ export class ClassroomDB {
       );
       let subsChanged = false;
       const updatedSubs = submissions.map((sub) => {
-        if (sub.studentId === targetUserId && sub.studentName !== cleanName) {
+        if (sub.studentId === updatedUser.id && sub.studentName !== updatedUser.name) {
           subsChanged = true;
-          return { ...sub, studentName: cleanName };
+          return { ...sub, studentName: updatedUser.name };
         }
         return sub;
       });
@@ -3029,66 +3226,120 @@ export class ClassroomDB {
       }
     }
 
-    // Update student course enrollments if provided
-    if (targetUser.role === 'student' && Array.isArray(updates.enrolledCourseIds)) {
-      const desiredSet = new Set(updates.enrolledCourseIds);
-      const courses = this.getItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
-      const changedCourses: Course[] = [];
-      const updatedCourses = courses.map((course) => {
-        const currentlyEnrolled = course.enrolledStudentIds.includes(targetUserId);
-        const shouldBeEnrolled = desiredSet.has(course.id);
-        if (currentlyEnrolled === shouldBeEnrolled) return course;
-
-        const nextEnrolledIds = shouldBeEnrolled
-          ? Array.from(new Set([...course.enrolledStudentIds, targetUserId]))
-          : course.enrolledStudentIds.filter((id) => id !== targetUserId);
-        const nextCourse: Course = {
-          ...course,
-          enrolledStudentIds: nextEnrolledIds,
-        };
-        changedCourses.push(nextCourse);
-        this.markLocalWrite(nextCourse.id);
-        return nextCourse;
-      });
-
-      if (changedCourses.length > 0) {
-        this.setItem(STORAGE_KEYS.COURSES, updatedCourses);
-        changedCourses.forEach((c) => {
-          try {
-            SupabaseService.upsertCourse(c).catch(() => {});
-          } catch {
-            // ignore
-          }
-        });
-      }
-    }
-
-    this.markLocalWrite(updatedUser.id);
-    try {
-      SupabaseService.upsertProfile(updatedUser, true).catch(() => {});
-    } catch {
-      // ignore
+    if (prepared.updatedCourses && prepared.changedCourses && prepared.changedCourses.length > 0) {
+      prepared.changedCourses.forEach((c) => this.markLocalWrite(c.id));
+      this.setItem(STORAGE_KEYS.COURSES, prepared.updatedCourses);
     }
 
     this.recordAuditLog({
       actor,
-      category: 'user',
-      actionCode: 'USER_PROFILE_UPDATED',
+      category: prepared.didChangePassword ? 'security' : 'user',
+      actionCode: prepared.didChangePassword ? 'USER_PROFILE_AND_PASSWORD_UPDATED' : 'USER_PROFILE_UPDATED',
       actionLabel:
-        actor.id === targetUserId
+        actor.id === updatedUser.id
           ? 'မိမိအကောင့် အချက်အလက် ပြင်ဆင်ခြင်း (Self Profile Updated)'
           : 'အကောင့် အချက်အလက် ပြင်ဆင်ခြင်း (User Account Info Edited)',
-      severity: 'info',
+      severity: prepared.didChangePassword ? 'warning' : 'info',
       targetType: 'user',
       targetId: updatedUser.id,
       targetName: `${updatedUser.name} (@${updatedUser.username})`,
-      summary: `${actor.name} သည် "${updatedUser.name}" (@${updatedUser.username} · ${updatedUser.role}) ၏ အကောင့်အချက်အလက်များကို ပြင်ဆင်သိမ်းဆည်းခဲ့ပါသည်။`,
+      summary: `${actor.name} သည် "${updatedUser.name}" (@${updatedUser.username} · ${updatedUser.role}) ၏ အကောင့်အချက်အလက်${
+        prepared.didChangePassword ? ' နှင့် Password' : ''
+      } များကို ပြင်ဆင်သိမ်းဆည်းခဲ့ပါသည်။`,
       details: `Email: ${updatedUser.email} | Phone: ${updatedUser.phone || '—'} | Title: ${
         updatedUser.title || '—'
-      } | Gender: ${updatedUser.gender || '—'} | Address: ${updatedUser.address || '—'}`,
+      } | Gender: ${updatedUser.gender || '—'} | Address: ${updatedUser.address || '—'}${
+        prepared.didChangePassword ? ' | Password: Updated (ENC_V1)' : ''
+      }`,
     });
 
-    return { success: true, user: updatedUser };
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('classroom-realtime-sync'));
+    }
+  }
+
+  /**
+   * Verified Async Account Update:
+   * Awaits Supabase confirmation (`classroom-admin` Edge Function -> direct SQL fallback) BEFORE reporting success,
+   * so edits and password changes genuinely persist to Supabase and errors are surfaced clearly.
+   */
+  static async updateUserAccountInfoVerified(
+    targetUserId: string,
+    updates: {
+      name: string;
+      username: string;
+      email: string;
+      phone?: string;
+      title?: string;
+      gender?: 'male' | 'female' | 'other';
+      address?: string;
+      newPassword?: string;
+      enrolledCourseIds?: string[];
+    }
+  ): Promise<{ success: boolean; user?: User; error?: string }> {
+    const prepared = this.prepareUserAccountUpdate(targetUserId, updates);
+    if (!prepared.success || !prepared.updatedUser) {
+      return { success: false, error: prepared.error };
+    }
+
+    const cloudRes = await SupabaseService.adminUpdateUserAccountInCloud({
+      targetUserId,
+      updates: {
+        ...updates,
+        newPassword: prepared.cleanNewPwd,
+      },
+      updatedUser: prepared.updatedUser,
+      changedCourses: prepared.changedCourses || [],
+    });
+
+    if (!cloudRes.success) {
+      return {
+        success: false,
+        error:
+          cloudRes.error ||
+          'Supabase Database သို့ သိမ်းဆည်းရာတွင် မအောင်မြင်ပါ။ ကျေးဇူးပြု၍ ထပ်မံကြိုးစားပါ။',
+      };
+    }
+
+    this.commitPreparedUserAccountUpdate(prepared);
+    return { success: true, user: prepared.updatedUser };
+  }
+
+  /**
+   * Backward-compatible synchronous wrapper (prefer `updateUserAccountInfoVerified` in UI forms).
+   */
+  static updateUserAccountInfo(
+    targetUserId: string,
+    updates: {
+      name: string;
+      username: string;
+      email: string;
+      phone?: string;
+      title?: string;
+      gender?: 'male' | 'female' | 'other';
+      address?: string;
+      newPassword?: string;
+      enrolledCourseIds?: string[];
+    }
+  ): { success: boolean; user?: User; error?: string } {
+    const prepared = this.prepareUserAccountUpdate(targetUserId, updates);
+    if (!prepared.success || !prepared.updatedUser) {
+      return { success: false, error: prepared.error };
+    }
+
+    this.commitPreparedUserAccountUpdate(prepared);
+
+    SupabaseService.adminUpdateUserAccountInCloud({
+      targetUserId,
+      updates: {
+        ...updates,
+        newPassword: prepared.cleanNewPwd,
+      },
+      updatedUser: prepared.updatedUser,
+      changedCourses: prepared.changedCourses || [],
+    }).catch(() => {});
+
+    return { success: true, user: prepared.updatedUser };
   }
 
   static acceptAcademyRules(userId: string): User | null {
@@ -3310,13 +3561,20 @@ export class ClassroomDB {
     return { success: true, user: users[userIndex] };
   }
 
-  static adminUpdateStudentPassword(
+  /**
+   * Verified Async Primary Admin-ONLY password reset.
+   * Strictly rejects Co-Admin and Student callers, guards against bullet masks, and awaits Supabase persistence.
+   */
+  static async adminUpdateStudentPasswordVerified(
     studentId: string,
     newPassword: string
-  ): { success: boolean; error?: string } {
+  ): Promise<{ success: boolean; error?: string }> {
     const currentLogged = this.getCurrentUser();
-    if (!currentLogged || (currentLogged.role !== 'admin' && currentLogged.role !== 'co_admin')) {
-      return { success: false, error: 'ခွင့်ပြုချက် မရှိပါ (Admin သို့မဟုတ် Co-Admin သာ ပြောင်းလဲခွင့်ရှိပါသည်)။' };
+    if (!this.isVerifiedPrimaryAdmin(currentLogged)) {
+      return {
+        success: false,
+        error: 'ခွင့်ပြုချက် မရှိပါ: Password ပြင်ဆင်ခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်။',
+      };
     }
 
     const users = this.getAllUsers();
@@ -3325,16 +3583,148 @@ export class ClassroomDB {
       return { success: false, error: 'အကောင့် မတွေ့ရှိပါ။' };
     }
 
-    // Prevent Co-Admin from resetting Primary Admin password
-    if (currentLogged.role === 'co_admin' && users[userIndex].role === 'admin') {
-      return { success: false, error: 'ခွင့်ပြုချက် မရှိပါ: Main Admin ၏ စကားဝှက်ကို Co-Admin မှ ပြောင်းလဲခွင့်မရှိပါ။' };
+    if (users[userIndex].role === 'admin' && users[userIndex].id !== currentLogged!.id) {
+      return {
+        success: false,
+        error: 'ခွင့်ပြုချက် မရှိပါ: အခြား Main Admin ၏ စကားဝှက်ကို ပြောင်းလဲခွင့်မရှိပါ။',
+      };
     }
 
-    if (!newPassword || newPassword.trim().length < 4) {
-      return { success: false, error: 'လျှို့ဝှက်နံပါတ်သည် အနည်းဆုံး ၄ လုံး ရှိရပါမည်။' };
+    const cleanNew = (newPassword || '').trim();
+    if (!cleanNew || cleanNew.length < 4 || isMaskedPasswordPlaceholder(cleanNew)) {
+      return {
+        success: false,
+        error: 'လျှို့ဝှက်နံပါတ်အသစ်သည် အနည်းဆုံး ၄ လုံး ရှိရပါမည် (•••• ကို မသုံးပါနှင့်)။',
+      };
     }
 
-    const cleanNew = newPassword.trim();
+    const changedStamp = new Date().toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const encryptedNewPwd = encryptPassword(
+      cleanNew,
+      users[userIndex].role,
+      users[userIndex].id
+    );
+
+    const updatedTarget: User = {
+      ...users[userIndex],
+      password: encryptedNewPwd,
+      mustChangePassword: false,
+      passwordChangedAt: changedStamp,
+    };
+
+    const cloudRes = await SupabaseService.adminResetPasswordInCloud(
+      studentId,
+      cleanNew,
+      updatedTarget
+    );
+    if (!cloudRes.success) {
+      return {
+        success: false,
+        error:
+          cloudRes.error ||
+          'Supabase Database တွင် Password အသစ် သိမ်းဆည်းမှု မအောင်မြင်ပါ။',
+      };
+    }
+
+    const targetUName = (users[userIndex].username || '').trim().replace(/^@+/, '').toLowerCase();
+    const targetEmail = (users[userIndex].email || '').trim().toLowerCase();
+    users.forEach((u, idx) => {
+      const uName = (u.username || '').trim().replace(/^@+/, '').toLowerCase();
+      const uEmail = (u.email || '').trim().toLowerCase();
+      if (
+        u.id === studentId ||
+        (targetUName && targetUName !== 'user' && uName === targetUName) ||
+        (targetEmail && uEmail === targetEmail)
+      ) {
+        users[idx] = {
+          ...u,
+          password: encryptPassword(cleanNew, u.role, u.id),
+          mustChangePassword: false,
+          passwordChangedAt: changedStamp,
+        };
+      }
+    });
+
+    this.recordPasswordInLedger(users[userIndex], encryptedNewPwd, changedStamp);
+    this.markLocalWrite(studentId);
+    this.setItem(STORAGE_KEYS.USERS, users);
+
+    if (currentLogged && currentLogged.id === studentId) {
+      this.setCurrentUser({
+        ...currentLogged,
+        password: encryptedNewPwd,
+        mustChangePassword: false,
+        passwordChangedAt: changedStamp,
+      });
+    }
+
+    const targetUser = users[userIndex];
+    this.recordAuditLog({
+      actor: currentLogged!,
+      category: 'security',
+      actionCode: 'PASSWORD_RESET',
+      actionLabel: 'အကောင့် စကားဝှက် ပြန်လည်သတ်မှတ်ပေးခြင်း (Password Reset)',
+      severity: 'warning',
+      targetType: 'user',
+      targetId: targetUser.id,
+      targetName: `${targetUser.name} (@${targetUser.username})`,
+      summary: `${
+        targetUser.role === 'student' ? 'ကျောင်းသား' : targetUser.role.toUpperCase()
+      } "${targetUser.name}" (@${targetUser.username}) ၏ Password အသစ်ကို Main Admin မှ ပြောင်းလဲသိမ်းဆည်းပေးခဲ့ပါသည်။`,
+      details: `Target Role: ${targetUser.role.toUpperCase()} | Encryption: ENC_V1 (${getEncryptedHashFingerprint(
+        targetUser.password,
+        targetUser.role,
+        targetUser.id
+      )})`,
+    });
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('classroom-realtime-sync'));
+    }
+
+    return { success: true };
+  }
+
+  static adminUpdateStudentPassword(
+    studentId: string,
+    newPassword: string
+  ): { success: boolean; error?: string } {
+    const currentLogged = this.getCurrentUser();
+    if (!this.isVerifiedPrimaryAdmin(currentLogged)) {
+      return {
+        success: false,
+        error: 'ခွင့်ပြုချက် မရှိပါ: Password ပြင်ဆင်ခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်။',
+      };
+    }
+
+    const users = this.getAllUsers();
+    const userIndex = users.findIndex((u) => u.id === studentId);
+    if (userIndex === -1) {
+      return { success: false, error: 'အကောင့် မတွေ့ရှိပါ။' };
+    }
+
+    if (users[userIndex].role === 'admin' && users[userIndex].id !== currentLogged!.id) {
+      return {
+        success: false,
+        error: 'ခွင့်ပြုချက် မရှိပါ: အခြား Main Admin ၏ စကားဝှက်ကို ပြောင်းလဲခွင့်မရှိပါ။',
+      };
+    }
+
+    const cleanNew = (newPassword || '').trim();
+    if (!cleanNew || cleanNew.length < 4 || isMaskedPasswordPlaceholder(cleanNew)) {
+      return {
+        success: false,
+        error: 'လျှို့ဝှက်နံပါတ်အသစ်သည် အနည်းဆုံး ၄ လုံး ရှိရပါမည်။',
+      };
+    }
+
     const changedStamp = new Date().toLocaleString('en-US', {
       month: 'short',
       day: 'numeric',
@@ -3373,21 +3763,21 @@ export class ClassroomDB {
     this.setItem(STORAGE_KEYS.USERS, users);
 
     if (currentLogged && currentLogged.id === studentId) {
-      currentLogged.password = encryptedNewPwd;
-      currentLogged.mustChangePassword = false;
-      currentLogged.passwordChangedAt = changedStamp;
-      this.setCurrentUser(currentLogged);
+      this.setCurrentUser({
+        ...currentLogged,
+        password: encryptedNewPwd,
+        mustChangePassword: false,
+        passwordChangedAt: changedStamp,
+      });
     }
 
-    try {
-      SupabaseService.upsertProfile(users[userIndex], true).catch(() => {});
-    } catch {
-      // ignore
-    }
+    SupabaseService.adminResetPasswordInCloud(studentId, cleanNew, users[userIndex]).catch(
+      () => {}
+    );
 
     const targetUser = users[userIndex];
     this.recordAuditLog({
-      actor: currentLogged,
+      actor: currentLogged!,
       category: 'security',
       actionCode: 'PASSWORD_RESET',
       actionLabel: 'အကောင့် စကားဝှက် ပြန်လည်သတ်မှတ်ပေးခြင်း (Password Reset)',

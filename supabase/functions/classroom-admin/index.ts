@@ -84,8 +84,37 @@ function bytesToHex(bytes: Uint8Array): string {
   return hex;
 }
 
+function hexToBytes(hex: string): Uint8Array {
+  const clean = (hex || '').trim();
+  if (clean.length % 2 !== 0) return new Uint8Array(0);
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < clean.length; i += 2) {
+    const parsed = parseInt(clean.slice(i, i + 2), 16);
+    if (Number.isNaN(parsed)) return new Uint8Array(0);
+    out[i / 2] = parsed;
+  }
+  return out;
+}
+
 function utf8ToBytes(str: string): Uint8Array {
   return new TextEncoder().encode(str);
+}
+
+function bytesToUtf8(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes);
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const aBytes = utf8ToBytes(a);
+  const bBytes = utf8ToBytes(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i++) {
+    const byteA = i < aBytes.length ? aBytes[i] : 0;
+    const byteB = i < bBytes.length ? bBytes[i] : 0;
+    diff |= byteA ^ byteB;
+  }
+  return diff === 0;
 }
 
 function deriveKeyStream(saltHex: string, length: number): Uint8Array {
@@ -130,6 +159,12 @@ function getDefaultPasswordForRole(role?: string): string {
   return 'student123';
 }
 
+function isMaskedPasswordPlaceholder(value?: string | null): boolean {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return false;
+  return /^[•*●▪·]+$/.test(trimmed);
+}
+
 function encryptPassword(passwordOrCipher?: string | null, roleFallback?: string, userSeed?: string): string {
   const raw = (passwordOrCipher || '').trim() || getDefaultPasswordForRole(roleFallback);
   if (raw.startsWith(ENCRYPTION_PREFIX)) return raw;
@@ -144,6 +179,34 @@ function encryptPassword(passwordOrCipher?: string | null, roleFallback?: string
   return `${ENCRYPTION_PREFIX}${saltHex}:${cipherHex}:${macHex}`;
 }
 
+function decryptPassword(storedPassword?: string | null, roleFallback?: string): string {
+  const raw = (storedPassword || '').trim();
+  if (!raw) return getDefaultPasswordForRole(roleFallback);
+  if (!raw.startsWith(ENCRYPTION_PREFIX)) return raw;
+
+  const payload = raw.slice(ENCRYPTION_PREFIX.length);
+  const parts = payload.split(':');
+  if (parts.length !== 3) return '';
+  const [saltHex, cipherHex, macHex] = parts;
+  if (!saltHex || !cipherHex || !macHex) return '';
+  const cipherBytes = hexToBytes(cipherHex);
+  if (cipherBytes.length === 0) return '';
+
+  const expectedMac = computeAuthTag(saltHex, cipherBytes);
+  if (!constantTimeEqual(macHex, expectedMac)) return '';
+
+  const keyStream = deriveKeyStream(saltHex, cipherBytes.length);
+  const plainBytes = new Uint8Array(cipherBytes.length);
+  for (let i = 0; i < cipherBytes.length; i++) {
+    plainBytes[i] = cipherBytes[i] ^ keyStream[i];
+  }
+  try {
+    return bytesToUtf8(plainBytes);
+  } catch {
+    return '';
+  }
+}
+
 function stripPasswordMarkerFromTitle(rawTitle?: string | null): string | undefined {
   const str = String(rawTitle || '');
   const withoutPwd = str.split(PASSWORD_ENC_MARKER_PREFIX)[0];
@@ -154,6 +217,73 @@ function stripPasswordMarkerFromTitle(rawTitle?: string | null): string | undefi
     .split(MUST_CHANGE_PWD_MARKER_PREFIX)[0]
     .trim();
   return clean || undefined;
+}
+
+function parseProfileTitleMarkers(rawTitle?: string | null) {
+  let working = String(rawTitle || '');
+  let encryptedPassword = '';
+  let mustChangePassword: boolean | undefined;
+  let passwordChangedAt: string | undefined;
+  let username = '';
+  let activeDeviceId = '';
+  let activeSessionToken = '';
+  let sessionUpdatedAtMs: number | undefined;
+  let rulesAccepted = false;
+  let rulesAcceptedAt: string | undefined;
+
+  if (working.includes(PASSWORD_ENC_MARKER_PREFIX)) {
+    const [before, pwdRaw] = working.split(PASSWORD_ENC_MARKER_PREFIX);
+    working = before;
+    encryptedPassword = (pwdRaw || '').trim();
+  }
+  if (working.includes(MUST_CHANGE_PWD_MARKER_PREFIX)) {
+    const [before, mustRaw] = working.split(MUST_CHANGE_PWD_MARKER_PREFIX);
+    working = before;
+    const raw = (mustRaw || '').trim();
+    if (raw === '1') {
+      mustChangePassword = true;
+    } else if (raw.startsWith('0~')) {
+      mustChangePassword = false;
+      passwordChangedAt = raw.slice(2).trim() || undefined;
+    } else if (raw === '0') {
+      mustChangePassword = false;
+    }
+  }
+  if (working.includes(USERNAME_MARKER_PREFIX)) {
+    const [before, usrRaw] = working.split(USERNAME_MARKER_PREFIX);
+    working = before;
+    username = (usrRaw || '').trim().toLowerCase();
+  }
+  if (working.includes(DEVICE_SESSION_MARKER_PREFIX)) {
+    const [before, devRaw] = working.split(DEVICE_SESSION_MARKER_PREFIX);
+    working = before;
+    const parts = (devRaw || '').split('~');
+    activeDeviceId = (parts[0] || '').trim();
+    activeSessionToken = (parts[1] || '').trim();
+    const parsedMs = Number(parts[2]);
+    if (Number.isFinite(parsedMs) && parsedMs > 0) {
+      sessionUpdatedAtMs = parsedMs;
+    }
+  }
+  if (working.includes(RULES_MARKER_PREFIX)) {
+    const [before, rulesRaw] = working.split(RULES_MARKER_PREFIX);
+    working = before;
+    rulesAccepted = true;
+    rulesAcceptedAt = (rulesRaw || '').trim() || undefined;
+  }
+
+  return {
+    cleanTitle: working.trim() || undefined,
+    encryptedPassword,
+    mustChangePassword,
+    passwordChangedAt,
+    username,
+    activeDeviceId,
+    activeSessionToken,
+    sessionUpdatedAtMs,
+    rulesAccepted,
+    rulesAcceptedAt,
+  };
 }
 
 function encodeProfileTitleOnServer(user: {
@@ -191,6 +321,51 @@ function encodeProfileTitleOnServer(user: {
   return encoded;
 }
 
+function jsonResponse(payload: unknown, status: number = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+function formatReadableTimestamp(): string {
+  return new Date().toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+// Resiliently updates a profile row even if optional columns (`password`, `updated_at`, `gender`, `address`) are absent on older schemas
+async function updateProfileResilient(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  targetUserId: string,
+  fullFields: Record<string, unknown>,
+  noPasswordFields: Record<string, unknown>,
+  coreFields: Record<string, unknown>
+): Promise<{ error: { message: string; code?: string } | null }> {
+  const attempts = [fullFields, noPasswordFields, coreFields];
+  let lastError: { message: string; code?: string } | null = null;
+  for (const fields of attempts) {
+    const { error } = await supabaseAdmin.from('profiles').update(fields).eq('id', targetUserId);
+    if (!error) {
+      return { error: null };
+    }
+    lastError = { message: error.message, code: error.code };
+    const isColumnError =
+      error.code === '42703' ||
+      error.code === 'PGRST204' ||
+      (error.message && error.message.toLowerCase().includes('column'));
+    if (!isColumnError) {
+      return { error: lastError };
+    }
+  }
+  return { error: lastError };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -209,10 +384,7 @@ Deno.serve(async (req: Request) => {
     const action = String(body.action || '').trim();
 
     if (!sessionToken) {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Missing admin session token.' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+      return jsonResponse({ success: false, error: 'Missing admin session token.' }, 401);
     }
 
     // Validate caller session token in public.user_sessions
@@ -223,41 +395,403 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (sessionErr || !sessionRow) {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Invalid or expired session token.' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+      return jsonResponse({ success: false, error: 'Invalid or expired session token.' }, 401);
     }
 
     if (sessionRow.expires_at && new Date(String(sessionRow.expires_at)).getTime() < Date.now()) {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Session token has expired.' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+      return jsonResponse({ success: false, error: 'Session token has expired.' }, 401);
     }
 
+    const callerUserId = String(sessionRow.user_id || '');
     const callerRole = String(sessionRow.role || '');
     if (callerRole !== 'admin' && callerRole !== 'co_admin') {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Forbidden: Admin or Co-Admin privileges required.' }),
-        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      return jsonResponse(
+        { success: false, error: 'Forbidden: Admin or Co-Admin privileges required.' },
+        403
       );
     }
 
-    if (action === 'create_user' || action === 'upsert_user') {
-      const payload = body.user || {};
-      const targetRole = String(payload.role || 'student');
-      if (callerRole === 'co_admin' && targetRole === 'admin') {
-        return new Response(
-          JSON.stringify({ success: false, error: 'Co-Admin cannot create or modify Primary Admin accounts.' }),
-          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    // -------------------------------------------------------------------------
+    // ACTION 1: reveal_password (STRICTLY PRIMARY ADMIN ONLY)
+    // -------------------------------------------------------------------------
+    if (action === 'reveal_password') {
+      if (callerRole !== 'admin') {
+        return jsonResponse(
+          {
+            success: false,
+            error: 'ခွင့်ပြုချက် မရှိပါ: Password ကြည့်ရှုခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်။',
+          },
+          403
         );
       }
 
+      const targetUserId = String(body.targetUserId || body.userId || '').trim();
+      if (!targetUserId) {
+        return jsonResponse({ success: false, error: 'Missing targetUserId.' }, 400);
+      }
+
+      const { data: targetRow, error: targetErr } = await supabaseAdmin
+        .from('profiles')
+        .select('*')
+        .eq('id', targetUserId)
+        .maybeSingle();
+
+      if (targetErr || !targetRow) {
+        return jsonResponse({ success: false, error: 'Target user not found.' }, 404);
+      }
+
+      const targetRole = String(targetRow.role || 'student');
+      // Primary Admin can reveal Co-Admin, Student, or own Admin account password
+      if (targetRole === 'admin' && targetUserId !== callerUserId) {
+        return jsonResponse(
+          { success: false, error: 'Cannot reveal another Primary Admin account password.' },
+          403
+        );
+      }
+
+      const parsed = parseProfileTitleMarkers(targetRow.title);
+      const storedEncrypted =
+        parsed.encryptedPassword || String((targetRow as Record<string, unknown>).password || '').trim();
+      const plainPassword = decryptPassword(storedEncrypted, targetRole);
+      if (!plainPassword) {
+        return jsonResponse(
+          { success: false, error: 'Could not decrypt stored password for this user.' },
+          500
+        );
+      }
+
+      return jsonResponse({ success: true, password: plainPassword }, 200);
+    }
+
+    // -------------------------------------------------------------------------
+    // ACTION 2: update_user (Verified Cloud Profile + Password + Enrollment Save)
+    // -------------------------------------------------------------------------
+    if (action === 'update_user') {
+      const targetUserId = String(body.targetUserId || body.userId || body.user?.id || '').trim();
+      const updates = (body.updates || body.user || {}) as Record<string, unknown>;
+      if (!targetUserId) {
+        return jsonResponse({ success: false, error: 'Missing targetUserId.' }, 400);
+      }
+
+      const { data: targetRow, error: targetErr } = await supabaseAdmin
+        .from('profiles')
+        .select('*')
+        .eq('id', targetUserId)
+        .maybeSingle();
+
+      if (targetErr || !targetRow) {
+        return jsonResponse({ success: false, error: 'ပြင်ဆင်မည့် အသုံးပြုသူ အကောင့်ကို မတွေ့ရှိပါ။' }, 404);
+      }
+
+      const targetRole = String(targetRow.role || 'student');
+      const isEditingSelf = targetUserId === callerUserId;
+
+      // Strict RBAC enforcement
+      if (callerRole === 'co_admin') {
+        if (targetRole === 'admin') {
+          return jsonResponse(
+            {
+              success: false,
+              error: 'ခွင့်ပြုချက် မရှိပါ: Main Admin အကောင့်ကို Co-Admin မှ ပြင်ဆင်ခွင့်မရှိပါ။',
+            },
+            403
+          );
+        }
+        if (targetRole === 'co_admin' && !isEditingSelf) {
+          return jsonResponse(
+            {
+              success: false,
+              error: 'ခွင့်ပြုချက် မရှိပါ: Co-Admin သည် မိမိ၏ အကောင့်နှင့် ကျောင်းသားအကောင့်များကိုသာ ပြင်ဆင်နိုင်ပါသည်။',
+            },
+            403
+          );
+        }
+      }
+
+      const rawNewPassword =
+        typeof updates.newPassword === 'string'
+          ? updates.newPassword.trim()
+          : typeof body.newPassword === 'string'
+          ? body.newPassword.trim()
+          : '';
+      const hasRealNewPassword = Boolean(rawNewPassword && !isMaskedPasswordPlaceholder(rawNewPassword));
+
+      // STRICT PASSWORD POLICY: Only Primary Admin can change Co-Admin/Student passwords (Co-Admin may only change own password)
+      if (hasRealNewPassword && callerRole === 'co_admin' && !isEditingSelf) {
+        return jsonResponse(
+          {
+            success: false,
+            error: 'ခွင့်ပြုချက် မရှိပါ: Password ပြင်ဆင်ခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်။',
+          },
+          403
+        );
+      }
+      if (hasRealNewPassword && rawNewPassword.length < 4) {
+        return jsonResponse(
+          { success: false, error: 'Password အသစ်သည် အနည်းဆုံး စာလုံး (၄) လုံး ရှိရပါမည်။' },
+          400
+        );
+      }
+
+      const cleanName = String(updates.name ?? targetRow.name ?? '').trim();
+      const cleanUsername = String(updates.username ?? targetRow.username ?? '')
+        .trim()
+        .replace(/^@+/, '')
+        .toLowerCase();
+      const cleanEmail = String(updates.email ?? targetRow.email ?? '')
+        .trim()
+        .toLowerCase();
+
+      if (!cleanName || !cleanUsername || !cleanEmail) {
+        return jsonResponse(
+          { success: false, error: 'အမည် (Name)၊ Username နှင့် Email တို့ကို ပြည့်စုံစွာ ဖြည့်စွက်ပေးပါ။' },
+          400
+        );
+      }
+
+      // Duplicate username/email validation across all other profiles
+      const { data: dupUser } = await supabaseAdmin
+        .from('profiles')
+        .select('id,name,username')
+        .ilike('username', cleanUsername)
+        .neq('id', targetUserId)
+        .maybeSingle();
+      if (dupUser) {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Username "@${cleanUsername}" သည် "${dupUser.name}" အကောင့်တွင် ရှိပြီးသားဖြစ်နေပါသည်။`,
+          },
+          409
+        );
+      }
+
+      const { data: dupEmail } = await supabaseAdmin
+        .from('profiles')
+        .select('id,name,username,email')
+        .ilike('email', cleanEmail)
+        .neq('id', targetUserId)
+        .maybeSingle();
+      if (dupEmail) {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Email "${cleanEmail}" သည် "${dupEmail.name}" (@${dupEmail.username}) အကောင့်တွင် ရှိပြီးသားဖြစ်နေပါသည်။`,
+          },
+          409
+        );
+      }
+
+      const existingMarkers = parseProfileTitleMarkers(targetRow.title);
+      const existingEncryptedPwd =
+        existingMarkers.encryptedPassword ||
+        String((targetRow as Record<string, unknown>).password || '').trim() ||
+        encryptPassword(undefined, targetRole, targetUserId);
+
+      let nextEncryptedPwd = existingEncryptedPwd;
+      let nextMustChangePwd = Boolean(existingMarkers.mustChangePassword);
+      let nextPwdChangedAt = existingMarkers.passwordChangedAt;
+
+      if (hasRealNewPassword) {
+        nextEncryptedPwd = encryptPassword(rawNewPassword, targetRole, targetUserId);
+        nextMustChangePwd = false;
+        nextPwdChangedAt = formatReadableTimestamp();
+      }
+
+      const nextTitlePlain =
+        updates.title !== undefined
+          ? String(updates.title || '').trim() || undefined
+          : existingMarkers.cleanTitle;
+      const nextPhone =
+        updates.phone !== undefined ? String(updates.phone || '').trim() : String(targetRow.phone || '');
+      const nextGender =
+        updates.gender !== undefined
+          ? String(updates.gender || 'male')
+          : String((targetRow as Record<string, unknown>).gender || 'male');
+      const nextAddress =
+        updates.address !== undefined
+          ? String(updates.address || '').trim() || null
+          : ((targetRow as Record<string, unknown>).address as string | null) ?? null;
+
+      const encodedTitle = encodeProfileTitleOnServer({
+        id: targetUserId,
+        username: cleanUsername,
+        role: targetRole,
+        title: nextTitlePlain,
+        rulesAccepted: existingMarkers.rulesAccepted,
+        rulesAcceptedAt: existingMarkers.rulesAcceptedAt,
+        activeDeviceId: existingMarkers.activeDeviceId,
+        activeSessionToken: existingMarkers.activeSessionToken,
+        sessionUpdatedAtMs: existingMarkers.sessionUpdatedAtMs,
+        mustChangePassword: nextMustChangePwd,
+        passwordChangedAt: nextPwdChangedAt,
+        encryptedPassword: nextEncryptedPwd,
+      });
+
+      const fullFields: Record<string, unknown> = {
+        name: cleanName,
+        username: cleanUsername,
+        email: cleanEmail,
+        phone: nextPhone,
+        title: encodedTitle,
+        gender: nextGender,
+        address: nextAddress,
+        password: nextEncryptedPwd,
+        updated_at: new Date().toISOString(),
+      };
+      const noPwdFields: Record<string, unknown> = {
+        name: cleanName,
+        username: cleanUsername,
+        email: cleanEmail,
+        phone: nextPhone,
+        title: encodedTitle,
+        gender: nextGender,
+        address: nextAddress,
+      };
+      const coreFields: Record<string, unknown> = {
+        name: cleanName,
+        username: cleanUsername,
+        email: cleanEmail,
+        phone: nextPhone,
+        title: encodedTitle,
+      };
+
+      const { error: updateErr } = await updateProfileResilient(
+        supabaseAdmin,
+        targetUserId,
+        fullFields,
+        noPwdFields,
+        coreFields
+      );
+
+      if (updateErr) {
+        return jsonResponse({ success: false, error: updateErr.message }, 400);
+      }
+
+      // Optional course enrollment sync for students
+      const enrolledCourseIds = Array.isArray(body.enrolledCourseIds)
+        ? (body.enrolledCourseIds as unknown[]).map((id) => String(id))
+        : Array.isArray(updates.enrolledCourseIds)
+        ? (updates.enrolledCourseIds as unknown[]).map((id) => String(id))
+        : null;
+
+      if (targetRole === 'student' && enrolledCourseIds !== null) {
+        const desiredSet = new Set(enrolledCourseIds);
+        const { data: allCourses, error: coursesErr } = await supabaseAdmin
+          .from('courses')
+          .select('id,enrolled_student_ids');
+
+        if (coursesErr) {
+          return jsonResponse(
+            { success: false, error: `Profile saved, but course sync failed: ${coursesErr.message}` },
+            400
+          );
+        }
+
+        if (Array.isArray(allCourses)) {
+          for (const courseRow of allCourses) {
+            const currentIds: string[] = Array.isArray(courseRow.enrolled_student_ids)
+              ? courseRow.enrolled_student_ids.map((x: unknown) => String(x))
+              : [];
+            const currentlyEnrolled = currentIds.includes(targetUserId);
+            const shouldBeEnrolled = desiredSet.has(String(courseRow.id));
+            if (currentlyEnrolled === shouldBeEnrolled) continue;
+
+            const nextIds = shouldBeEnrolled
+              ? Array.from(new Set([...currentIds, targetUserId]))
+              : currentIds.filter((id) => id !== targetUserId);
+
+            const { error: cUpdErr } = await supabaseAdmin
+              .from('courses')
+              .update({ enrolled_student_ids: nextIds })
+              .eq('id', courseRow.id);
+
+            if (cUpdErr) {
+              return jsonResponse(
+                { success: false, error: `Course enrollment update failed: ${cUpdErr.message}` },
+                400
+              );
+            }
+          }
+        }
+      }
+
+      return jsonResponse(
+        {
+          success: true,
+          user: {
+            id: targetUserId,
+            name: cleanName,
+            username: cleanUsername,
+            email: cleanEmail,
+            role: targetRole,
+            phone: nextPhone,
+            avatar: targetRole === 'admin' ? String(targetRow.avatar || '') : '',
+            title: nextTitlePlain,
+            gender: nextGender,
+            address: nextAddress || undefined,
+            rulesAccepted: existingMarkers.rulesAccepted,
+            rulesAcceptedAt: existingMarkers.rulesAcceptedAt,
+            mustChangePassword: nextMustChangePwd,
+            passwordChangedAt: nextPwdChangedAt,
+          },
+        },
+        200
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // ACTION 3: create_user / upsert_user
+    // -------------------------------------------------------------------------
+    if (action === 'create_user' || action === 'upsert_user') {
+      const payload = body.user || {};
+      const targetRole = String(payload.role || 'student');
       const userId = String(payload.id || `user-${targetRole}-${Date.now()}`);
-      const username = String(payload.username || '').trim().toLowerCase();
+
+      if (callerRole === 'co_admin') {
+        if (targetRole === 'admin') {
+          return jsonResponse(
+            { success: false, error: 'Co-Admin cannot create or modify Primary Admin accounts.' },
+            403
+          );
+        }
+        if (targetRole === 'co_admin' && userId !== callerUserId) {
+          return jsonResponse(
+            { success: false, error: 'Co-Admin cannot create or modify other Co-Admin accounts.' },
+            403
+          );
+        }
+      }
+
+      // If updating an existing user as Co-Admin (not self), never allow overwriting existing password
+      const { data: existingRow } = await supabaseAdmin
+        .from('profiles')
+        .select('id,role,title,password')
+        .eq('id', userId)
+        .maybeSingle();
+
+      const username = String(payload.username || '').trim().replace(/^@+/, '').toLowerCase();
       const email = String(payload.email || `${username}@swanarh.edu`).trim().toLowerCase();
-      const encryptedPwd = encryptPassword(payload.password, targetRole, userId);
+
+      let encryptedPwd: string;
+      if (existingRow && callerRole === 'co_admin' && userId !== callerUserId) {
+        const parsedExisting = parseProfileTitleMarkers(existingRow.title);
+        encryptedPwd =
+          parsedExisting.encryptedPassword ||
+          String((existingRow as Record<string, unknown>).password || '').trim() ||
+          encryptPassword(undefined, targetRole, userId);
+      } else if (
+        existingRow &&
+        (!payload.password || isMaskedPasswordPlaceholder(String(payload.password)))
+      ) {
+        const parsedExisting = parseProfileTitleMarkers(existingRow.title);
+        encryptedPwd =
+          parsedExisting.encryptedPassword ||
+          String((existingRow as Record<string, unknown>).password || '').trim() ||
+          encryptPassword(undefined, targetRole, userId);
+      } else {
+        encryptedPwd = encryptPassword(payload.password, targetRole, userId);
+      }
 
       const encodedTitle = encodeProfileTitleOnServer({
         id: userId,
@@ -274,7 +808,20 @@ Deno.serve(async (req: Request) => {
         encryptedPassword: encryptedPwd,
       });
 
-      const dbRow: Record<string, unknown> = {
+      const dbRowFull: Record<string, unknown> = {
+        id: userId,
+        name: String(payload.name || 'User').trim(),
+        username,
+        email,
+        role: targetRole,
+        phone: String(payload.phone || ''),
+        avatar: targetRole === 'admin' ? String(payload.avatar || '') : '',
+        title: encodedTitle,
+        gender: payload.gender || null,
+        address: payload.address || null,
+        password: encryptedPwd,
+      };
+      const dbRowNoPwd: Record<string, unknown> = {
         id: userId,
         name: String(payload.name || 'User').trim(),
         username,
@@ -287,46 +834,68 @@ Deno.serve(async (req: Request) => {
         address: payload.address || null,
       };
 
-      const { error: upsertErr } = await supabaseAdmin
+      let { error: upsertErr } = await supabaseAdmin
         .from('profiles')
-        .upsert([dbRow], { onConflict: 'id' });
+        .upsert([dbRowFull], { onConflict: 'id' });
 
-      if (upsertErr) {
-        return new Response(
-          JSON.stringify({ success: false, error: upsertErr.message }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
+      if (
+        upsertErr &&
+        (upsertErr.code === '42703' ||
+          upsertErr.code === 'PGRST204' ||
+          (upsertErr.message && upsertErr.message.toLowerCase().includes('column')))
+      ) {
+        const fallbackRes = await supabaseAdmin
+          .from('profiles')
+          .upsert([dbRowNoPwd], { onConflict: 'id' });
+        upsertErr = fallbackRes.error;
       }
 
-      return new Response(
-        JSON.stringify({
+      if (upsertErr) {
+        return jsonResponse({ success: false, error: upsertErr.message }, 400);
+      }
+
+      return jsonResponse(
+        {
           success: true,
           user: {
             id: userId,
-            name: dbRow.name,
+            name: dbRowNoPwd.name,
             username,
             email,
             role: targetRole,
-            phone: dbRow.phone,
-            avatar: dbRow.avatar,
+            phone: dbRowNoPwd.phone,
+            avatar: dbRowNoPwd.avatar,
             title: stripPasswordMarkerFromTitle(payload.title),
             gender: payload.gender,
             address: payload.address,
             rulesAccepted: Boolean(payload.rulesAccepted),
             mustChangePassword: payload.mustChangePassword !== false,
           },
-        }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        },
+        200
       );
     }
 
+    // -------------------------------------------------------------------------
+    // ACTION 4: reset_password (STRICTLY PRIMARY ADMIN ONLY)
+    // -------------------------------------------------------------------------
     if (action === 'reset_password') {
+      if (callerRole !== 'admin') {
+        return jsonResponse(
+          {
+            success: false,
+            error: 'ခွင့်ပြုချက် မရှိပါ: Password ပြင်ဆင်/Reset လုပ်ခွင့်သည် Main Admin တစ်ဦးတည်းသာ ရှိပါသည်။',
+          },
+          403
+        );
+      }
+
       const targetUserId = String(body.targetUserId || body.userId || '').trim();
       const newPassword = String(body.newPassword || '').trim();
-      if (!targetUserId || newPassword.length < 4) {
-        return new Response(
-          JSON.stringify({ success: false, error: 'Invalid targetUserId or password (min 4 chars).' }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      if (!targetUserId || newPassword.length < 4 || isMaskedPasswordPlaceholder(newPassword)) {
+        return jsonResponse(
+          { success: false, error: 'Invalid targetUserId or password (min 4 valid chars).' },
+          400
         );
       }
 
@@ -337,50 +906,57 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
 
       if (targetErr || !targetRow) {
-        return new Response(
-          JSON.stringify({ success: false, error: 'Target user not found.' }),
-          { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
-      }
-
-      if (callerRole === 'co_admin' && String(targetRow.role) === 'admin') {
-        return new Response(
-          JSON.stringify({ success: false, error: 'Co-Admin cannot reset Primary Admin password.' }),
-          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
+        return jsonResponse({ success: false, error: 'Target user not found.' }, 404);
       }
 
       const targetRole = String(targetRow.role || 'student');
-      const encryptedPwd = encryptPassword(newPassword, targetRole, targetUserId);
-      const rawTitle = String(targetRow.title || '');
-      const beforePwd = rawTitle.split(PASSWORD_ENC_MARKER_PREFIX)[0];
-      const updatedTitle = `${beforePwd}${PASSWORD_ENC_MARKER_PREFIX}${encryptedPwd}`;
-
-      const { error: updateErr } = await supabaseAdmin
-        .from('profiles')
-        .update({ title: updatedTitle })
-        .eq('id', targetUserId);
-
-      if (updateErr) {
-        return new Response(
-          JSON.stringify({ success: false, error: updateErr.message }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      if (targetRole === 'admin' && targetUserId !== callerUserId) {
+        return jsonResponse(
+          { success: false, error: 'Cannot reset another Primary Admin account password.' },
+          403
         );
       }
 
-      return new Response(
-        JSON.stringify({ success: true }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      const encryptedPwd = encryptPassword(newPassword, targetRole, targetUserId);
+      const parsed = parseProfileTitleMarkers(targetRow.title);
+      const changedAt = formatReadableTimestamp();
+      const updatedTitle = encodeProfileTitleOnServer({
+        id: targetUserId,
+        username: String(targetRow.username || parsed.username || '').trim().toLowerCase(),
+        role: targetRole,
+        title: parsed.cleanTitle,
+        rulesAccepted: parsed.rulesAccepted,
+        rulesAcceptedAt: parsed.rulesAcceptedAt,
+        activeDeviceId: parsed.activeDeviceId,
+        activeSessionToken: parsed.activeSessionToken,
+        sessionUpdatedAtMs: parsed.sessionUpdatedAtMs,
+        mustChangePassword: false,
+        passwordChangedAt: changedAt,
+        encryptedPassword: encryptedPwd,
+      });
+
+      const { error: updateErr } = await updateProfileResilient(
+        supabaseAdmin,
+        targetUserId,
+        { title: updatedTitle, password: encryptedPwd, updated_at: new Date().toISOString() },
+        { title: updatedTitle },
+        { title: updatedTitle }
       );
+
+      if (updateErr) {
+        return jsonResponse({ success: false, error: updateErr.message }, 400);
+      }
+
+      return jsonResponse({ success: true, passwordChangedAt: changedAt }, 200);
     }
 
+    // -------------------------------------------------------------------------
+    // ACTION 5: delete_user
+    // -------------------------------------------------------------------------
     if (action === 'delete_user') {
       const targetUserId = String(body.targetUserId || body.userId || '').trim();
       if (!targetUserId) {
-        return new Response(
-          JSON.stringify({ success: false, error: 'Missing targetUserId.' }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
+        return jsonResponse({ success: false, error: 'Missing targetUserId.' }, 400);
       }
 
       const { data: targetRow } = await supabaseAdmin
@@ -389,35 +965,38 @@ Deno.serve(async (req: Request) => {
         .eq('id', targetUserId)
         .maybeSingle();
 
-      if (callerRole === 'co_admin' && targetRow && String(targetRow.role) === 'admin') {
-        return new Response(
-          JSON.stringify({ success: false, error: 'Co-Admin cannot delete Primary Admin accounts.' }),
-          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
+      if (callerRole === 'co_admin' && targetRow) {
+        const targetRole = String(targetRow.role);
+        if (targetRole === 'admin') {
+          return jsonResponse(
+            { success: false, error: 'Co-Admin cannot delete Primary Admin accounts.' },
+            403
+          );
+        }
+        if (targetRole === 'co_admin' && targetUserId !== callerUserId) {
+          return jsonResponse(
+            { success: false, error: 'Co-Admin cannot delete other Co-Admin accounts.' },
+            403
+          );
+        }
       }
 
       await supabaseAdmin.from('user_sessions').delete().eq('user_id', targetUserId);
       const { error: delErr } = await supabaseAdmin.from('profiles').delete().eq('id', targetUserId);
       if (delErr) {
-        return new Response(
-          JSON.stringify({ success: false, error: delErr.message }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
+        return jsonResponse({ success: false, error: delErr.message }, 400);
       }
 
-      return new Response(
-        JSON.stringify({ success: true, deletedIds: [targetUserId] }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+      return jsonResponse({ success: true, deletedIds: [targetUserId] }, 200);
     }
 
+    // -------------------------------------------------------------------------
+    // ACTION 6: delete_course
+    // -------------------------------------------------------------------------
     if (action === 'delete_course') {
       const targetCourseId = String(body.targetCourseId || body.courseId || '').trim();
       if (!targetCourseId) {
-        return new Response(
-          JSON.stringify({ success: false, error: 'Missing targetCourseId.' }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
+        return jsonResponse({ success: false, error: 'Missing targetCourseId.' }, 400);
       }
 
       const { error: delCourseErr } = await supabaseAdmin
@@ -426,27 +1005,15 @@ Deno.serve(async (req: Request) => {
         .eq('id', targetCourseId);
 
       if (delCourseErr) {
-        return new Response(
-          JSON.stringify({ success: false, error: delCourseErr.message }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
+        return jsonResponse({ success: false, error: delCourseErr.message }, 400);
       }
 
-      return new Response(
-        JSON.stringify({ success: true, deletedIds: [targetCourseId] }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+      return jsonResponse({ success: true, deletedIds: [targetCourseId] }, 200);
     }
 
-    return new Response(
-      JSON.stringify({ success: false, error: `Unsupported admin action: ${action}` }),
-      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
+    return jsonResponse({ success: false, error: `Unsupported admin action: ${action}` }, 400);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Internal server error';
-    return new Response(
-      JSON.stringify({ success: false, error: message }),
-      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
+    return jsonResponse({ success: false, error: message }, 500);
   }
 });

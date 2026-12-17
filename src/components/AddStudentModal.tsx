@@ -42,6 +42,10 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [, setRefreshTick] = useState(0);
   const [revealedExistingPasswords, setRevealedExistingPasswords] = useState<Record<string, boolean>>({});
+  const [revealedExistingPasswordValues, setRevealedExistingPasswordValues] = useState<
+    Record<string, string>
+  >({});
+  const [revealingExistingIds, setRevealingExistingIds] = useState<Record<string, boolean>>({});
   const [copiedExistingUserId, setCopiedExistingUserId] = useState<string | null>(null);
 
   const allUsers = ClassroomDB.getAllUsers();
@@ -337,9 +341,15 @@ Email:
     const enrolledCoursesForUser = availableCourses.filter((c) =>
       c.enrolledStudentIds.includes(targetUser.id)
     );
-    const isProtectedAdmin = currentUser?.role === 'co_admin' && targetUser.role === 'admin';
-    const plainPwd = isProtectedAdmin ? 'Protected' : ClassroomDB.getDecryptedPassword(targetUser);
-    const isPwdShown = !isProtectedAdmin && Boolean(revealedExistingPasswords[targetUser.id]);
+    const isPrimaryAdmin = currentUser?.role === 'admin';
+    const canRevealTargetPwd =
+      isPrimaryAdmin &&
+      (targetUser.role === 'student' ||
+        targetUser.role === 'co_admin' ||
+        targetUser.id === currentUser?.id);
+    const revealedPwdVal = revealedExistingPasswordValues[targetUser.id] || '••••••••';
+    const isRevealingThis = Boolean(revealingExistingIds[targetUser.id]);
+    const isPwdShown = canRevealTargetPwd && Boolean(revealedExistingPasswords[targetUser.id]);
     const isCopiedThis = copiedExistingUserId === targetUser.id;
     const targetsToCheck = selectedCourseIds.length > 0 ? selectedCourseIds : [course.id];
     const missingSelectedCourses = availableCourses.filter(
@@ -349,6 +359,68 @@ Email:
       newName.trim() || targetUser.username,
       true
     );
+
+    const handleToggleExistingPwd = async () => {
+      if (!canRevealTargetPwd || isRevealingThis) return;
+      if (revealedExistingPasswords[targetUser.id]) {
+        setRevealedExistingPasswords((prev) => ({ ...prev, [targetUser.id]: false }));
+        return;
+      }
+      if (revealedExistingPasswordValues[targetUser.id]) {
+        setRevealedExistingPasswords((prev) => ({ ...prev, [targetUser.id]: true }));
+        return;
+      }
+      setRevealingExistingIds((prev) => ({ ...prev, [targetUser.id]: true }));
+      try {
+        const res = await ClassroomDB.adminRevealUserPassword(targetUser.id);
+        if (res.success && res.password) {
+          setRevealedExistingPasswordValues((prev) => ({ ...prev, [targetUser.id]: res.password! }));
+          setRevealedExistingPasswords((prev) => ({ ...prev, [targetUser.id]: true }));
+        } else {
+          setFormError(res.error || 'Password ဖတ်ရှု၍ မရပါ။');
+        }
+      } finally {
+        setRevealingExistingIds((prev) => ({ ...prev, [targetUser.id]: false }));
+      }
+    };
+
+    const handleCopyExistingCredentials = async () => {
+      if (!canRevealTargetPwd) return;
+      let pwdToCopy = revealedExistingPasswordValues[targetUser.id] || '';
+      if (!pwdToCopy) {
+        setRevealingExistingIds((prev) => ({ ...prev, [targetUser.id]: true }));
+        try {
+          const res = await ClassroomDB.adminRevealUserPassword(targetUser.id);
+          if (res.success && res.password) {
+            pwdToCopy = res.password;
+            setRevealedExistingPasswordValues((prev) => ({
+              ...prev,
+              [targetUser.id]: res.password!,
+            }));
+          } else {
+            setFormError(res.error || 'Password ဖတ်ရှု၍ မရပါ။');
+            return;
+          }
+        } finally {
+          setRevealingExistingIds((prev) => ({ ...prev, [targetUser.id]: false }));
+        }
+      }
+      const enrolledLabel =
+        enrolledCoursesForUser.map((c) => `${c.code} (${c.title})`).join(', ') || course.code;
+      navigator.clipboard
+        .writeText(
+          buildStudentCredentialMessage({
+            name: targetUser.name,
+            username: targetUser.username,
+            password: pwdToCopy,
+            occupation: targetUser.title,
+            coursesLabel: enrolledLabel,
+          })
+        )
+        .catch(() => {});
+      setCopiedExistingUserId(targetUser.id);
+      setTimeout(() => setCopiedExistingUserId(null), 2500);
+    };
 
     return (
       <div
@@ -368,29 +440,17 @@ Email:
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              const enrolledLabel =
-                enrolledCoursesForUser.map((c) => `${c.code} (${c.title})`).join(', ') ||
-                course.code;
-              navigator.clipboard.writeText(
-                buildStudentCredentialMessage({
-                  name: targetUser.name,
-                  username: targetUser.username,
-                  password: plainPwd,
-                  occupation: targetUser.title,
-                  coursesLabel: enrolledLabel,
-                })
-              );
-              setCopiedExistingUserId(targetUser.id);
-              setTimeout(() => setCopiedExistingUserId(null), 2500);
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-2xs transition-colors cursor-pointer shrink-0"
-          >
-            {isCopiedThis ? <CheckCheck className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{isCopiedThis ? 'Copied!' : 'Login Info Copy ကူးမည်'}</span>
-          </button>
+          {canRevealTargetPwd && (
+            <button
+              type="button"
+              disabled={isRevealingThis}
+              onClick={handleCopyExistingCredentials}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-2xs transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              {isCopiedThis ? <CheckCheck className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{isCopiedThis ? 'Copied!' : 'Login Info Copy ကူးမည်'}</span>
+            </button>
+          )}
         </div>
 
         {/* Account Details Box */}
@@ -434,26 +494,28 @@ Email:
               )}
             </div>
 
-            {/* Password viewer */}
-            <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
-              <span className="text-[10px] text-slate-400">Password:</span>
-              <span className="font-mono font-bold text-[11px] text-emerald-700 dark:text-emerald-400">
-                {isPwdShown ? plainPwd : '••••••••'}
+            {/* Password viewer (STRICTLY PRIMARY ADMIN ONLY) */}
+            {canRevealTargetPwd ? (
+              <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
+                <span className="text-[10px] text-slate-400">Password:</span>
+                <span className="font-mono font-bold text-[11px] text-emerald-700 dark:text-emerald-400">
+                  {isRevealingThis ? '...' : isPwdShown ? revealedPwdVal : '••••••••'}
+                </span>
+                <button
+                  type="button"
+                  disabled={isRevealingThis}
+                  onClick={handleToggleExistingPwd}
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 ml-0.5 cursor-pointer disabled:opacity-50"
+                  title={isPwdShown ? 'Hide Password' : 'Show Password (Main Admin Only)'}
+                >
+                  {isPwdShown ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                </button>
+              </div>
+            ) : (
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
+                🔒 Password: Admin Only
               </span>
-              <button
-                type="button"
-                onClick={() =>
-                  setRevealedExistingPasswords((prev) => ({
-                    ...prev,
-                    [targetUser.id]: !prev[targetUser.id],
-                  }))
-                }
-                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 ml-0.5 cursor-pointer"
-                title={isPwdShown ? 'Hide Password' : 'Show Password'}
-              >
-                {isPwdShown ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-              </button>
-            </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 pt-1 border-t border-slate-100 dark:border-slate-800/80">
