@@ -13,6 +13,22 @@ import { AcademyLogo } from './AcademyLogo';
 import { AudioReaderPlayer } from './AudioReaderPlayer';
 import { OFFICIAL_ACADEMY_LOGO } from '../assets/officialLogoData';
 import {
+  LIBRARY_READS_UPDATED_EVENT,
+  LIBRARY_TOPIC_PRESETS,
+  buildLibraryStreamReferenceUrl,
+  cleanLibraryDisplayTitle,
+  isLibraryItemUnreadForStudent,
+  markLibraryItemRead,
+  resolveNotificationTargetCourses,
+} from '../utils/libraryHelpers';
+import {
+  LibraryEbookCard,
+  LibraryLongNoteCard,
+  LibraryOverviewRoom,
+  LibraryRoomFilterBar,
+  LibraryRoomTab,
+} from './library/LibraryRooms';
+import {
   BookOpen,
   FileText,
   Youtube,
@@ -38,6 +54,9 @@ import {
   Bookmark,
   BookmarkCheck,
   ChevronRight,
+  ChevronDown,
+  LayoutGrid,
+  Megaphone,
   Play,
   Sliders,
   Bold,
@@ -60,9 +79,11 @@ interface LibraryViewProps {
   currentUser: User;
   onRefresh: () => void;
   onNavigateTab?: (tab: 'attendance' | 'quizzes') => void;
+  initialItemId?: string | null;
+  onConsumedInitialItem?: () => void;
 }
 
-type LibraryFilterTab = 'all' | 'ebook' | 'long_note' | 'youtube' | 'tiktok';
+type LibraryFilterTab = LibraryRoomTab;
 
 interface LiveYouTubeFeedVideo {
   videoId: string;
@@ -761,13 +782,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   currentUser,
   onRefresh,
   onNavigateTab,
+  initialItemId,
+  onConsumedInitialItem,
 }) => {
   const activeCourse = course || GLOBAL_LIBRARY_COURSE_FALLBACK;
   const isStaff = currentUser.role === 'admin' || currentUser.role === 'co_admin';
 
-  const [filterTab, setFilterTab] = useState<LibraryFilterTab>('all');
+  const [filterTab, setFilterTab] = useState<LibraryFilterTab>('overview');
   const [searchQuery, setSearchQuery] = useState('');
-  const [showBookmarksOnly, setShowBookmarksOnly] = useState(false);
+  const [roomCourseFilter, setRoomCourseFilter] = useState<string>('all');
+  const [roomCategoryFilter, setRoomCategoryFilter] = useState<string>('all');
+  const [ytPlaylistSearch, setYtPlaylistSearch] = useState('');
+  const [ttPlaylistSearch, setTtPlaylistSearch] = useState('');
+  const [showAdminQuickSyncYt, setShowAdminQuickSyncYt] = useState(false);
+  const [showAdminQuickSyncTt, setShowAdminQuickSyncTt] = useState(false);
+  const [showUploadDropdown, setShowUploadDropdown] = useState(false);
+  const [libraryReadsTick, setLibraryReadsTick] = useState(0);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(`library_bookmarks_${currentUser.id}`);
@@ -881,6 +911,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [formIsPinned, setFormIsPinned] = useState(false);
   const [formWatermark, setFormWatermark] = useState(true);
   const [formAllowDownload, setFormAllowDownload] = useState(false);
+  const [formNotifyStream, setFormNotifyStream] = useState(true);
   const [formRules, setFormRules] = useState<LibraryAccessRules>({
     enabled: true,
     allowedCourseIds: [],
@@ -894,6 +925,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [isFetchingOembed, setIsFetchingOembed] = useState(false);
   const [isUploadingEbookFile, setIsUploadingEbookFile] = useState(false);
   const richEditorRef = React.useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onReadsUpdated = () => setLibraryReadsTick((t) => t + 1);
+    window.addEventListener(LIBRARY_READS_UPDATED_EVENT, onReadsUpdated);
+    return () => window.removeEventListener(LIBRARY_READS_UPDATED_EVENT, onReadsUpdated);
+  }, []);
+
+  const handleMarkItemRead = (itemId: string) => {
+    if (currentUser.role === 'student') {
+      markLibraryItemRead(currentUser.id, itemId);
+    }
+  };
+
+  const handleOpenReaderItem = (item: LibraryItem) => {
+    handleMarkItemRead(item.id);
+    setActiveReaderItem(item);
+  };
 
   const execRichCommand = (command: string, value?: string) => {
     const editor = richEditorRef.current;
@@ -1637,37 +1685,46 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   }, [allItems, activeCourse.id, currentUser, isStaff, previewAsRestrictedStudent]);
 
-  // Filter items according to visibility rules, tab, search, and bookmarks
+  // Filter items according to visibility rules & global search (keep all types so each room & count stays accurate)
   const visibleEvaluatedItems = useMemo(() => {
     return evaluatedItems.filter(({ item, access }) => {
       if ((!isStaff || previewAsRestrictedStudent) && !access.allowed && access.hideCompletely) {
         return false;
       }
-      if (filterTab !== 'all' && item.itemType !== filterTab) {
-        return false;
-      }
-      if (showBookmarksOnly && !bookmarkedIds.includes(item.id)) {
-        return false;
-      }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchTitle = item.title.toLowerCase().includes(q);
+        const matchCleanTitle = cleanLibraryDisplayTitle(item.title).toLowerCase().includes(q);
         const matchSub = (item.subtitle || '').toLowerCase().includes(q);
         const matchCat = (item.category || '').toLowerCase().includes(q);
         const matchDesc = (item.description || '').toLowerCase().includes(q);
-        return matchTitle || matchSub || matchCat || matchDesc;
+        return matchTitle || matchCleanTitle || matchSub || matchCat || matchDesc;
       }
       return true;
     });
-  }, [
-    evaluatedItems,
-    isStaff,
-    previewAsRestrictedStudent,
-    filterTab,
-    showBookmarksOnly,
-    bookmarkedIds,
-    searchQuery,
-  ]);
+  }, [evaluatedItems, isStaff, previewAsRestrictedStudent, searchQuery]);
+
+  // Handle direct deep-link opening from Course Stream Library Update Post or Banner
+  useEffect(() => {
+    if (!initialItemId) return;
+    const match = evaluatedItems.find(({ item }) => item.id === initialItemId);
+    if (match) {
+      if (match.item.itemType === 'ebook') {
+        setFilterTab('ebook');
+      } else if (match.item.itemType === 'long_note') {
+        setFilterTab('long_note');
+      }
+      if (match.access.allowed || (isStaff && !previewAsRestrictedStudent)) {
+        handleOpenReaderItem(match.item);
+      } else if (!match.access.hideCompletely) {
+        showToast(
+          'ဤစာအုပ် / မှတ်စုကို ဖတ်ရှုရန် သတ်မှတ်ထားသော Roll Call / Exam / Form လိုအပ်ချက်များ ပြည့်မီရန် လိုအပ်ပါသည်။',
+          'warning'
+        );
+      }
+      onConsumedInitialItem?.();
+    }
+  }, [initialItemId, evaluatedItems.length]);
 
   // Student eligibility inspector summary for Admin / Co-Admin
   const studentEligibilityRoster = useMemo(() => {
@@ -1693,6 +1750,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const openCreateModal = (defaultType: LibraryItemType = 'long_note') => {
     const isRestrictedType = defaultType === 'ebook' || defaultType === 'long_note';
+    setShowUploadDropdown(false);
     setEditingItem(null);
     setFormType(defaultType);
     setFormTitle('');
@@ -1704,10 +1762,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         : 'Dr. Si Thu Aung • Swanarh Academy'
     );
     setFormCategory(
-      defaultType === 'ebook'
-        ? 'သင်တန်းစာအုပ် (eBook)'
-        : defaultType === 'long_note'
-        ? 'အထူးမှတ်စု (Long Note)'
+      defaultType === 'ebook' || defaultType === 'long_note'
+        ? 'General'
         : defaultType === 'youtube'
         ? 'YouTube သင်ခန်းစာ'
         : 'TikTok ဗီဒီယို'
@@ -1721,6 +1777,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setFormIsPinned(false);
     setFormWatermark(isRestrictedType);
     setFormAllowDownload(false);
+    setFormNotifyStream(isRestrictedType);
     setFormRules(
       isRestrictedType
         ? {
@@ -1750,6 +1807,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const openEditModal = (item: LibraryItem) => {
+    setShowUploadDropdown(false);
     setEditingItem(item);
     setFormType(item.itemType);
     setFormTitle(item.title);
@@ -1764,6 +1822,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setFormIsPinned(Boolean(item.isPinned));
     setFormWatermark(item.watermarkProtected !== false);
     setFormAllowDownload(Boolean(item.allowDownload));
+    setFormNotifyStream(false);
     setFormRules({
       ...item.accessRules,
       allowedCourseIds: item.accessRules.allowedCourseIds || [],
@@ -2080,11 +2139,61 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }).catch(() => {});
     }
 
+    // Optional Auto-Notify in targeted Course Stream(s) for eBooks & Long-Form Notes
+    let streamNotifiedCoursesCount = 0;
+    if (formNotifyStream && (formType === 'ebook' || formType === 'long_note')) {
+      const targetCourses = resolveNotificationTargetCourses(
+        saved,
+        activeCourse,
+        allManagedCourses
+      );
+      const cleanTitle = cleanLibraryDisplayTitle(saved.title);
+      const typeLabel = formType === 'ebook' ? 'eBook အသစ်' : 'စာရှည်မှတ်စု အသစ်';
+      const summaryLine =
+        saved.description?.trim() ||
+        (formType === 'ebook'
+          ? 'စာကြည့်တိုက်တွင် သင်တန်း eBook စာအုပ်အသစ် တင်သွင်းထားပါသည်။ အောက်ပါခလုတ်ကိုနှိပ်၍ စာကြည့်တိုက်တွင် တိုက်ရိုက်ဖတ်ရှုနိုင်ပါသည်။'
+          : 'စာကြည့်တိုက်တွင် သင်တန်း စာရှည်မှတ်စုအသစ် တင်သွင်းထားပါသည်။ အောက်ပါခလုတ်ကိုနှိပ်၍ စာကြည့်တိုက်တွင် တိုက်ရိုက်ဖတ်ရှုနိုင်ပါသည်။');
+
+      for (const targetCourse of targetCourses) {
+        const res = ClassroomDB.addPost(
+          {
+            courseId: targetCourse.id,
+            authorId: currentUser.id,
+            authorName: currentUser.name,
+            authorRole: currentUser.role,
+            authorAvatar: currentUser.avatar || '',
+            title: `📚 [${typeLabel}] ${cleanTitle}`,
+            content: summaryLine,
+            postType: 'resource',
+            isPinned: false,
+            attachments: [
+              {
+                id: `libref-${saved.id}`,
+                name: cleanTitle,
+                url: buildLibraryStreamReferenceUrl(saved.id, saved.itemType),
+                type: 'other',
+                size: saved.category || '',
+              },
+            ],
+          },
+          currentUser
+        );
+        if (res.post) {
+          streamNotifiedCoursesCount++;
+        }
+      }
+    }
+
     setShowEditorModal(false);
     onRefresh();
     showToast(
       editingItem
-        ? 'စာကြည့်တိုက် အချက်အလက် ပြင်ဆင်သိမ်းဆည်းပြီးပါပြီ!'
+        ? streamNotifiedCoursesCount > 0
+          ? `စာကြည့်တိုက် အချက်အလက် ပြင်ဆင်ပြီး အတန်း (${streamNotifiedCoursesCount}) ခု၏ Stream တွင် အသိပေး Post တင်ပြီးပါပြီ!`
+          : 'စာကြည့်တိုက် အချက်အလက် ပြင်ဆင်သိမ်းဆည်းပြီးပါပြီ!'
+        : streamNotifiedCoursesCount > 0
+        ? `စာကြည့်တိုက်သို့ အသစ်တင်ပြီး သက်ဆိုင်ရာ အတန်း (${streamNotifiedCoursesCount}) ခု၏ Stream တွင် အသိပေး Post အလိုအလျောက် တင်ပြီးပါပြီ!`
         : 'စာကြည့်တိုက်သို့ အသစ်ထည့်သွင်းပြီးပါပြီ!'
     );
   };
@@ -2174,7 +2283,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 
     customYtItems.forEach((item) => {
-      if (showBookmarksOnly && !bookmarkedIds.includes(item.id)) return;
       if (
         q &&
         !item.title.toLowerCase().includes(q) &&
@@ -2203,7 +2311,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
 
     return Array.from(map.values());
-  }, [liveYtVideos, allItems, searchQuery, showBookmarksOnly, bookmarkedIds]);
+  }, [liveYtVideos, allItems, searchQuery]);
 
   const allTikTokGalleryVideos = useMemo(() => {
     const map = new Map<string, LiveTikTokFeedVideo>();
@@ -2214,7 +2322,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 
     customTtItems.forEach((item) => {
-      if (showBookmarksOnly && !bookmarkedIds.includes(item.id)) return;
       if (
         q &&
         !item.title.toLowerCase().includes(q) &&
@@ -2248,29 +2355,132 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
 
     return sortTikTokVideosNewestFirst(Array.from(map.values()));
-  }, [liveTtVideos, allItems, tiktokCleanHandle, searchQuery, showBookmarksOnly, bookmarkedIds]);
+  }, [liveTtVideos, allItems, tiktokCleanHandle, searchQuery]);
 
-  const readingItems = useMemo(() => {
-    return visibleEvaluatedItems.filter(
-      ({ item }) => item.itemType === 'ebook' || item.itemType === 'long_note'
-    );
-  }, [visibleEvaluatedItems]);
+  const allEbookEntries = useMemo(
+    () => visibleEvaluatedItems.filter(({ item }) => item.itemType === 'ebook'),
+    [visibleEvaluatedItems]
+  );
+
+  const allNoteEntries = useMemo(
+    () => visibleEvaluatedItems.filter(({ item }) => item.itemType === 'long_note'),
+    [visibleEvaluatedItems]
+  );
+
+  const unreadEbookCount = useMemo(
+    () =>
+      allEbookEntries.filter(({ item, access }) =>
+        isLibraryItemUnreadForStudent(currentUser, item, access.allowed)
+      ).length + (libraryReadsTick >= 0 ? 0 : 0),
+    [allEbookEntries, currentUser, libraryReadsTick]
+  );
+
+  const unreadNoteCount = useMemo(
+    () =>
+      allNoteEntries.filter(({ item, access }) =>
+        isLibraryItemUnreadForStudent(currentUser, item, access.allowed)
+      ).length + (libraryReadsTick >= 0 ? 0 : 0),
+    [allNoteEntries, currentUser, libraryReadsTick]
+  );
+
+  const activeRoomEntries = filterTab === 'ebook' ? allEbookEntries : allNoteEntries;
+
+  const availableCoursesForRoom = useMemo(() => {
+    const usedIds = new Set<string>();
+    activeRoomEntries.forEach(({ item }) => {
+      const allowed = item.accessRules?.allowedCourseIds || [];
+      if (allowed.length > 0) {
+        allowed.forEach((id) => usedIds.add(id));
+      } else if (item.courseId && item.courseId !== 'GLOBAL_LIBRARY') {
+        usedIds.add(item.courseId);
+      }
+    });
+    return allManagedCourses.filter((c) => usedIds.has(c.id));
+  }, [activeRoomEntries, allManagedCourses]);
+
+  const availableCategoriesForRoom = useMemo(() => {
+    const set = new Set<string>();
+    activeRoomEntries.forEach(({ item }) => {
+      if (item.category && item.category.trim()) {
+        set.add(item.category.trim());
+      }
+    });
+    return Array.from(set);
+  }, [activeRoomEntries]);
+
+  const applyRoomFilters = (entries: typeof allEbookEntries) => {
+    return entries.filter(({ item }) => {
+      if (roomCourseFilter !== 'all') {
+        const allowed = item.accessRules?.allowedCourseIds || [];
+        const matchesAllowed = allowed.includes(roomCourseFilter);
+        const matchesOwner = allowed.length === 0 && item.courseId === roomCourseFilter;
+        if (!matchesAllowed && !matchesOwner) return false;
+      }
+      if (roomCategoryFilter !== 'all') {
+        if ((item.category || '').trim() !== roomCategoryFilter) return false;
+      }
+      return true;
+    });
+  };
+
+  const filteredEbookEntries = useMemo(
+    () => applyRoomFilters(allEbookEntries),
+    [allEbookEntries, roomCourseFilter, roomCategoryFilter]
+  );
+
+  const filteredNoteEntries = useMemo(
+    () => applyRoomFilters(allNoteEntries),
+    [allNoteEntries, roomCourseFilter, roomCategoryFilter]
+  );
+
+  // Bookmarked collections grouped cleanly by media type
+  const bookmarkedEbooks = useMemo(
+    () => allEbookEntries.filter(({ item }) => bookmarkedIds.includes(item.id)),
+    [allEbookEntries, bookmarkedIds]
+  );
+  const bookmarkedNotes = useMemo(
+    () => allNoteEntries.filter(({ item }) => bookmarkedIds.includes(item.id)),
+    [allNoteEntries, bookmarkedIds]
+  );
+  const bookmarkedYoutube = useMemo(
+    () =>
+      allYouTubeGalleryVideos.filter((v) => bookmarkedIds.includes(`yt:${v.videoId}`)),
+    [allYouTubeGalleryVideos, bookmarkedIds]
+  );
+  const bookmarkedTiktok = useMemo(
+    () =>
+      allTikTokGalleryVideos.filter((v) => bookmarkedIds.includes(`tt:${v.videoId}`)),
+    [allTikTokGalleryVideos, bookmarkedIds]
+  );
 
   const counts = useMemo(() => {
-    let ebook = 0;
-    let long_note = 0;
-    visibleEvaluatedItems.forEach(({ item }) => {
-      if (item.itemType === 'ebook') ebook++;
-      else if (item.itemType === 'long_note') long_note++;
-    });
+    const totalBookmarks =
+      bookmarkedEbooks.length +
+      bookmarkedNotes.length +
+      bookmarkedYoutube.length +
+      bookmarkedTiktok.length;
     return {
-      all: ebook + long_note + allYouTubeGalleryVideos.length + allTikTokGalleryVideos.length,
-      ebook,
-      long_note,
+      overview:
+        allEbookEntries.length +
+        allNoteEntries.length +
+        allYouTubeGalleryVideos.length +
+        allTikTokGalleryVideos.length,
+      ebook: allEbookEntries.length,
+      long_note: allNoteEntries.length,
       youtube: allYouTubeGalleryVideos.length,
       tiktok: allTikTokGalleryVideos.length,
+      bookmarks: totalBookmarks,
     };
-  }, [visibleEvaluatedItems, allYouTubeGalleryVideos.length, allTikTokGalleryVideos.length]);
+  }, [
+    allEbookEntries.length,
+    allNoteEntries.length,
+    allYouTubeGalleryVideos.length,
+    allTikTokGalleryVideos.length,
+    bookmarkedEbooks.length,
+    bookmarkedNotes.length,
+    bookmarkedYoutube.length,
+    bookmarkedTiktok.length,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -2313,28 +2523,78 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             </div>
 
-            {/* Instructor Management Toolbar */}
+            {/* Single Unified Admin Action Bar (Consolidated Upload Dropdown + Compact Inspector & Settings) */}
             {isStaff && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openCreateModal('long_note')}
-                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-md transition-colors"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>စာအုပ် / မှတ်စုရှည် / Video အသစ်တင်ရန်</span>
-                </button>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowUploadDropdown((v) => !v)}
+                    className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-md transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>အသစ်တင်ရန်</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        showUploadDropdown ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {showUploadDropdown && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-30"
+                        onClick={() => setShowUploadDropdown(false)}
+                      />
+                      <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-40 text-slate-800 dark:text-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => openCreateModal('ebook')}
+                          className="w-full px-3.5 py-2.5 text-left text-xs font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/50 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <BookOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>eBook တင်ရန် (PDF)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCreateModal('long_note')}
+                          className="w-full px-3.5 py-2.5 text-left text-xs font-bold hover:bg-amber-50 dark:hover:bg-amber-950/50 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <FileText className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                          <span>စာရှည်မှတ်စု တင်ရန်</span>
+                        </button>
+                        <div className="my-1 border-t border-slate-200/70 dark:border-slate-800" />
+                        <button
+                          type="button"
+                          onClick={() => openCreateModal('youtube')}
+                          className="w-full px-3.5 py-2.5 text-left text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Youtube className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                          <span>YouTube Video ထည့်ရန်</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCreateModal('tiktok')}
+                          className="w-full px-3.5 py-2.5 text-left text-xs font-bold hover:bg-cyan-50 dark:hover:bg-cyan-950/50 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Video className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                          <span>TikTok Video ထည့်ရန်</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
 
                 <button
                   type="button"
                   onClick={() => setShowAccessInspectorModal(true)}
-                  className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
                   title="မည်သည့်ကျောင်းသားများ မြင်တွေ့ခွင့်ရှိသလဲ စစ်ဆေးရန်"
                 >
                   <Users className="w-3.5 h-3.5 text-amber-300" />
                   <span>
-                    မြင်တွေ့ခွင့် စစ်ရန် (
-                    {studentEligibilityRoster.filter((s) => s.evalResult.allowed).length}/
+                    မြင်တွေ့ခွင့် ({studentEligibilityRoster.filter((s) => s.evalResult.allowed).length}/
                     {studentEligibilityRoster.length})
                   </span>
                 </button>
@@ -2355,10 +2615,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     });
                     setShowChannelSettingsModal(true);
                   }}
-                  className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                  title="ကန့်သတ်ချက်နှင့် Channel Settings"
                 >
                   <Sliders className="w-3.5 h-3.5 text-amber-300" />
-                  <span>အတန်းလိုက် ကန့်သတ်ချက် & Channel</span>
+                  <span>Settings</span>
                 </button>
               </div>
             )}
@@ -2473,405 +2734,310 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           )}
 
-          {/* Segmented Library Section Controls & Search (Responsive across Mobile, Tablet & Browser) */}
-          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 min-w-0">
-            <div className="neu-inset p-1.5 rounded-2xl no-scrollbar flex items-center overflow-x-auto whitespace-nowrap snap-x gap-1.5 text-xs font-bold min-w-0 max-w-full">
-              <button
-                type="button"
-                onClick={() => setFilterTab('all')}
-                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer text-center ${
-                  filterTab === 'all'
-                    ? 'neu-raised-sm text-indigo-700 dark:text-indigo-300'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
+          {/* 6-Room Library Navigation: All-Visible Compact 3-Col Grid on Mobile (<768px) -> Clean Horizontal Bar on md+ */}
+          <div className="space-y-3 min-w-0">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 min-w-0">
+              <div
+                role="tablist"
+                aria-label="Digital Library Rooms"
+                className="bg-slate-100/85 dark:bg-slate-900/75 p-1.5 rounded-2xl border border-slate-200/70 dark:border-slate-800 grid grid-cols-3 gap-1.5 md:flex md:flex-wrap md:items-center md:gap-1.5 min-w-0"
               >
-                စာကြည့်တိုက် အားလုံး ({counts.all})
-              </button>
+                {[
+                  {
+                    id: 'overview' as LibraryFilterTab,
+                    label: 'ပင်မ (Overview)',
+                    mobileLabel: 'ပင်မ',
+                    count: counts.overview,
+                    unread: unreadEbookCount + unreadNoteCount,
+                    icon: <LayoutGrid className="w-4 h-4 shrink-0" />,
+                    accent: 'text-indigo-600 dark:text-indigo-400',
+                  },
+                  {
+                    id: 'ebook' as LibraryFilterTab,
+                    label: 'eBook စာအုပ်စင်',
+                    mobileLabel: 'eBooks',
+                    count: counts.ebook,
+                    unread: unreadEbookCount,
+                    icon: <BookOpen className="w-4 h-4 shrink-0" />,
+                    accent: 'text-emerald-600 dark:text-emerald-400',
+                  },
+                  {
+                    id: 'long_note' as LibraryFilterTab,
+                    label: 'စာရှည်မှတ်စုများ',
+                    mobileLabel: 'မှတ်စုများ',
+                    count: counts.long_note,
+                    unread: unreadNoteCount,
+                    icon: <FileText className="w-4 h-4 shrink-0" />,
+                    accent: 'text-amber-600 dark:text-amber-400',
+                  },
+                  {
+                    id: 'youtube' as LibraryFilterTab,
+                    label: 'YouTube ဗီဒီယို',
+                    mobileLabel: 'YouTube',
+                    count: counts.youtube,
+                    unread: 0,
+                    icon: <Youtube className="w-4 h-4 shrink-0" />,
+                    accent: 'text-rose-600 dark:text-rose-400',
+                  },
+                  {
+                    id: 'tiktok' as LibraryFilterTab,
+                    label: 'TikTok ဗီဒီယို',
+                    mobileLabel: 'TikTok',
+                    count: counts.tiktok,
+                    unread: 0,
+                    icon: <Video className="w-4 h-4 shrink-0" />,
+                    accent: 'text-cyan-600 dark:text-cyan-400',
+                  },
+                  {
+                    id: 'bookmarks' as LibraryFilterTab,
+                    label: 'မှတ်သားထားသည်များ',
+                    mobileLabel: 'Bookmarks',
+                    count: counts.bookmarks,
+                    unread: 0,
+                    icon: <Bookmark className="w-4 h-4 shrink-0" />,
+                    accent: 'text-amber-500',
+                  },
+                ].map((tab) => {
+                  const isActive = filterTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      role="tab"
+                      aria-selected={isActive}
+                      type="button"
+                      onClick={() => {
+                        setFilterTab(tab.id);
+                        setRoomCourseFilter('all');
+                        setRoomCategoryFilter('all');
+                      }}
+                      className={`relative min-w-0 flex flex-col items-center justify-center gap-1 py-2 px-1.5 rounded-xl min-h-[54px] text-center transition-all cursor-pointer md:flex-row md:min-h-[40px] md:px-3 md:py-2 md:gap-1.5 md:text-left md:whitespace-nowrap ${
+                        isActive
+                          ? 'bg-indigo-600 text-white shadow-sm md:bg-white md:dark:bg-slate-800 md:text-indigo-700 md:dark:text-indigo-300 md:ring-1 md:ring-indigo-200 md:dark:ring-indigo-500/40'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      {/* Mobile Top-Right Corner Unread / Count Badge */}
+                      <span className="md:hidden absolute top-1 right-1.5 pointer-events-none">
+                        {tab.unread > 0 ? (
+                          <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ring-1 ring-white dark:ring-slate-900">
+                            {tab.unread > 9 ? '9+' : tab.unread}
+                          </span>
+                        ) : tab.count > 0 ? (
+                          <span
+                            className={`min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[9px] font-bold flex items-center justify-center tabular-nums leading-none ${
+                              isActive
+                                ? 'bg-white/25 text-white'
+                                : 'bg-slate-200/90 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {tab.count}
+                          </span>
+                        ) : null}
+                      </span>
 
-              <button
-                type="button"
-                onClick={() => setFilterTab('ebook')}
-                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                  filterTab === 'ebook'
-                    ? 'neu-raised-sm text-emerald-700 dark:text-emerald-300'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <BookOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>eBook စာအုပ်စင် ({counts.ebook})</span>
-              </button>
+                      <span className={isActive ? 'text-white md:text-indigo-600 md:dark:text-indigo-400' : tab.accent}>
+                        {tab.icon}
+                      </span>
+                      <span className="md:hidden text-[11px] font-semibold leading-tight line-clamp-1 max-w-full">
+                        {tab.mobileLabel}
+                      </span>
+                      <span className="hidden md:inline text-xs font-bold leading-tight">
+                        {tab.label}
+                      </span>
+                      <span className="hidden md:inline-flex items-center gap-1 shrink-0">
+                        {tab.unread > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white font-mono text-[10px] font-extrabold tabular-nums">
+                            NEW {tab.unread}
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono text-[10px] font-bold tabular-nums">
+                            {tab.count}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setFilterTab('long_note')}
-                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                  filterTab === 'long_note'
-                    ? 'neu-raised-sm text-amber-700 dark:text-amber-300'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                <span>စာရှည်မှတ်စုများ ({counts.long_note})</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setFilterTab('youtube')}
-                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                  filterTab === 'youtube'
-                    ? 'neu-raised-sm text-rose-700 dark:text-rose-300'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <Youtube className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-                <span>YouTube ဗီဒီယို ({counts.youtube})</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setFilterTab('tiktok')}
-                className={`shrink-0 snap-start min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                  filterTab === 'tiktok'
-                    ? 'neu-raised-sm text-cyan-700 dark:text-cyan-300'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <Video className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                <span>TikTok ဗီဒီယို ({counts.tiktok})</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 w-full xl:w-auto">
-              <div className="relative flex-1 xl:w-64">
+              {/* Global Library Search Input */}
+              <div className="relative w-full xl:w-64 shrink-0">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="စာအုပ်၊ မှတ်စု၊ ဗီဒီယို ရှာရန်..."
-                  className="w-full pl-9 pr-3 py-2 rounded-xl neu-inset text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
+                  className="w-full pl-9 pr-8 py-2.5 rounded-xl neu-inset text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
-
-              <button
-                type="button"
-                onClick={() => setShowBookmarksOnly((b) => !b)}
-                className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
-                  showBookmarksOnly
-                    ? 'bg-amber-500 text-white shadow-sm'
-                    : 'neu-btn text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <Bookmark className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">မှတ်သားထားသည်များ</span>
-              </button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* SECTION 1: PREMIUM WOODEN BOOKSHELF FOR EBOOKS & LONG-FORM STUDY NOTES */}
-      {(filterTab === 'all' || filterTab === 'ebook' || filterTab === 'long_note') && (
-        <div className="neu-raised rounded-3xl p-5 sm:p-6 space-y-5">
-          <div className="flex items-center justify-between gap-3 border-b border-slate-200/70 dark:border-slate-700/60 pb-3.5">
+      {/* TAB 1: OVERVIEW LANDING ROOM (Fast, Scannable, Zero Heavy Iframes) */}
+      {filterTab === 'overview' && (
+        <LibraryOverviewRoom
+          currentUser={currentUser}
+          isStaff={isStaff}
+          previewAsRestrictedStudent={previewAsRestrictedStudent}
+          allManagedCourses={allManagedCourses}
+          ebookEntries={allEbookEntries}
+          noteEntries={allNoteEntries}
+          youtubeVideos={allYouTubeGalleryVideos}
+          tiktokVideos={allTikTokGalleryVideos}
+          bookmarkedIds={bookmarkedIds}
+          onToggleBookmark={toggleBookmark}
+          onOpenReader={handleOpenReaderItem}
+          onMarkRead={handleMarkItemRead}
+          onSwitchRoom={(tab) => {
+            setFilterTab(tab);
+            setRoomCourseFilter('all');
+            setRoomCategoryFilter('all');
+          }}
+          onSelectYouTubeVideo={(videoId) => {
+            userManuallyPickedYtRef.current = true;
+            setActiveLiveYtVideoId(videoId);
+            setFilterTab('youtube');
+          }}
+          onSelectTikTokVideo={(videoId) => {
+            userManuallyPickedTtRef.current = true;
+            setActiveLiveTtVideoId(videoId);
+            setFilterTab('tiktok');
+          }}
+          onEditItem={isStaff ? openEditModal : undefined}
+          onDeleteItem={isStaff ? handleDeleteItem : undefined}
+          onToggleDownloadPermission={isStaff ? handleToggleDownloadPermission : undefined}
+        />
+      )}
+
+      {/* TAB 2: DEDICATED EBOOK BOOKSHELF ROOM */}
+      {filterTab === 'ebook' && (
+        <div className="neu-raised rounded-3xl p-4 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800 pb-3.5">
             <div>
               <h3 className="text-sm sm:text-base font-serif font-extrabold text-slate-900 dark:text-slate-100">
-                သင်တန်း စာအုပ်စင်နှင့် အထူးစာရှည်မှတ်စုများ (eBooks & Long-Form Archives)
+                📚 eBook စာအုပ်စင် ({filteredEbookEntries.length})
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                စာအုပ် သို့မဟုတ် မှတ်စုကို နှိပ်၍ စာကြည့်တိုက် စာဖတ်ခန်း (Reading Room) ဖြင့် အေးချမ်းစွာ ဖတ်ရှုနိုင်ပါသည်
+                သင်တန်း eBook စာအုပ်များကို အတန်းနှင့် ကဏ္ဍအလိုက် စစ်ထုတ်၍ စာဖတ်ခန်းတွင် ဖတ်ရှုနိုင်ပါသည်
               </p>
             </div>
-            {isStaff && (
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openCreateModal('ebook')}
-                  className="px-3 py-1.5 rounded-xl neu-btn text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>eBook တင်ရန်</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openCreateModal('long_note')}
-                  className="px-3 py-1.5 rounded-xl neu-btn text-xs font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>စာရှည်တင်ရန်</span>
-                </button>
-              </div>
-            )}
           </div>
 
-          {readingItems.length === 0 ? (
+          <LibraryRoomFilterBar
+            courses={availableCoursesForRoom}
+            selectedCourseFilter={roomCourseFilter}
+            onSelectCourseFilter={setRoomCourseFilter}
+            categories={availableCategoriesForRoom}
+            selectedCategoryFilter={roomCategoryFilter}
+            onSelectCategoryFilter={setRoomCategoryFilter}
+          />
+
+          {filteredEbookEntries.length === 0 ? (
             <div className="neu-inset rounded-2xl p-8 text-center space-y-2">
-              <BookOpen className="w-9 h-9 text-indigo-500 mx-auto opacity-75" />
+              <BookOpen className="w-9 h-9 text-emerald-500 mx-auto opacity-75" />
               <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                ဖော်ပြရန် eBook သို့မဟုတ် စာရှည်မှတ်စု မရှိသေးပါ
+                ဖော်ပြရန် eBook စာအုပ် မရှိသေးပါ
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                 သတ်မှတ်ထားသော အတန်း၊ Roll Call %၊ Exam နှင့် အချက်အလက် Form ပြည့်မီသော ကျောင်းသားများအတွက် စာအုပ်များ ဤစာအုပ်စင်တွင် ပေါ်လာပါမည်။
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {readingItems.map(({ item, access }) => {
-                const isBookmarked = bookmarkedIds.includes(item.id);
-                const isLockedForStudent = !access.allowed;
-                const isEbook = item.itemType === 'ebook';
-
-                const allowedClassNames =
-                  item.accessRules?.allowedCourseIds &&
-                  item.accessRules.allowedCourseIds.length > 0
-                    ? allManagedCourses
-                        .filter((c) => item.accessRules.allowedCourseIds?.includes(c.id))
-                        .map((c) => c.code)
-                        .join(', ')
-                    : '';
-
-                return (
-                  <div
-                    key={item.id}
-                    className="neu-inset rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4 border border-slate-200/60 dark:border-slate-800/80 hover:border-amber-500/40 transition-all"
-                  >
-                    <div className="flex gap-4">
-                      {/* Realistic 3D Hardcover Book Spine Visual */}
-                      <div
-                        onClick={() => {
-                          if (!isLockedForStudent) setActiveReaderItem(item);
-                        }}
-                        className={`w-24 sm:w-28 h-36 sm:h-40 rounded-r-xl rounded-l-sm shrink-0 relative overflow-hidden shadow-lg flex flex-col justify-between p-2.5 text-white select-none ${
-                          !isLockedForStudent ? 'cursor-pointer hover:scale-[1.02] transition-transform' : 'opacity-75'
-                        } ${
-                          isEbook
-                            ? 'bg-gradient-to-br from-emerald-800 via-emerald-900 to-slate-950 border-l-4 border-amber-400'
-                            : 'bg-gradient-to-br from-indigo-900 via-slate-900 to-slate-950 border-l-4 border-amber-500'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <img
-                            src={OFFICIAL_ACADEMY_LOGO}
-                            alt="Logo"
-                            className="w-6 h-6 rounded-full bg-white p-0.5 object-contain"
-                          />
-                          <span className="text-[9px] font-mono uppercase tracking-wider text-amber-300 font-bold">
-                            {isEbook ? 'EBOOK' : 'NOTE'}
-                          </span>
-                        </div>
-                        <div className="my-auto">
-                          <div className="text-[11px] font-serif font-extrabold leading-tight line-clamp-3 text-amber-50">
-                            {item.title}
-                          </div>
-                        </div>
-                        <div className="text-[8px] font-mono text-amber-300/90 truncate border-t border-white/15 pt-1">
-                          SWANARH LIBRARY
-                        </div>
-                      </div>
-
-                      {/* Book Metadata & Details */}
-                      <div className="flex-1 min-w-0 space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
-                            <span className="font-bold text-amber-700 dark:text-amber-400">
-                              {isEbook ? 'သင်တန်းစာအုပ် (eBook)' : 'စာရှည်မှတ်စု (Long Note)'}
-                            </span>
-                            {item.isPinned && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="inline-flex items-center gap-0.5 text-indigo-600 dark:text-indigo-400 font-bold">
-                                  <Pin className="w-3 h-3" /> Pinned
-                                </span>
-                              </>
-                            )}
-                            {item.accessRules?.enabled && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-semibold">
-                                  <Lock className="w-3 h-3" /> Roll Call ≥{' '}
-                                  {item.accessRules.minAttendancePercentage || 80}%
-                                </span>
-                              </>
-                            )}
-                            {allowedClassNames && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-indigo-600 dark:text-indigo-300 font-semibold">
-                                  အတန်း: {allowedClassNames}
-                                </span>
-                              </>
-                            )}
-                            {isEbook && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                {item.allowDownload ? (
-                                  <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-bold">
-                                    <Download className="w-3 h-3" /> Download ခွင့်ပြုထားသည်
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-0.5 text-rose-600 dark:text-rose-400 font-bold">
-                                    <Lock className="w-3 h-3" /> Download ပိတ်ထားသည် (ဖတ်ရှုရန်သာ)
-                                  </span>
-                                )}
-                              </>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => toggleBookmark(item.id)}
-                              className={`p-1.5 rounded-lg cursor-pointer ${
-                                isBookmarked
-                                  ? 'text-amber-500'
-                                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                              }`}
-                              title="မှတ်သားရန်"
-                            >
-                              {isBookmarked ? (
-                                <BookmarkCheck className="w-4 h-4" />
-                              ) : (
-                                <Bookmark className="w-4 h-4" />
-                              )}
-                            </button>
-                            {isStaff && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => openEditModal(item)}
-                                  className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
-                                  title="ပြင်ဆင်ရန် / အတန်းနှင့် ကန့်သတ်ချက်ရွေးရန်"
-                                >
-                                  <Edit3 className="w-4 h-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteItem(item)}
-                                  className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
-                                  title="ဖျက်ရန်"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        <h4 className="text-sm sm:text-base font-serif font-extrabold text-slate-900 dark:text-slate-100 leading-snug">
-                          {item.title}
-                        </h4>
-
-                        {item.description && (
-                          <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                            {item.description}
-                          </p>
-                        )}
-
-                        {isLockedForStudent ? (
-                          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 space-y-1">
-                            <div className="flex items-center gap-1.5 text-rose-700 dark:text-rose-300 text-xs font-extrabold">
-                              <Lock className="w-3.5 h-3.5 shrink-0" />
-                              <span>ဖတ်ရှုရန် လိုအပ်ချက်များ —</span>
-                            </div>
-                            <ul className="text-[11px] text-slate-700 dark:text-slate-300 pl-4 list-disc space-y-0.5">
-                              {access.missingReasons.map((r, idx) => (
-                                <li key={idx} className="font-semibold">
-                                  {r}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        ) : (
-                          item.content && (
-                            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 italic">
-                              "{stripHtmlForPreview(item.content).slice(0, 140)}..."
-                            </p>
-                          )
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Shelf Footer */}
-                    <div className="pt-3 border-t border-slate-200/60 dark:border-slate-700/50 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {item.authorName} · {item.createdAt}
-                        </span>
-                        {isStaff && !previewAsRestrictedStudent && isEbook && (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleDownloadPermission(item)}
-                            title="ကျောင်းသားများ eBook ဒေါင်းလုဒ်ဆွဲခွင့် ဖွင့်/ပိတ် ပြောင်းရန်"
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer border transition-all ${
-                              item.allowDownload
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
-                                : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/25'
-                            }`}
-                          >
-                            {item.allowDownload ? (
-                              <>
-                                <Download className="w-3 h-3" />
-                                <span>Download ခွင့်ပြုထားသည် (ပိတ်ရန်နှိပ်ပါ)</span>
-                              </>
-                            ) : (
-                              <>
-                                <Lock className="w-3 h-3" />
-                                <span>Download ပိတ်ထားသည် (ခွင့်ပြုရန်နှိပ်ပါ)</span>
-                              </>
-                            )}
-                          </button>
-                        )}
-                      </div>
-
-                      {!isLockedForStudent && (
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setActiveReaderItem(item)}
-                            className="px-4 py-2 rounded-xl neu-btn-primary text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <BookOpen className="w-3.5 h-3.5" />
-                            <span>
-                              {isEbook ? 'စာအုပ်ဖွင့်ဖတ်ရန်' : 'စာရှည် အပြည့်အစုံဖတ်ရန်'}
-                            </span>
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </button>
-
-                          {isSafeLibraryFileUrl(item.fileUrl) &&
-                            (Boolean(item.allowDownload) ||
-                              (isStaff && !previewAsRestrictedStudent)) && (
-                              <a
-                                href={item.fileUrl}
-                                download={item.fileName || `${item.title}.pdf`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="px-3 py-2 rounded-xl neu-btn text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1 cursor-pointer"
-                                title={
-                                  !item.allowDownload && isStaff
-                                    ? 'ဆရာအကောင့်ဖြင့် ဒေါင်းလုဒ်ဆွဲရန် (ကျောင်းသားများအတွက် ပိတ်ထားသည်)'
-                                    : 'PDF ဒေါင်းလုဒ်ဆွဲရန်'
-                                }
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                                <span>PDF</span>
-                              </a>
-                            )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredEbookEntries.map((entry) => (
+                <LibraryEbookCard
+                  key={entry.item.id}
+                  entry={entry}
+                  currentUser={currentUser}
+                  isStaff={isStaff}
+                  previewAsRestrictedStudent={previewAsRestrictedStudent}
+                  allManagedCourses={allManagedCourses}
+                  isBookmarked={bookmarkedIds.includes(entry.item.id)}
+                  onToggleBookmark={toggleBookmark}
+                  onOpenReader={handleOpenReaderItem}
+                  onMarkRead={handleMarkItemRead}
+                  onEdit={isStaff ? openEditModal : undefined}
+                  onDelete={isStaff ? handleDeleteItem : undefined}
+                  onToggleDownloadPermission={isStaff ? handleToggleDownloadPermission : undefined}
+                />
+              ))}
             </div>
           )}
         </div>
       )}
 
-      {/* SECTION 2: COMPLETE YOUTUBE & TIKTOK VIDEO GALLERIES (No External "မူရင်း Link ဖွင့်ရန်" Buttons) */}
-      {(filterTab === 'all' || filterTab === 'youtube' || filterTab === 'tiktok') && (
+      {/* TAB 3: DEDICATED EDITORIAL LONG-FORM NOTES READING ROOM */}
+      {filterTab === 'long_note' && (
+        <div className="neu-raised rounded-3xl p-4 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800 pb-3.5">
+            <div>
+              <h3 className="text-sm sm:text-base font-serif font-extrabold text-slate-900 dark:text-slate-100">
+                📝 စာရှည်မှတ်စုများ (Editorial Reading Room · {filteredNoteEntries.length})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                အထူးသင်ခန်းစာ စာရှည်မှတ်စုများကို အေးချမ်းစွာ ဖတ်ရှုနိုင်ရန် သီးသန့်စုစည်းထားပါသည်
+              </p>
+            </div>
+          </div>
+
+          <LibraryRoomFilterBar
+            courses={availableCoursesForRoom}
+            selectedCourseFilter={roomCourseFilter}
+            onSelectCourseFilter={setRoomCourseFilter}
+            categories={availableCategoriesForRoom}
+            selectedCategoryFilter={roomCategoryFilter}
+            onSelectCategoryFilter={setRoomCategoryFilter}
+          />
+
+          {filteredNoteEntries.length === 0 ? (
+            <div className="neu-inset rounded-2xl p-8 text-center space-y-2">
+              <FileText className="w-9 h-9 text-amber-500 mx-auto opacity-75" />
+              <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                ဖော်ပြရန် စာရှည်မှတ်စု မရှိသေးပါ
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                သတ်မှတ်ထားသော အတန်း၊ Roll Call %၊ Exam နှင့် အချက်အလက် Form ပြည့်မီသော ကျောင်းသားများအတွက် စာရှည်မှတ်စုများ ဤနေရာတွင် ပေါ်လာပါမည်။
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredNoteEntries.map((entry) => (
+                <LibraryLongNoteCard
+                  key={entry.item.id}
+                  entry={entry}
+                  currentUser={currentUser}
+                  isStaff={isStaff}
+                  allManagedCourses={allManagedCourses}
+                  isBookmarked={bookmarkedIds.includes(entry.item.id)}
+                  onToggleBookmark={toggleBookmark}
+                  onOpenReader={handleOpenReaderItem}
+                  onEdit={isStaff ? openEditModal : undefined}
+                  onDelete={isStaff ? handleDeleteItem : undefined}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4 & TAB 5: DEDICATED YOUTUBE & TIKTOK MEDIA ROOMS (Lazy-Mounted Only When Active) */}
+      {(filterTab === 'youtube' || filterTab === 'tiktok') && (
         <div className="space-y-6">
-          {/* 2A. YouTube Channel Complete Video Theater (@swanarhacademy) */}
-          {(filterTab === 'all' || filterTab === 'youtube') && (
+          {/* 4. YouTube Channel Complete Video Theater (@swanarhacademy) */}
+          {filterTab === 'youtube' && (
             <div className="neu-raised rounded-3xl p-5 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200/70 dark:border-slate-700/60 pb-3.5">
                 <div className="flex items-center gap-3">
@@ -2900,25 +3066,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         isSyncingChannels ? 'animate-spin' : ''
                       }`}
                     />
-                    <span>ဗီဒီယိုအသစ်များ Sync ဆွဲရန်</span>
+                    <span>Sync</span>
                   </button>
                   {isStaff && (
                     <button
                       type="button"
-                      onClick={() => openCreateModal('youtube')}
-                      className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      onClick={() => setShowAdminQuickSyncYt((v) => !v)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer border transition-colors ${
+                        showAdminQuickSyncYt
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'neu-btn text-rose-700 dark:text-rose-300 border-rose-500/25'
+                      }`}
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>YouTube Video ထည့်ရန်</span>
+                      <span>Admin Quick Sync</span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${
+                          showAdminQuickSyncYt ? 'rotate-180' : ''
+                        }`}
+                      />
                     </button>
                   )}
                 </div>
               </div>
 
-              {isStaff && (
+              {isStaff && showAdminQuickSyncYt && (
                 <div className="neu-inset rounded-2xl p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center gap-2 border border-rose-500/20">
                   <span className="text-[11px] font-extrabold text-rose-700 dark:text-rose-300 shrink-0 px-1">
-                    ⚡ YouTube Link ဖြင့် ချက်ချင်း Sync သွင်းရန် —
+                    ⚡ YouTube Quick Sync —
                   </span>
                   <input
                     type="text"
@@ -2930,7 +3104,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         handleQuickVideoLinkSync(quickSyncYtLink, 'youtube');
                       }
                     }}
-                    placeholder="အသစ်တင်ထားသော YouTube Link (သို့) Video ID ကို Paste ချပါ (ဥပမာ https://youtu.be/...)"
+                    placeholder="YouTube Link (သို့) Video ID ကို Paste ချပါ (ဥပမာ https://youtu.be/...)"
                     className="flex-1 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-slate-300/70 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-rose-500"
                   />
                   <button
@@ -2949,19 +3123,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
               {/* YouTube Cinema Player + Full Video Catalog */}
               {(() => {
-                const currentVideoId =
-                  /^[a-zA-Z0-9_-]{11}$/.test(activeLiveYtVideoId)
-                    ? activeLiveYtVideoId
-                    : allYouTubeGalleryVideos[0]?.videoId ||
-                      OFFICIAL_SWANARH_YOUTUBE_VIDEOS[0]?.videoId ||
-                      'JuojeHJ4u4c';
-                const currentVideoObj =
-                  allYouTubeGalleryVideos.find((v) => v.videoId === currentVideoId) ||
-                  OFFICIAL_SWANARH_YOUTUBE_VIDEOS.find((v) => v.videoId === currentVideoId);
-                const displayVideos =
+                const baseYtVideos =
                   allYouTubeGalleryVideos.length > 0
                     ? allYouTubeGalleryVideos
                     : OFFICIAL_SWANARH_YOUTUBE_VIDEOS;
+                const ytQ = ytPlaylistSearch.trim().toLowerCase();
+                const displayVideos = ytQ
+                  ? baseYtVideos.filter((v) => v.title.toLowerCase().includes(ytQ))
+                  : baseYtVideos;
+                const currentVideoId =
+                  /^[a-zA-Z0-9_-]{11}$/.test(activeLiveYtVideoId)
+                    ? activeLiveYtVideoId
+                    : baseYtVideos[0]?.videoId ||
+                      OFFICIAL_SWANARH_YOUTUBE_VIDEOS[0]?.videoId ||
+                      'JuojeHJ4u4c';
+                const currentVideoObj =
+                  baseYtVideos.find((v) => v.videoId === currentVideoId) ||
+                  OFFICIAL_SWANARH_YOUTUBE_VIDEOS.find((v) => v.videoId === currentVideoId);
 
                 return (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
@@ -2992,20 +3170,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Full Scrollable Gallery of All Channel Videos */}
-                    <div className="lg:col-span-5 space-y-2 min-w-0">
+                    {/* Full Scrollable Gallery of All Channel Videos with Inline Search & Bookmarks */}
+                    <div className="lg:col-span-5 space-y-2.5 min-w-0">
                       <div className="text-xs font-extrabold text-slate-700 dark:text-slate-300 px-1 flex items-center justify-between gap-2">
                         <span>
-                          Channel ဗီဒီယိုစာရင်း အားလုံး ({displayVideos.length} ခု) — နှိပ်၍ ကြည့်ရှုပါ
+                          YouTube ဗီဒီယိုစာရင်း ({displayVideos.length} ခု) — နှိပ်၍ ကြည့်ရှုပါ
                         </span>
+                      </div>
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={ytPlaylistSearch}
+                          onChange={(e) => setYtPlaylistSearch(e.target.value)}
+                          placeholder="YouTube သင်ခန်းစာ ရှာရန်..."
+                          className="w-full pl-8 pr-7 py-2 rounded-xl neu-inset text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
+                        />
+                        {ytPlaylistSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setYtPlaylistSearch('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5 max-h-[380px] sm:max-h-[430px] overflow-y-auto pr-1">
                         {displayVideos.map((v, idx) => {
                           const isPlaying = v.videoId === currentVideoId;
+                          const isYtSaved = bookmarkedIds.includes(`yt:${v.videoId}`);
                           return (
-                            <button
+                            <div
                               key={v.videoId}
-                              type="button"
                               onClick={() => {
                                 userManuallyPickedYtRef.current = true;
                                 setActiveLiveYtVideoId(v.videoId);
@@ -3035,7 +3232,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                   {v.title}
                                 </p>
                               </div>
-                            </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleBookmark(`yt:${v.videoId}`);
+                                }}
+                                className={`p-1.5 rounded-lg shrink-0 cursor-pointer ${
+                                  isYtSaved
+                                    ? 'text-amber-500'
+                                    : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                }`}
+                                title="မှတ်သားရန်"
+                              >
+                                {isYtSaved ? (
+                                  <BookmarkCheck className="w-4 h-4" />
+                                ) : (
+                                  <Bookmark className="w-4 h-4" />
+                                )}
+                              </button>
+                            </div>
                           );
                         })}
                       </div>
@@ -3046,8 +3262,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           )}
 
-          {/* 2B. TikTok Channel Complete Video Gallery (@dr..si.thu.aung.s) — Direct In-App Video Player + Open TikTok */}
-          {(filterTab === 'all' || filterTab === 'tiktok') && (
+          {/* 5. TikTok Channel Complete Video Gallery (@dr..si.thu.aung.s) */}
+          {filterTab === 'tiktok' && (
             <div className="neu-raised rounded-3xl p-5 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200/70 dark:border-slate-700/60 pb-3.5">
                 <div className="flex items-center gap-3">
@@ -3086,25 +3302,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         isSyncingChannels ? 'animate-spin' : ''
                       }`}
                     />
-                    <span>TikTok အသစ်များ Sync ဆွဲရန်</span>
+                    <span>Sync</span>
                   </button>
                   {isStaff && (
                     <button
                       type="button"
-                      onClick={() => openCreateModal('tiktok')}
-                      className="px-3 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      onClick={() => setShowAdminQuickSyncTt((v) => !v)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer border transition-colors ${
+                        showAdminQuickSyncTt
+                          ? 'bg-cyan-600 text-white border-cyan-600'
+                          : 'neu-btn text-cyan-700 dark:text-cyan-300 border-cyan-500/25'
+                      }`}
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>TikTok Video ထည့်ရန်</span>
+                      <span>Admin Quick Sync</span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${
+                          showAdminQuickSyncTt ? 'rotate-180' : ''
+                        }`}
+                      />
                     </button>
                   )}
                 </div>
               </div>
 
-              {isStaff && (
+              {isStaff && showAdminQuickSyncTt && (
                 <div className="neu-inset rounded-2xl p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center gap-2 border border-cyan-500/20">
                   <span className="text-[11px] font-extrabold text-cyan-700 dark:text-cyan-300 shrink-0 px-1">
-                    ⚡ TikTok Link ဖြင့် ချက်ချင်း Sync သွင်းရန် —
+                    ⚡ TikTok Quick Sync —
                   </span>
                   <input
                     type="text"
@@ -3116,7 +3340,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         handleQuickVideoLinkSync(quickSyncTtLink, 'tiktok');
                       }
                     }}
-                    placeholder="အသစ်တင်ထားသော TikTok Link (သို့) Mobile Share Link (vt.tiktok.com/...) ကို Paste ချပါ"
+                    placeholder="TikTok Link (သို့) Mobile Share Link (vt.tiktok.com/...) ကို Paste ချပါ"
                     className="flex-1 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-slate-300/70 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
                   />
                   <button
@@ -3134,19 +3358,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               )}
 
               {(() => {
-                const displayTikTokVideos =
+                const baseTikTokVideos =
                   allTikTokGalleryVideos.length > 0
                     ? allTikTokGalleryVideos
                     : OFFICIAL_SWANARH_TIKTOK_VIDEOS;
+                const ttQ = ttPlaylistSearch.trim().toLowerCase();
+                const displayTikTokVideos = ttQ
+                  ? baseTikTokVideos.filter((v) => v.title.toLowerCase().includes(ttQ))
+                  : baseTikTokVideos;
                 const currentTikTokId = /^\d{15,22}$/.test(activeLiveTtVideoId)
                   ? activeLiveTtVideoId
-                  : displayTikTokVideos[0]?.videoId ||
+                  : baseTikTokVideos[0]?.videoId ||
                     OFFICIAL_SWANARH_TIKTOK_VIDEOS[0]?.videoId ||
                     '7686849242882690324';
                 const currentTikTokObj =
-                  displayTikTokVideos.find((v) => v.videoId === currentTikTokId) ||
+                  baseTikTokVideos.find((v) => v.videoId === currentTikTokId) ||
                   OFFICIAL_SWANARH_TIKTOK_VIDEOS.find((v) => v.videoId === currentTikTokId) ||
-                  displayTikTokVideos[0];
+                  baseTikTokVideos[0];
                 const currentTikTokUrl =
                   currentTikTokObj?.videoUrl ||
                   `https://www.tiktok.com/@${tiktokCleanHandle}/video/${currentTikTokId}`;
@@ -3236,22 +3464,42 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Right Column: Complete Interactive TikTok Video Catalog (Sorted Newest First) */}
+                    {/* Right Column: Complete Interactive TikTok Video Catalog with Inline Search & Bookmarks */}
                     <div className="lg:col-span-7 space-y-2.5 min-w-0">
                       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                         <span className="text-xs font-extrabold text-slate-700 dark:text-slate-300">
-                          @{tiktokCleanHandle} ၏ TikTok ဗီဒီယိုစာရင်း အားလုံး ({displayTikTokVideos.length}{' '}
-                          ခု · အသစ်တင်သည့် ဗီဒီယိုများ အပေါ်ဆုံး၌ ပြသထားသည်)
+                          @{tiktokCleanHandle} ၏ TikTok ဗီဒီယိုစာရင်း ({displayTikTokVideos.length} ခု)
                         </span>
+                      </div>
+
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={ttPlaylistSearch}
+                          onChange={(e) => setTtPlaylistSearch(e.target.value)}
+                          placeholder="TikTok သင်ခန်းစာ ရှာရန်..."
+                          className="w-full pl-8 pr-7 py-2 rounded-xl neu-inset text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
+                        />
+                        {ttPlaylistSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setTtPlaylistSearch('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
 
                       <div className="grid grid-cols-1 gap-2.5 max-h-[620px] overflow-y-auto pr-1">
                         {displayTikTokVideos.map((tv, i) => {
                           const isPlaying = tv.videoId === currentTikTokId;
+                          const isTtSaved = bookmarkedIds.includes(`tt:${tv.videoId}`);
                           const itemTikTokUrl =
                             tv.videoUrl ||
                             `https://www.tiktok.com/@${tiktokCleanHandle}/video/${tv.videoId}`;
-                          const isRecentNew = i < 2;
+                          const isRecentNew = i < 2 && !ttQ;
                           return (
                             <div
                               key={tv.videoId}
@@ -3302,7 +3550,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                              <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleBookmark(`tt:${tv.videoId}`);
+                                  }}
+                                  className={`p-1.5 rounded-lg cursor-pointer ${
+                                    isTtSaved
+                                      ? 'text-amber-500'
+                                      : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                  }`}
+                                  title="မှတ်သားရန်"
+                                >
+                                  {isTtSaved ? (
+                                    <BookmarkCheck className="w-4 h-4" />
+                                  ) : (
+                                    <Bookmark className="w-4 h-4" />
+                                  )}
+                                </button>
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -3317,7 +3584,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                   }`}
                                 >
                                   <Play className="w-3 h-3 fill-current" />
-                                  <span>{isPlaying ? 'ဖွင့်ထားသည်' : 'တိုက်ရိုက်ကြည့်ရန်'}</span>
+                                  <span>{isPlaying ? 'ဖွင့်ထားသည်' : 'ကြည့်ရန်'}</span>
                                 </button>
 
                                 <a
@@ -3329,7 +3596,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                   title="TikTok App / Website တွင် တိုက်ရိုက်ဖွင့်ရန်"
                                 >
                                   <ExternalLink className="w-3 h-3" />
-                                  <span>Open TikTok</span>
+                                  <span>TikTok</span>
                                 </a>
                               </div>
                             </div>
@@ -3345,11 +3612,175 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
+      {/* TAB 6: BOOKMARKS ROOM (Grouped Cleanly by Type) */}
+      {filterTab === 'bookmarks' && (
+        <div className="neu-raised rounded-3xl p-4 sm:p-6 space-y-6">
+          <div className="border-b border-slate-200/70 dark:border-slate-800 pb-3.5">
+            <h3 className="text-sm sm:text-base font-serif font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <BookmarkCheck className="w-4 h-4 text-amber-500" />
+              <span>မှတ်သားထားသည်များ (My Bookmarks · {counts.bookmarks})</span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              သင်မှတ်သားထားသော eBooks၊ စာရှည်မှတ်စုများနှင့် ဗီဒီယိုများကို အမျိုးအစားအလိုက် စုစည်းထားပါသည်
+            </p>
+          </div>
+
+          {counts.bookmarks === 0 ? (
+            <div className="neu-inset rounded-2xl p-8 text-center space-y-2">
+              <Bookmark className="w-9 h-9 text-amber-500 mx-auto opacity-75" />
+              <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                မှတ်သားထားသော စာအုပ် သို့မဟုတ် ဗီဒီယို မရှိသေးပါ
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                စာအုပ်၊ မှတ်စု သို့မဟုတ် ဗီဒီယိုတစ်ခုချင်းစီရှိ Bookmark ခလုတ်ကို နှိပ်၍ သိမ်းဆည်းထားနိုင်ပါသည်။
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {bookmarkedEbooks.length > 0 && (
+                <div className="space-y-3">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                    📚 eBooks ({bookmarkedEbooks.length})
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {bookmarkedEbooks.map((entry) => (
+                      <LibraryEbookCard
+                        key={entry.item.id}
+                        entry={entry}
+                        currentUser={currentUser}
+                        isStaff={isStaff}
+                        previewAsRestrictedStudent={previewAsRestrictedStudent}
+                        allManagedCourses={allManagedCourses}
+                        isBookmarked={true}
+                        onToggleBookmark={toggleBookmark}
+                        onOpenReader={handleOpenReaderItem}
+                        onMarkRead={handleMarkItemRead}
+                        onEdit={isStaff ? openEditModal : undefined}
+                        onDelete={isStaff ? handleDeleteItem : undefined}
+                        onToggleDownloadPermission={isStaff ? handleToggleDownloadPermission : undefined}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {bookmarkedNotes.length > 0 && (
+                <div className="space-y-3">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                    📝 စာရှည်မှတ်စုများ ({bookmarkedNotes.length})
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {bookmarkedNotes.map((entry) => (
+                      <LibraryLongNoteCard
+                        key={entry.item.id}
+                        entry={entry}
+                        currentUser={currentUser}
+                        isStaff={isStaff}
+                        allManagedCourses={allManagedCourses}
+                        isBookmarked={true}
+                        onToggleBookmark={toggleBookmark}
+                        onOpenReader={handleOpenReaderItem}
+                        onEdit={isStaff ? openEditModal : undefined}
+                        onDelete={isStaff ? handleDeleteItem : undefined}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {bookmarkedYoutube.length > 0 && (
+                <div className="space-y-3">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-rose-700 dark:text-rose-300">
+                    🎬 YouTube ဗီဒီယိုများ ({bookmarkedYoutube.length})
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {bookmarkedYoutube.map((v) => (
+                      <div
+                        key={v.videoId}
+                        onClick={() => {
+                          userManuallyPickedYtRef.current = true;
+                          setActiveLiveYtVideoId(v.videoId);
+                          setFilterTab('youtube');
+                        }}
+                        className="neu-inset rounded-2xl p-2.5 flex items-center gap-3 cursor-pointer hover:ring-2 hover:ring-rose-500/50 transition-all"
+                      >
+                        <img
+                          src={v.thumbnailUrl}
+                          alt={v.title}
+                          className="w-24 aspect-video rounded-xl object-cover shrink-0 bg-slate-900"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100 line-clamp-2">
+                            {v.title}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleBookmark(`yt:${v.videoId}`);
+                          }}
+                          className="p-1.5 text-amber-500 cursor-pointer shrink-0"
+                          title="Bookmark ဖြုတ်ရန်"
+                        >
+                          <BookmarkCheck className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {bookmarkedTiktok.length > 0 && (
+                <div className="space-y-3">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
+                    🎵 TikTok ဗီဒီယိုများ ({bookmarkedTiktok.length})
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {bookmarkedTiktok.map((tv) => (
+                      <div
+                        key={tv.videoId}
+                        onClick={() => {
+                          userManuallyPickedTtRef.current = true;
+                          setActiveLiveTtVideoId(tv.videoId);
+                          setFilterTab('tiktok');
+                        }}
+                        className="neu-inset rounded-2xl p-3 flex items-center gap-3 cursor-pointer hover:ring-2 hover:ring-cyan-500/50 transition-all"
+                      >
+                        <div className="w-10 h-10 rounded-xl bg-slate-900 text-cyan-400 flex items-center justify-center shrink-0">
+                          <Play className="w-4 h-4 fill-current" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100 line-clamp-2">
+                            {tv.title}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleBookmark(`tt:${tv.videoId}`);
+                          }}
+                          className="p-1.5 text-amber-500 cursor-pointer shrink-0"
+                          title="Bookmark ဖြုတ်ရန်"
+                        >
+                          <BookmarkCheck className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* DISTRACTION-FREE READING ROOM MODAL WITH OFFICIAL CLASSROOM LOGO WATERMARK */}
       {activeReaderItem && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
           <div
-            className={`relative w-full max-w-4xl max-h-[92vh] rounded-3xl shadow-2xl border flex flex-col overflow-hidden transition-colors ${
+            className={`relative w-full max-w-4xl max-h-[92dvh] rounded-3xl shadow-2xl border flex flex-col overflow-hidden transition-colors ${
               readerTheme === 'dark'
                 ? 'bg-slate-900 border-slate-700 text-slate-100'
                 : readerTheme === 'sepia'
@@ -3367,7 +3798,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     {activeReaderItem.itemType === 'ebook' ? 'eBook Reader' : 'Study Note Reader'}
                   </div>
                   <h3 className="text-sm sm:text-base font-serif font-extrabold truncate">
-                    {activeReaderItem.title}
+                    {cleanLibraryDisplayTitle(activeReaderItem.title)}
                   </h3>
                 </div>
               </div>
@@ -3536,10 +3967,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <a
                               href={activeReaderItem.fileUrl}
                               download={
-                                activeReaderItem.fileName || `${activeReaderItem.title}.pdf`
+                                activeReaderItem.fileName ||
+                                `${cleanLibraryDisplayTitle(activeReaderItem.title)}.pdf`
                               }
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={() => handleMarkItemRead(activeReaderItem.id)}
                               className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold flex items-center gap-1.5"
                             >
                               <Download className="w-3.5 h-3.5" />
@@ -3599,8 +4032,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* INSTRUCTOR CREATE / EDIT LIBRARY ITEM MODAL WITH CLASS-BASED & STUDENT GATING */}
       {showEditorModal && isStaff && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-          <div className="neu-raised rounded-3xl w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 sm:p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+          <div className="neu-raised rounded-3xl w-full max-w-2xl max-h-[92dvh] overflow-y-auto p-4 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700 pb-3">
               <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-slate-100">
                 {editingItem
@@ -3719,6 +4152,37 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   />
                 </div>
               </div>
+
+              {(formType === 'ebook' || formType === 'long_note') && (
+                <div className="space-y-1.5">
+                  <label className="font-extrabold text-slate-700 dark:text-slate-200 block">
+                    ကဏ္ဍ / Topic (Category Tag — Optional)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {LIBRARY_TOPIC_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setFormCategory(preset)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border transition-colors ${
+                          formCategory === preset
+                            ? 'bg-amber-500 text-slate-950 border-amber-500'
+                            : 'bg-white/60 dark:bg-slate-800/60 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    value={formCategory}
+                    onChange={(e) => setFormCategory(e.target.value)}
+                    placeholder="သို့မဟုတ် စိတ်ကြိုက် Topic ရိုက်ထည့်ပါ (ဥပမာ Essay, Grammar, Exam Prep...)"
+                    className="w-full px-3.5 py-2 rounded-xl neu-inset text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="font-extrabold text-slate-700 dark:text-slate-200 block">
@@ -4206,6 +4670,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     </div>
                   )}
 
+                  {/* Auto-Notify Class in Stream Toggle (Default ON for new eBooks & Notes) */}
+                  <div className="pt-3 border-t border-slate-300/50 dark:border-slate-700/50">
+                    <label className="flex items-start gap-3 p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/60 dark:border-amber-700/50 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formNotifyStream}
+                        onChange={(e) => setFormNotifyStream(e.target.checked)}
+                        className="w-4 h-4 accent-amber-600 mt-0.5 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Megaphone className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                          <span>
+                            သက်ဆိုင်ရာ အတန်း Stream တွင် အသိပေး Post အလိုအလျောက် တင်မည် (Notify Class in Stream)
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                          ဖွင့်ထားပါက ရွေးချယ်ထားသော အတန်း(များ)၏ Stream တွင် “စာကြည့်တိုက်တွင် ဖတ်ရှုရန် →” ခလုတ်ပါသော အသိပေး Post အလိုအလျောက် တင်ပေးပါမည် (သတ်မှတ်ချက်ပြည့်မီသော ကျောင်းသားများသာ မြင်ရပါမည်)။
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-300/50 dark:border-slate-700/50">
                     <label className="inline-flex items-center gap-2 cursor-pointer font-bold">
                       <input
@@ -4248,17 +4735,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowEditorModal(false)}
-                  className="px-4 py-2.5 rounded-xl neu-btn font-bold cursor-pointer"
+                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl neu-btn font-bold cursor-pointer"
                 >
                   မလုပ်တော့ပါ
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl neu-btn-primary font-extrabold cursor-pointer"
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl neu-btn-primary font-extrabold cursor-pointer"
                 >
                   သိမ်းဆည်းမည်
                 </button>
@@ -4270,8 +4757,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* CHANNEL & GLOBAL CLASS ACCESS RULES SETTINGS MODAL */}
       {showChannelSettingsModal && isStaff && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-          <div className="neu-raised rounded-3xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+          <div className="neu-raised rounded-3xl w-full max-w-xl max-h-[90dvh] overflow-y-auto p-4 sm:p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
                 အတန်းလိုက် မြင်တွေ့ခွင့်၊ Roll Call / Exam / Form နှင့် Channel စည်းမျဉ်းများ

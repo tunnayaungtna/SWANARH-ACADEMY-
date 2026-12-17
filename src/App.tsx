@@ -13,6 +13,10 @@ import { FirstLoginPasswordChangeModal } from './components/FirstLoginPasswordCh
 import { SelectionDictionaryTrigger } from './components/SelectionDictionaryTrigger';
 import { StudentBookDeliveryReminderBanner } from './components/BookDeliveryReminderBanner';
 import { AdaptiveAppShell } from './components/ui/AdaptiveAppShell';
+import {
+  LIBRARY_READS_UPDATED_EVENT,
+  getEligibleUnreadLibraryItems,
+} from './utils/libraryHelpers';
 import { ResponsiveModal, ResponsiveGrid } from './components/ui/ResponsivePrimitives';
 
 const CertificateModal = React.lazy(() =>
@@ -156,7 +160,19 @@ export default function App() {
     'stream' | 'attendance' | 'quizzes' | 'book_delivery' | 'library' | 'private_notes' | 'people'
   >('stream');
   const [bookDeliveryRefreshTick, setBookDeliveryRefreshTick] = useState(0);
+  const [libraryReadsTick, setLibraryReadsTick] = useState(0);
+  const [libraryInitialItemId, setLibraryInitialItemId] = useState<string | null>(null);
   const [showNavDrawer, setShowNavDrawer] = useState(false);
+
+  useEffect(() => {
+    const onReadsUpdated = () => setLibraryReadsTick((t) => t + 1);
+    window.addEventListener(LIBRARY_READS_UPDATED_EVENT, onReadsUpdated);
+    window.addEventListener('classroom-realtime-sync', onReadsUpdated);
+    return () => {
+      window.removeEventListener(LIBRARY_READS_UPDATED_EVENT, onReadsUpdated);
+      window.removeEventListener('classroom-realtime-sync', onReadsUpdated);
+    };
+  }, []);
 
   // Mobile Back Key step-by-step navigation handlers (outer to inner)
   useBackHandler(showNavDrawer, () => setShowNavDrawer(false));
@@ -1096,6 +1112,11 @@ export default function App() {
         isDrawerOpen={showNavDrawer}
         onOpenDrawer={() => setShowNavDrawer(true)}
         onCloseDrawer={() => setShowNavDrawer(false)}
+        unreadLibraryCount={
+          currentUser.role === 'student'
+            ? getEligibleUnreadLibraryItems(currentUser).length + (libraryReadsTick >= 0 ? 0 : 0)
+            : 0
+        }
       >
 
         {/* Live Private Note / Leave Request Instant Alert Banner for Admin, Co-Admin & Students */}
@@ -1253,6 +1274,44 @@ export default function App() {
             onOpenBookDeliveryTab={(courseId) => handleOpenCourseById(courseId, 'book_delivery')}
           />
         )}
+
+        {/* Course-Targeted Student Unread Digital Library Update Banner on Dashboard */}
+        {currentUser.role === 'student' &&
+          !selectedCourse &&
+          (() => {
+            const unreadLibItems = getEligibleUnreadLibraryItems(currentUser);
+            if (unreadLibItems.length === 0) return null;
+            return (
+              <div className="mb-5 p-3.5 sm:p-4 rounded-2xl neu-card ring-1 ring-amber-400/50 bg-gradient-to-r from-amber-50/85 via-white/90 to-indigo-50/75 dark:from-amber-950/35 dark:via-slate-900/90 dark:to-indigo-950/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fade-in">
+                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                  <div className="p-2.5 rounded-xl bg-amber-500 text-slate-950 shrink-0 shadow-xs">
+                    <BookOpen className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
+                      📚 စာကြည့်တိုက်တွင် သင့်အတန်းအတွက် eBook / မှတ်စု အသစ် ({unreadLibItems.length}) ခု ရောက်ရှိနေပါသည်
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                      {unreadLibItems
+                        .slice(0, 2)
+                        .map((i) => i.title)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLibraryInitialItemId(null);
+                    setShowLibraryModal(true);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold cursor-pointer shrink-0 shadow-xs self-end sm:self-center transition-colors"
+                >
+                  ကြည့်ရှုရန် →
+                </button>
+              </div>
+            );
+          })()}
 
         {appBannerError && (
           <div className="mb-5 p-4 rounded-2xl neu-inset text-rose-800 dark:text-rose-200 text-xs flex items-center justify-between gap-3">
@@ -1931,6 +1990,8 @@ export default function App() {
               course={selectedCourse || courses[0]}
               currentUser={currentUser}
               onRefresh={refreshData}
+              initialItemId={libraryInitialItemId}
+              onConsumedInitialItem={() => setLibraryInitialItemId(null)}
             />
           </Suspense>
         </ResponsiveModal>

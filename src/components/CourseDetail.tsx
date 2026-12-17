@@ -11,6 +11,10 @@ import {
 } from '../utils/attendanceSchedule';
 import { useBackHandler } from '../utils/backNavigation';
 import {
+  LIBRARY_READS_UPDATED_EVENT,
+  getEligibleUnreadLibraryItems,
+} from '../utils/libraryHelpers';
+import {
   ArrowLeft,
   MessageSquare,
   Users,
@@ -76,6 +80,14 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
     type: 'opened' | 'closed' | 'checked_in';
     message: string;
   } | null>(null);
+  const [pendingLibraryItemId, setPendingLibraryItemId] = useState<string | null>(null);
+  const [libraryReadsTick, setLibraryReadsTick] = useState(0);
+
+  useEffect(() => {
+    const onReadsUpdated = () => setLibraryReadsTick((t) => t + 1);
+    window.addEventListener(LIBRARY_READS_UPDATED_EVENT, onReadsUpdated);
+    return () => window.removeEventListener(LIBRARY_READS_UPDATED_EVENT, onReadsUpdated);
+  }, []);
 
   useEffect(() => {
     if (initialTab && initialTab !== activeTab) {
@@ -299,6 +311,10 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
   const courseQuizzesCount = ClassroomDB.getQuizzes(course.id).length;
   const courseBookDeliveriesCount = ClassroomDB.getBookDeliveries(course.id).length;
   const courseLibraryCount = ClassroomDB.getLibraryItems(course.id).length;
+  const unreadCourseLibraryCount =
+    currentUser.role === 'student'
+      ? getEligibleUnreadLibraryItems(currentUser, course.id).length + (libraryReadsTick >= 0 ? 0 : 0)
+      : 0;
   const studentAttendancePct =
     currentUser.role === 'student'
       ? ClassroomDB.calculateTotalAttendancePercentage(course.id, currentUser.id)
@@ -480,13 +496,21 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
       activeText: 'text-amber-800 dark:text-amber-300',
       activeBar: 'from-amber-500 to-orange-400',
       badge:
-        courseLibraryCount > 0 ? (
+        unreadCourseLibraryCount > 0 ? (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-rose-600 text-white font-mono text-[10px] font-extrabold tabular-nums shadow-xs">
+            NEW {unreadCourseLibraryCount}
+          </span>
+        ) : courseLibraryCount > 0 ? (
           <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 font-mono text-[10px] font-bold tabular-nums">
             {courseLibraryCount}
           </span>
         ) : undefined,
       mobileBadge: (isActive) =>
-        courseLibraryCount > 0 ? (
+        unreadCourseLibraryCount > 0 ? (
+          <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ring-1 ring-white dark:ring-slate-900">
+            {unreadCourseLibraryCount > 9 ? '9+' : unreadCourseLibraryCount}
+          </span>
+        ) : courseLibraryCount > 0 ? (
           <span
             className={`min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ${
               isActive
@@ -845,6 +869,10 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
             onRefresh={onRefresh}
             onOpenAttendance={() => handleSwitchTab('attendance')}
             onOpenPrivateNotes={() => handleSwitchTab('private_notes')}
+            onOpenLibrary={(itemId) => {
+              setPendingLibraryItemId(itemId || null);
+              handleSwitchTab('library');
+            }}
           />
         )}
 
@@ -879,6 +907,8 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
               currentUser={currentUser}
               onRefresh={onRefresh}
               onNavigateTab={(t) => handleSwitchTab(t)}
+              initialItemId={pendingLibraryItemId}
+              onConsumedInitialItem={() => setPendingLibraryItemId(null)}
             />
           )}
 

@@ -37,6 +37,7 @@ export interface AdaptiveAppShellProps {
   isDrawerOpen: boolean;
   onOpenDrawer: () => void;
   onCloseDrawer: () => void;
+  unreadLibraryCount?: number;
   children: React.ReactNode;
 }
 
@@ -65,6 +66,7 @@ export const AdaptiveAppShell: React.FC<AdaptiveAppShellProps> = ({
   isDrawerOpen,
   onOpenDrawer,
   onCloseDrawer,
+  unreadLibraryCount = 0,
   children,
 }) => {
   const isStaff = currentUser.role === 'admin' || currentUser.role === 'co_admin';
@@ -163,10 +165,17 @@ export const AdaptiveAppShell: React.FC<AdaptiveAppShellProps> = ({
           <button
             type="button"
             onClick={() => handleNavAction(onOpenLibrary)}
-            className="w-full flex items-center gap-2.5 px-3 py-2.5 min-h-[42px] rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition-colors cursor-pointer text-left"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2.5 min-h-[42px] rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition-colors cursor-pointer text-left"
           >
-            <BookOpen className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span className="truncate">Library စာကြည့်တိုက်</span>
+            <span className="flex items-center gap-2.5 min-w-0">
+              <BookOpen className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="truncate">Library စာကြည့်တိုက်</span>
+            </span>
+            {unreadLibraryCount > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono text-[10px] font-extrabold tabular-nums shrink-0 shadow-xs">
+                {unreadLibraryCount > 9 ? '9+' : unreadLibraryCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -351,10 +360,15 @@ export const AdaptiveAppShell: React.FC<AdaptiveAppShellProps> = ({
           <button
             type="button"
             onClick={onOpenLibrary}
-            className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 font-semibold transition-colors cursor-pointer"
+            className="relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 font-semibold transition-colors cursor-pointer"
           >
             <BookOpen className="w-5 h-5 shrink-0" />
             <span className="text-[10px] leading-none truncate max-w-full">Library</span>
+            {unreadLibraryCount > 0 && (
+              <span className="absolute top-1 right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white font-mono text-[9px] font-extrabold flex items-center justify-center tabular-nums leading-none ring-1 ring-white dark:ring-slate-900">
+                {unreadLibraryCount > 9 ? '9+' : unreadLibraryCount}
+              </span>
+            )}
           </button>
 
           <button

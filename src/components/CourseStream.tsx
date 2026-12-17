@@ -25,6 +25,14 @@ import {
 } from '../utils/attendanceSchedule';
 import { resolveAvatarUrl, DEFAULT_AVATAR_SVG } from '../data/presetAvatars';
 import {
+  LIBRARY_READS_UPDATED_EVENT,
+  canUserSeeLibraryStreamPost,
+  extractLibraryStreamUpdateFromPost,
+  getEligibleUnreadLibraryItems,
+  isLibraryStreamReferenceUrl,
+} from '../utils/libraryHelpers';
+import {
+  BookOpen,
   MessageSquare,
   ThumbsUp,
   Pin,
@@ -73,6 +81,7 @@ interface CourseStreamProps {
   onRefresh: () => void;
   onOpenAttendance?: () => void;
   onOpenPrivateNotes?: () => void;
+  onOpenLibrary?: (itemId?: string) => void;
 }
 
 export const CourseStream: React.FC<CourseStreamProps> = ({
@@ -82,6 +91,7 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
   onRefresh,
   onOpenAttendance,
   onOpenPrivateNotes,
+  onOpenLibrary,
 }) => {
   // Post Composer State (for Admin/Instructor)
   const [isComposing, setIsComposing] = useState(false);
@@ -192,7 +202,29 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
     [posts]
   );
   const [streamAttTick, setStreamAttTick] = useState(0);
+  const [libraryReadsTick, setLibraryReadsTick] = useState(0);
   const [liveNowMs, setLiveNowMs] = useState<number>(() => getServerSyncedNowMs());
+
+  useEffect(() => {
+    const onReadsUpdated = () => setLibraryReadsTick((t) => t + 1);
+    window.addEventListener(LIBRARY_READS_UPDATED_EVENT, onReadsUpdated);
+    window.addEventListener('classroom-realtime-sync', onReadsUpdated);
+    return () => {
+      window.removeEventListener(LIBRARY_READS_UPDATED_EVENT, onReadsUpdated);
+      window.removeEventListener('classroom-realtime-sync', onReadsUpdated);
+    };
+  }, []);
+
+  const unreadCourseLibraryItems = useMemo(
+    () => getEligibleUnreadLibraryItems(currentUser, course.id),
+    [currentUser, course.id, libraryReadsTick, posts.length]
+  );
+
+  // Filter out Library Update announcement posts for ineligible students so restricted items never leak
+  const visibleStreamPosts = useMemo(
+    () => posts.filter((p) => canUserSeeLibraryStreamPost(p, currentUser, course.id)),
+    [posts, currentUser, course.id, libraryReadsTick]
+  );
 
   // Sync server clock once and tick every 15 seconds so Scheduled -> Open -> Auto-Closed transitions happen live
   useEffect(() => {
@@ -890,6 +922,35 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Course-Targeted Unread Library Update Banner for Eligible Students */}
+      {currentUser.role === 'student' && unreadCourseLibraryItems.length > 0 && onOpenLibrary && (
+        <div className="neu-card rounded-2xl p-3.5 sm:p-4 ring-1 ring-amber-400/50 bg-gradient-to-r from-amber-50/85 via-white/90 to-indigo-50/75 dark:from-amber-950/35 dark:via-slate-900/90 dark:to-indigo-950/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <BookOpen className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
+                📚 စာကြည့်တိုက်တွင် သင့်အတန်းအတွက် eBook / မှတ်စု အသစ် ({unreadCourseLibraryItems.length}) ခု ရောက်ရှိနေပါသည်
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                {unreadCourseLibraryItems
+                  .slice(0, 2)
+                  .map((it) => it.title)
+                  .join(' · ')}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenLibrary()}
+            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shrink-0 cursor-pointer shadow-xs transition-colors self-end sm:self-center"
+          >
+            ကြည့်ရှုရန် →
+          </button>
+        </div>
+      )}
 
       {/* Instructor Live Open Attendance Status & Quick-Close Banner in Stream */}
       {isInstructor && openAttendanceSessions.length > 0 && (
@@ -1987,7 +2048,7 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
 
       {/* Stream Posts Feed */}
       <div className="space-y-5 sm:space-y-6">
-        {posts.length === 0 ? (
+        {visibleStreamPosts.length === 0 ? (
           <div className="p-8 text-center neu-card rounded-3xl text-slate-500 dark:text-slate-400">
             <MessageSquare className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
             <p className="text-sm font-bold text-slate-700 dark:text-slate-300">No stream posts yet</p>
@@ -1996,10 +2057,14 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
             </p>
           </div>
         ) : (
-          posts.slice(0, visiblePostLimit).map((post) => {
+          visibleStreamPosts.slice(0, visiblePostLimit).map((post) => {
             const hasLiked = post.likes.includes(currentUser.id);
             const isCommentsOpen = Boolean(expandedComments[post.id]);
             const isPostScheduled = post.status === 'scheduled';
+            const libraryRef = extractLibraryStreamUpdateFromPost(post);
+            const regularAttachments = (post.attachments || []).filter(
+              (att) => !isLibraryStreamReferenceUrl(att.url)
+            );
 
             return (
               <article
@@ -2204,17 +2269,48 @@ export const CourseStream: React.FC<CourseStreamProps> = ({
                         </div>
                       );
                     })()}
+                    {/* Direct Library Update Card Action (Auto-Posted from Digital Library) */}
+                    {libraryRef && onOpenLibrary && (
+                      <div className="mt-3 p-3 sm:p-3.5 rounded-2xl bg-gradient-to-r from-amber-50/90 via-white to-indigo-50/80 dark:from-amber-950/30 dark:via-slate-900 dark:to-indigo-950/30 border border-amber-300/60 dark:border-amber-700/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+                          <span
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0 ${
+                              libraryRef.itemType === 'ebook'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-amber-500 text-slate-950'
+                            }`}
+                          >
+                            {libraryRef.itemType === 'ebook'
+                              ? '📚 eBook အသစ်'
+                              : '📝 စာရှည်မှတ်စု အသစ်'}
+                          </span>
+                          {libraryRef.category && (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-semibold">
+                              {libraryRef.category}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenLibrary(libraryRef.itemId)}
+                          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs shrink-0 transition-colors"
+                        >
+                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                          <span>စာကြည့်တိုက်တွင် ဖတ်ရှုရန် →</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 {/* Attachments Section - Any File Format */}
-                {post.attachments && post.attachments.length > 0 && (
+                {regularAttachments.length > 0 && (
                   <div className="px-3.5 sm:px-5 py-2 space-y-2">
                     <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
-                      Attachments ({post.attachments.length} files):
+                      Attachments ({regularAttachments.length} files):
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                      {post.attachments.map((att) => {
+                      {regularAttachments.map((att) => {
                         const isImg = att.type === 'image';
                         const isAudio = att.type === 'audio';
                         const isVideo = att.type === 'video';
