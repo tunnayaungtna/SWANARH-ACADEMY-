@@ -610,3 +610,45 @@ html.dark .premium-tab-active {
     inset 0 1px 1px 0 rgba(255, 255, 255, 0.25);
 }
 
+/* ==========================================================================
+   CLEAN A4 PRINT STYLESHEET — STUDENT REPORT CARD (INK-FRIENDLY)
+   ========================================================================== */
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+@media print {
+  html,
+  body,
+  html.dark,
+  html.dark body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.printing-student-report > *:not(#student-report-print-root) {
+    display: none !important;
+  }
+
+  body.printing-student-report #student-report-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-family: 'Padauk', 'Pyidaungsu', 'Noto Sans Myanmar', 'Plus Jakarta Sans', system-ui, sans-serif !important;
+  }
+
+  #student-report-print-root table {
+    page-break-inside: auto;
+  }
+
+  #student-report-print-root tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+}

@@ -13,6 +13,7 @@ import {
   MessageSquare,
   FileQuestion,
   BookOpen,
+  FileBarChart2,
 } from 'lucide-react';
 
 interface CourseCardProps {
@@ -29,9 +30,11 @@ interface CourseCardProps {
       | 'quizzes'
       | 'book_delivery'
       | 'library'
+      | 'report_card'
       | 'private_notes'
       | 'people'
   ) => void;
+  onOpenReportCard?: (course: Course) => void;
   onRefresh?: () => void;
 }
 
@@ -42,6 +45,7 @@ export const CourseCard: React.FC<CourseCardProps> = ({
   courseIndex: _courseIndex = 0,
   totalCourses: _totalCourses = 1,
   onSelectCourse,
+  onOpenReportCard,
   onRefresh,
 }) => {
   const isInstructor = currentUser.role === 'admin' || currentUser.role === 'co_admin';
@@ -289,11 +293,28 @@ export const CourseCard: React.FC<CourseCardProps> = ({
 
         {/* Recessed Tactile Card Footer */}
         <div className="neu-inset-sm px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-xs mt-1">
-          <span className="text-slate-500 dark:text-slate-400 font-mono font-medium truncate tabular-nums">
-            {isInstructor
-              ? `${course.enrolledStudentIds.length} Enrolled Students`
-              : `${course.totalLessons} Lessons · Access Granted`}
-          </span>
+          {currentUser.role === 'student' ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onOpenReportCard) {
+                  onOpenReportCard(course);
+                } else {
+                  onSelectCourse(course, 'report_card');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/85 dark:bg-slate-800/90 hover:bg-indigo-50 dark:hover:bg-indigo-950/70 border border-indigo-200/80 dark:border-indigo-700/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-extrabold transition-colors cursor-pointer shrink-0"
+              title="ဤအတန်းအတွက် ကျွန်ုပ်၏ Report Card ကြည့်ရန်"
+            >
+              <FileBarChart2 className="w-3.5 h-3.5 shrink-0" />
+              <span>မှတ်တမ်း</span>
+            </button>
+          ) : (
+            <span className="text-slate-500 dark:text-slate-400 font-mono font-medium truncate tabular-nums">
+              {`${course.enrolledStudentIds.length} Enrolled Students`}
+            </span>
+          )}
 
           <span className="flex items-center gap-1 font-extrabold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform shrink-0">
             <span>အတန်းဝင်ရန်</span>

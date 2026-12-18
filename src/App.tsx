@@ -62,6 +62,12 @@ const LibraryView = React.lazy(() =>
 const DictionaryModal = React.lazy(() =>
   import('./components/DictionaryModal').then((m) => ({ default: m.DictionaryModal }))
 );
+const StudentReportCardView = React.lazy(() =>
+  import('./components/StudentReportCardView').then((m) => ({
+    default: m.StudentReportCardView,
+  }))
+);
+import { clearStudentSelfReportCache } from './services/studentReportService';
 import {
   dispatchDeviceNotification,
   DeviceAlertPayload,
@@ -97,6 +103,7 @@ import {
   Copy,
   ExternalLink,
   RefreshCw,
+  FileBarChart2,
 } from 'lucide-react';
 
 export default function App() {
@@ -146,6 +153,8 @@ export default function App() {
   const [showDigitalIdCardModal, setShowDigitalIdCardModal] = useState(false);
   const [showStudyNotebookModal, setShowStudyNotebookModal] = useState(false);
   const [showTelegramHotlineModal, setShowTelegramHotlineModal] = useState(false);
+  const [showStudentReportModal, setShowStudentReportModal] = useState(false);
+  const [studentReportCourseId, setStudentReportCourseId] = useState<string>('');
   const [dictionaryInitialQuery, setDictionaryInitialQuery] = useState('');
   const [showReorderPanel, setShowReorderPanel] = useState(false);
   const [draggedCourseId, setDraggedCourseId] = useState<string | null>(null);
@@ -157,7 +166,7 @@ export default function App() {
   const [livePushBanner, setLivePushBanner] = useState<DeviceAlertPayload | null>(null);
   const livePushTimerRef = useRef<number | null>(null);
   const [selectedCourseInitialTab, setSelectedCourseInitialTab] = useState<
-    'stream' | 'attendance' | 'quizzes' | 'book_delivery' | 'library' | 'private_notes' | 'people'
+    'stream' | 'attendance' | 'quizzes' | 'book_delivery' | 'library' | 'report_card' | 'private_notes' | 'people'
   >('stream');
   const [bookDeliveryRefreshTick, setBookDeliveryRefreshTick] = useState(0);
   const [libraryReadsTick, setLibraryReadsTick] = useState(0);
@@ -192,6 +201,7 @@ export default function App() {
   useBackHandler(showDigitalIdCardModal, () => setShowDigitalIdCardModal(false));
   useBackHandler(showStudyNotebookModal, () => setShowStudyNotebookModal(false));
   useBackHandler(showTelegramHotlineModal, () => setShowTelegramHotlineModal(false));
+  useBackHandler(showStudentReportModal, () => setShowStudentReportModal(false));
 
   const handleOpenDictionary = (initialWord?: string) => {
     setDictionaryInitialQuery(initialWord ? initialWord.trim() : '');
@@ -926,10 +936,19 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    clearStudentSelfReportCache();
     ClassroomDB.logout();
     setCurrentUser(null);
     setSelectedCourse(null);
+    setShowStudentReportModal(false);
     setCourses([]);
+  };
+
+  const handleOpenStudentReportModal = (courseId?: string) => {
+    if (!currentUser || currentUser.role !== 'student') return;
+    const targetId = courseId || selectedCourse?.id || courses[0]?.id || '';
+    setStudentReportCourseId(targetId);
+    setShowStudentReportModal(true);
   };
 
   const handleOpenCourse = (
@@ -940,6 +959,7 @@ export default function App() {
       | 'quizzes'
       | 'book_delivery'
       | 'library'
+      | 'report_card'
       | 'private_notes'
       | 'people' = 'stream'
   ) => {
@@ -981,6 +1001,7 @@ export default function App() {
       | 'quizzes'
       | 'book_delivery'
       | 'library'
+      | 'report_card'
       | 'private_notes'
       | 'people' = 'stream'
   ) => {
@@ -1402,8 +1423,20 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Primary Admin / Co-Admin Management Suite & Sign Out */}
+                {/* Primary Role Actions & Sign Out */}
                 <div className="flex flex-wrap items-center gap-2 self-stretch lg:self-center shrink-0">
+                  {currentUser.role === 'student' && courses.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenStudentReportModal(courses[0]?.id)}
+                      className="neu-btn-indigo flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 text-white text-xs font-extrabold rounded-2xl cursor-pointer shadow-xs"
+                      title="ကျွန်ုပ်၏ မှတ်တမ်းနှင့် Library ဖတ်ရှုခွင့် စစ်ဆေးရန်"
+                    >
+                      <FileBarChart2 className="w-4 h-4 shrink-0" />
+                      <span>ကျွန်ုပ်၏ Report Card</span>
+                    </button>
+                  )}
+
                   {(currentUser.role === 'admin' || currentUser.role === 'co_admin') && (
                     <>
                       <button
@@ -1850,6 +1883,11 @@ export default function App() {
                             courseIndex={fullIdx >= 0 ? fullIdx : 0}
                             totalCourses={courses.length}
                             onSelectCourse={handleOpenCourse}
+                            onOpenReportCard={
+                              currentUser.role === 'student'
+                                ? (c) => handleOpenStudentReportModal(c.id)
+                                : undefined
+                            }
                             onRefresh={refreshData}
                           />
                         );
@@ -1995,6 +2033,40 @@ export default function App() {
             />
           </Suspense>
         </ResponsiveModal>
+
+        {/* Student Self-Only Report Card Modal (Opened from Dashboard Header or Course Card Shortcut) */}
+        {currentUser.role === 'student' && (
+          <ResponsiveModal
+            isOpen={showStudentReportModal}
+            onClose={() => setShowStudentReportModal(false)}
+            size="2xl"
+            title="ကျွန်ုပ်၏ မှတ်တမ်း (My Report Card)"
+            subtitle="Attendance · Exams · Library Eligibility · Book Delivery"
+            icon={<FileBarChart2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />}
+            surfaceClassName="neu-canvas"
+            bodyClassName="p-3 sm:p-5 overflow-x-clip"
+          >
+            <Suspense
+              fallback={
+                <div className="p-8 text-center text-xs font-bold text-slate-500 dark:text-slate-400">
+                  ⏳ မှတ်တမ်းအချက်အလက်များ ဖွင့်နေပါသည်...
+                </div>
+              }
+            >
+              <StudentReportCardView
+                currentUser={currentUser}
+                enrolledCourses={courses}
+                selectedCourseId={studentReportCourseId || courses[0]?.id || ''}
+                onSelectCourseId={(cid) => setStudentReportCourseId(cid)}
+                onNavigateToCourseTab={(cid, tab) => {
+                  setShowStudentReportModal(false);
+                  handleOpenCourseById(cid, tab);
+                }}
+                isModalView={true}
+              />
+            </Suspense>
+          </ResponsiveModal>
+        )}
 
         {/* Cross-Device Live Push Notification Banner (Phone, Tablet & Computer Browser) */}
         {livePushBanner && (

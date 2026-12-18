@@ -28,6 +28,7 @@ import {
   RefreshCw,
   BookOpen,
   GraduationCap,
+  FileBarChart2,
 } from 'lucide-react';
 
 const AttendanceView = lazy(() =>
@@ -42,6 +43,9 @@ const BookDeliveryView = lazy(() =>
 const LibraryView = lazy(() =>
   import('./LibraryView').then((m) => ({ default: m.LibraryView }))
 );
+const StudentReportCardView = lazy(() =>
+  import('./StudentReportCardView').then((m) => ({ default: m.StudentReportCardView }))
+);
 
 export type ClassroomTab =
   | 'stream'
@@ -49,6 +53,7 @@ export type ClassroomTab =
   | 'quizzes'
   | 'library'
   | 'book_delivery'
+  | 'report_card'
   | 'private_notes'
   | 'people';
 
@@ -262,6 +267,13 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
         await ClassroomDB.syncBookDeliveriesFromCloud(true);
       } else if (targetTab === 'library') {
         await ClassroomDB.syncLibraryFromCloud(course.id, true);
+      } else if (targetTab === 'report_card') {
+        await Promise.all([
+          ClassroomDB.syncAttendanceFromCloud(true),
+          ClassroomDB.syncQuizzesFromCloud(true),
+          ClassroomDB.syncBookDeliveriesFromCloud(true),
+          ClassroomDB.syncLibraryFromCloud(course.id, true),
+        ]);
       } else if (targetTab === 'people') {
         await ClassroomDB.pullFromSupabase({
           force: true,
@@ -550,6 +562,22 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
           </span>
         ) : null,
     },
+    ...(currentUser.role === 'student'
+      ? [
+          {
+            id: 'report_card' as ClassroomTab,
+            label: 'မှတ်တမ်း',
+            mobileLabel: 'မှတ်တမ်း',
+            subLabel: 'Report Card',
+            icon: (
+              <FileBarChart2 className="w-4 h-4 sm:w-[18px] sm:h-[18px] md:w-4 md:h-4 shrink-0" />
+            ),
+            activeIconBg: 'bg-gradient-to-br from-indigo-500 to-emerald-600 text-white shadow-xs',
+            activeText: 'text-indigo-700 dark:text-indigo-300',
+            activeBar: 'from-indigo-500 to-emerald-500',
+          },
+        ]
+      : []),
     {
       id: 'private_notes',
       label: 'သီးသန့်စာ',
@@ -917,6 +945,15 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
               course={course}
               currentUser={currentUser}
               onRefresh={onRefresh}
+            />
+          )}
+
+          {activeTab === 'report_card' && currentUser.role === 'student' && (
+            <StudentReportCardView
+              currentUser={currentUser}
+              enrolledCourses={[course]}
+              selectedCourseId={course.id}
+              onNavigateToCourseTab={(_courseId, tab) => handleSwitchTab(tab)}
             />
           )}
         </Suspense>
