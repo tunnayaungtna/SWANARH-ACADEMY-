@@ -9,6 +9,7 @@ import {
   Quiz,
   QuizQuestion,
   QuizSubmission,
+  ShortAnswerManualGrade,
   AttendanceSession,
   AttendanceRecord,
   RealtimeAttendancePatch,
@@ -43,6 +44,10 @@ import {
   computeAttendanceLifecycle,
   setServerClockOffsetFromIso,
 } from '../utils/attendanceSchedule';
+import {
+  evaluateQuizSubmission,
+  isShortAnswerQuestion,
+} from '../utils/examGrading';
 
 export const NOTIFICATION_TTL_MS = 30 * 60 * 1000; // 30 minutes auto-delete window
 export const AUDIT_LOG_TTL_MS = 2 * 24 * 60 * 60 * 1000; // 2 days (48 hours) security audit auto-delete window
@@ -5129,8 +5134,30 @@ export class SupabaseService {
             normalizedCi = 7;
           }
         }
+        const qMeta = q as QuizQuestion;
+        const normalizedQuestionType =
+          qMeta.questionType === 'short_answer' ? 'short_answer' : 'mcq';
+        const normalizedAccepted = Array.isArray(qMeta.acceptedAnswers)
+          ? qMeta.acceptedAnswers.map((a) => String(a ?? '').trim()).filter(Boolean)
+          : undefined;
         return {
           ...q,
+          ...(normalizedQuestionType === 'short_answer'
+            ? {
+                questionType: 'short_answer' as const,
+                options: Array.isArray(qMeta.options) ? qMeta.options : [],
+                acceptedAnswers: normalizedAccepted || [],
+                shortAnswerMatchMode:
+                  qMeta.shortAnswerMatchMode === 'exact_flexible' ||
+                  qMeta.shortAnswerMatchMode === 'keywords' ||
+                  qMeta.shortAnswerMatchMode === 'manual_only'
+                    ? qMeta.shortAnswerMatchMode
+                    : normalizedAccepted && normalizedAccepted.length > 0
+                    ? 'exact_flexible'
+                    : 'manual_only',
+                sampleAnswer: typeof qMeta.sampleAnswer === 'string' ? qMeta.sampleAnswer : '',
+              }
+            : {}),
           ...(normalizedCi !== undefined ? { correctIndex: normalizedCi } : {}),
         } as QuizQuestion;
       });
@@ -5217,7 +5244,9 @@ export class SupabaseService {
    */
   static async gradeQuizAgainstAuthoritativeRow(
     quizId: string,
-    normalizedAnswers: Record<string, number>
+    normalizedAnswers: Record<string, number>,
+    textAnswers?: Record<string, string>,
+    manualGrades?: Record<string, ShortAnswerManualGrade>
   ): Promise<{
     found: boolean;
     score: number;
@@ -5225,6 +5254,8 @@ export class SupabaseService {
     correctCount: number;
     totalQuestions: number;
     passingScore: number;
+    pendingManualReviewCount: number;
+    hasShortQuestions: boolean;
     reviewQuestions: QuizQuestion[];
   } | null> {
     try {
@@ -5238,38 +5269,27 @@ export class SupabaseService {
 
       const decodedQuiz = this.decodeQuizRow(quizRow as unknown as Record<string, unknown>);
       const cleanQs = (decodedQuiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__');
-      const totalQuestions = cleanQs.length;
-      let correctCount = 0;
-
-      cleanQs.forEach((q, idx) => {
-        if (typeof q.correctIndex !== 'number') return;
-        const studentAns =
-          normalizedAnswers[q.id] !== undefined
-            ? normalizedAnswers[q.id]
-            : normalizedAnswers[String(idx)];
-        if (studentAns !== undefined && Number(studentAns) === Number(q.correctIndex)) {
-          correctCount++;
-        }
-      });
-
       const passingScore =
         typeof decodedQuiz.passingScore === 'number' ? decodedQuiz.passingScore : 60;
-      const score =
-        decodedQuiz.itemType === 'data_form' || totalQuestions === 0
-          ? 100
-          : Math.round((correctCount / totalQuestions) * 100);
-      const passed =
-        decodedQuiz.itemType === 'data_form' || totalQuestions === 0
-          ? true
-          : score >= passingScore;
+
+      const evalRes = evaluateQuizSubmission({
+        questions: cleanQs,
+        answers: normalizedAnswers,
+        textAnswers,
+        manualGrades,
+        passingScore,
+        isDataForm: decodedQuiz.itemType === 'data_form',
+      });
 
       return {
         found: true,
-        score,
-        passed,
-        correctCount,
-        totalQuestions,
+        score: evalRes.score,
+        passed: evalRes.passed,
+        correctCount: evalRes.correctCount,
+        totalQuestions: evalRes.totalQuestions,
         passingScore,
+        pendingManualReviewCount: evalRes.pendingManualReviewCount,
+        hasShortQuestions: evalRes.hasShortQuestions,
         reviewQuestions: cleanQs,
       };
     } catch {
@@ -5302,7 +5322,11 @@ export class SupabaseService {
 
       if (!quizErr && quizRow) {
         const decoded = this.decodeQuizRow(quizRow as unknown as Record<string, unknown>);
-        if (decoded.questions.some((q) => typeof q.correctIndex === 'number')) {
+        if (
+          decoded.questions.some(
+            (q) => typeof q.correctIndex === 'number' || isShortAnswerQuestion(q)
+          )
+        ) {
           return {
             success: true,
             questions: decoded.questions,
@@ -5356,6 +5380,8 @@ export class SupabaseService {
     studentName: string;
     studentUsername?: string;
     answers: Record<string, number>;
+    textAnswers?: Record<string, string>;
+    manualGrades?: Record<string, ShortAnswerManualGrade>;
     formResponses?: Record<string, string>;
     timeSpentSeconds?: number;
     startedAtMs?: number;
@@ -5371,6 +5397,7 @@ export class SupabaseService {
     passed?: boolean;
     correctCount?: number;
     totalQuestions?: number;
+    pendingManualReviewCount?: number;
     attemptCount?: number;
     submissionId?: string;
     reviewQuestions?: QuizQuestion[];
@@ -5399,10 +5426,22 @@ export class SupabaseService {
       }
     }
 
+    const cleanTextAnswers: Record<string, string> | undefined =
+      params.textAnswers && Object.keys(params.textAnswers).length > 0
+        ? Object.fromEntries(
+            Object.entries(params.textAnswers).map(([k, v]) => [k, String(v ?? '')])
+          )
+        : undefined;
+
     const metaPayload = {
       courseId: params.courseId,
       studentName: params.studentName,
       studentUsername: params.studentUsername,
+      textAnswers: cleanTextAnswers,
+      manualGrades:
+        params.manualGrades && Object.keys(params.manualGrades).length > 0
+          ? params.manualGrades
+          : undefined,
       formResponses: params.formResponses || undefined,
       timeSpentSeconds: params.timeSpentSeconds,
       startedAtMs: params.startedAtMs,
@@ -5418,7 +5457,9 @@ export class SupabaseService {
       try {
         const authGrade = await this.gradeQuizAgainstAuthoritativeRow(
           params.quizId,
-          normalizedAnswers
+          normalizedAnswers,
+          cleanTextAnswers,
+          params.manualGrades
         );
 
         const { data: rpcData, error: rpcErr } = await supabase.rpc('submit_quiz_attempt', {
@@ -5461,18 +5502,22 @@ export class SupabaseService {
               typeof resObj.correctCount === 'number' ? resObj.correctCount : 0;
             let finalTotalQuestions =
               typeof resObj.totalQuestions === 'number' ? resObj.totalQuestions : 0;
+            let finalPendingManual = authGrade?.pendingManualReviewCount ?? 0;
             const finalAttemptCount =
               typeof resObj.attemptCount === 'number' ? resObj.attemptCount : 1;
 
             if (authGrade && !params.formResponses) {
-              if (
+              const needsAuthoritativeUpsert =
+                authGrade.hasShortQuestions ||
+                Boolean(cleanTextAnswers) ||
                 finalScore !== authGrade.score ||
-                finalCorrectCount !== authGrade.correctCount
-              ) {
+                finalCorrectCount !== authGrade.correctCount;
+              if (needsAuthoritativeUpsert) {
                 finalScore = authGrade.score;
                 finalPassed = authGrade.passed;
                 finalCorrectCount = authGrade.correctCount;
                 finalTotalQuestions = authGrade.totalQuestions;
+                finalPendingManual = authGrade.pendingManualReviewCount;
                 await this.upsertQuizSubmission({
                   id: resObj.id || deterministicId,
                   quizId: params.quizId,
@@ -5484,8 +5529,11 @@ export class SupabaseService {
                   passed: finalPassed,
                   correctCount: finalCorrectCount,
                   totalQuestions: finalTotalQuestions,
+                  pendingManualReviewCount: finalPendingManual,
                   attemptCount: finalAttemptCount,
                   answers: normalizedAnswers,
+                  textAnswers: cleanTextAnswers,
+                  manualGrades: params.manualGrades,
                   formResponses: params.formResponses,
                   timeSpentSeconds: params.timeSpentSeconds,
                   startedAtMs: params.startedAtMs,
@@ -5505,6 +5553,7 @@ export class SupabaseService {
               passed: finalPassed,
               correctCount: finalCorrectCount,
               totalQuestions: finalTotalQuestions,
+              pendingManualReviewCount: finalPendingManual,
               attemptCount: finalAttemptCount,
               reviewQuestions,
             };
@@ -5524,8 +5573,11 @@ export class SupabaseService {
             passed: authGrade.passed,
             correctCount: authGrade.correctCount,
             totalQuestions: authGrade.totalQuestions,
+            pendingManualReviewCount: authGrade.pendingManualReviewCount,
             attemptCount: 1,
             answers: normalizedAnswers,
+            textAnswers: cleanTextAnswers,
+            manualGrades: params.manualGrades,
             formResponses: params.formResponses,
             timeSpentSeconds: params.timeSpentSeconds,
             startedAtMs: params.startedAtMs,
@@ -5544,6 +5596,7 @@ export class SupabaseService {
               passed: authGrade.passed,
               correctCount: authGrade.correctCount,
               totalQuestions: authGrade.totalQuestions,
+              pendingManualReviewCount: authGrade.pendingManualReviewCount,
               attemptCount: 1,
               reviewQuestions: authGrade.reviewQuestions,
             };
@@ -5555,6 +5608,7 @@ export class SupabaseService {
             passed: authGrade.passed,
             correctCount: authGrade.correctCount,
             totalQuestions: authGrade.totalQuestions,
+            pendingManualReviewCount: authGrade.pendingManualReviewCount,
             reviewQuestions: authGrade.reviewQuestions,
             error: rpcErr?.message || 'Failed to save graded submission',
           };
@@ -5616,6 +5670,9 @@ export class SupabaseService {
             studentUsername?: string;
             correctCount?: number;
             totalQuestions?: number;
+            textAnswers?: Record<string, string>;
+            manualGrades?: Record<string, ShortAnswerManualGrade>;
+            pendingManualReviewCount?: number;
             formResponses?: Record<string, string>;
             timeSpentSeconds?: number;
             startedAtMs?: number;
@@ -5659,6 +5716,18 @@ export class SupabaseService {
               typeof meta.totalQuestions === 'number' ? meta.totalQuestions : undefined,
             passed: Boolean(row.passed),
             answers: cleanAnswers,
+            textAnswers:
+              meta.textAnswers && typeof meta.textAnswers === 'object'
+                ? meta.textAnswers
+                : undefined,
+            manualGrades:
+              meta.manualGrades && typeof meta.manualGrades === 'object'
+                ? meta.manualGrades
+                : undefined,
+            pendingManualReviewCount:
+              typeof meta.pendingManualReviewCount === 'number'
+                ? meta.pendingManualReviewCount
+                : undefined,
             formResponses:
               meta.formResponses && typeof meta.formResponses === 'object'
                 ? meta.formResponses
@@ -8348,6 +8417,18 @@ export class SupabaseService {
           studentUsername: sub.studentUsername,
           correctCount: sub.correctCount,
           totalQuestions: sub.totalQuestions,
+          textAnswers:
+            sub.textAnswers && Object.keys(sub.textAnswers).length > 0
+              ? sub.textAnswers
+              : undefined,
+          manualGrades:
+            sub.manualGrades && Object.keys(sub.manualGrades).length > 0
+              ? sub.manualGrades
+              : undefined,
+          pendingManualReviewCount:
+            typeof sub.pendingManualReviewCount === 'number'
+              ? sub.pendingManualReviewCount
+              : undefined,
           formResponses: sub.formResponses || undefined,
           timeSpentSeconds: sub.timeSpentSeconds,
           startedAtMs: sub.startedAtMs,

@@ -96,11 +96,26 @@ export interface CoursePost {
   };
 }
 
+export type QuizQuestionType = 'mcq' | 'short_answer';
+
+export type ShortAnswerMatchMode = 'exact_flexible' | 'keywords' | 'manual_only';
+
+export interface ShortAnswerManualGrade {
+  status: 'correct' | 'wrong';
+  note?: string;
+  gradedBy?: string;
+  gradedAt?: string;
+}
+
 export interface QuizQuestion {
   id: string;
   question: string;
+  questionType?: QuizQuestionType; // omitted or 'mcq' = Multiple Choice / True-False; 'short_answer' = Short Question
   options: string[];
   correctIndex: number;
+  acceptedAnswers?: string[]; // Accepted answers / keywords for short_answer questions
+  shortAnswerMatchMode?: ShortAnswerMatchMode; // 'exact_flexible' | 'keywords' | 'manual_only'
+  sampleAnswer?: string; // Optional reference / model answer shown in review & grading
   explanation: string;
 }
 
@@ -151,6 +166,7 @@ export interface StudentExamSession {
   durationMinutes: number;
   expiresAtMs: number;
   draftAnswers: Record<string, number>;
+  draftTextAnswers?: Record<string, string>;
   fiveMinWarningShown?: boolean;
   isLockedOut?: boolean;
   quizStatusUpdatedAtMs?: number;
@@ -168,6 +184,9 @@ export interface QuizSubmission {
   totalQuestions?: number;
   passed: boolean;
   answers: Record<string, number>;
+  textAnswers?: Record<string, string>; // Short Question written answers keyed by question.id
+  manualGrades?: Record<string, ShortAnswerManualGrade>; // Teacher manual grading overrides for short questions
+  pendingManualReviewCount?: number; // Number of manual_only short questions awaiting teacher review
   formResponses?: Record<string, string>;
   timeSpentSeconds?: number;
   startedAtMs?: number;

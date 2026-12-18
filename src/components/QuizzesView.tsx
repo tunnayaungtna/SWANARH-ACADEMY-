@@ -1,8 +1,22 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Course, Quiz, QuizQuestion, QuizSubmission, User } from '../types/classroom';
+import {
+  Course,
+  Quiz,
+  QuizQuestion,
+  QuizSubmission,
+  ShortAnswerMatchMode,
+  User,
+} from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
 import { useSeasonalFocusPause } from '../utils/seasonalTheme';
+import {
+  evaluateQuizSubmission,
+  getCleanAcceptedAnswers,
+  getShortAnswerDisplayKey,
+  getShortAnswerMatchMode,
+  isShortAnswerQuestion,
+} from '../utils/examGrading';
 import {
   FileQuestion,
   Plus,
@@ -42,6 +56,8 @@ import {
   ArrowRight,
   BarChart3,
   ListChecks,
+  PenLine,
+  MessageSquareText,
 } from 'lucide-react';
 import {
   DataFormEditorModal,
@@ -410,22 +426,40 @@ function parseSmartBulkQuestions(rawText: string): QuizQuestion[] {
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
-    if (lines.length < 2) return;
+    if (lines.length === 0) return;
 
     let questionText = '';
     const options: string[] = [];
     let correctIndex = 0;
     let explanation = '';
+    let rawAnswerLine = '';
+    let sampleAnswerLine = '';
+    let explicitShortTag = false;
+    let explicitMatchMode: ShortAnswerMatchMode | undefined;
 
     lines.forEach((line) => {
-      // 1. Check explicit Answer line (supports English A-H, 1-8 and Myanmar က-ဇ, ၁-၈)
-      const ansMatch = line.match(
-        /^(?:အဖြေမှန်|အဖြေ|answer|ans|correct)\s*[:：=\-။]\s*\(?([A-Ha-hက-ဇ၁-၈1-8])\)?/i
+      // 0. Check Sample / Model Answer line (for Short Question)
+      const sampleMatch = line.match(
+        /^(?:စံပြအဖြေ|စံပြအဖြေမှန်|sample\s*answer|model\s*answer|reference\s*answer)\s*[:：=\-။]\s*(.+)$/i
       );
-      if (ansMatch) {
-        const resolved = resolveChoiceTokenIndex(ansMatch[1]);
-        if (resolved >= 0) {
-          correctIndex = resolved;
+      if (sampleMatch) {
+        sampleAnswerLine = sampleMatch[1].trim();
+        return;
+      }
+
+      // 1. Check explicit Answer line (supports both MCQ choice token and Short Question free text)
+      const ansLineMatch = line.match(
+        /^(?:အဖြေမှန်|အဖြေ|answer|ans|correct(?:\s*answer)?)\s*[:：=\-။]\s*(.+)$/i
+      );
+      if (ansLineMatch) {
+        const val = ansLineMatch[1].trim();
+        rawAnswerLine = val;
+        const choiceOnlyMatch = val.match(/^\(?([A-Ha-hက-ဇ၁-၈1-8])\)?$/);
+        if (choiceOnlyMatch) {
+          const resolved = resolveChoiceTokenIndex(choiceOnlyMatch[1]);
+          if (resolved >= 0) {
+            correctIndex = resolved;
+          }
         }
         return;
       }
@@ -475,13 +509,28 @@ function parseSmartBulkQuestions(rawText: string): QuizQuestion[] {
 
       // 4. Otherwise treat as Question text (supports multi-line Myanmar & English questions)
       if (!questionText) {
-        questionText = line
+        let cleaned = line
           .replace(
             /^(?:Question\s*\d+|Q\d+|မေးခွန်း\s*\(?[၀-၉\d]+\)?|\(\d+\)|\([၀-၉]+\)|\d+|[၀-၉]+)[.)။:\-\s]+/i,
             ''
           )
           .trim();
-        if (!questionText) questionText = line.trim();
+        if (/\[(?:short(?:\s*question|\s*answer)?|အတိုဖြေ|short_answer)\]|\((?:short(?:\s*question|\s*answer)?|အတိုဖြေ)\)/i.test(cleaned)) {
+          explicitShortTag = true;
+          cleaned = cleaned
+            .replace(/\[(?:short(?:\s*question|\s*answer)?|အတိုဖြေ|short_answer)\]|\((?:short(?:\s*question|\s*answer)?|အတိုဖြေ)\)/gi, '')
+            .trim();
+        }
+        if (/\[(?:manual|ဆရာစစ်)\]/i.test(cleaned)) {
+          explicitShortTag = true;
+          explicitMatchMode = 'manual_only';
+          cleaned = cleaned.replace(/\[(?:manual|ဆရာစစ်)\]/gi, '').trim();
+        } else if (/\[(?:keyword|keywords|စကားလုံး)\]/i.test(cleaned)) {
+          explicitShortTag = true;
+          explicitMatchMode = 'keywords';
+          cleaned = cleaned.replace(/\[(?:keyword|keywords|စကားလုံး)\]/gi, '').trim();
+        }
+        questionText = cleaned || line.trim();
       } else if (options.length === 0) {
         questionText += ` ${line}`;
       }
@@ -492,9 +541,34 @@ function parseSmartBulkQuestions(rawText: string): QuizQuestion[] {
       const keptOptions = options.slice(0, 8);
       parsed.push({
         id: `q-${now}-${idx + 1}`,
+        questionType: 'mcq',
         question: questionText,
         options: keptOptions,
         correctIndex: Math.min(Math.max(0, correctIndex), keptOptions.length - 1),
+        explanation,
+      });
+    } else if (
+      questionText &&
+      options.length === 0 &&
+      (explicitShortTag || rawAnswerLine.length > 0 || sampleAnswerLine.length > 0)
+    ) {
+      const acceptedAnswers = rawAnswerLine
+        ? rawAnswerLine
+            .split(/[|;]+/)
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : [];
+      const matchMode: ShortAnswerMatchMode =
+        explicitMatchMode || (acceptedAnswers.length > 0 ? 'exact_flexible' : 'manual_only');
+      parsed.push({
+        id: `q-${now}-${idx + 1}`,
+        questionType: 'short_answer',
+        question: questionText,
+        options: [],
+        correctIndex: 0,
+        acceptedAnswers,
+        shortAnswerMatchMode: matchMode,
+        sampleAnswer: sampleAnswerLine || acceptedAnswers[0] || '',
         explanation,
       });
     }
@@ -515,11 +589,9 @@ D) Weak
 ခ) မှားပါသည် (False)
 ရှင်းလင်းချက်: ကမ္ဘာသည် နေကို လှည့်ပတ်နေသောကြောင့် True (မှန်ပါသည်) ဖြစ်ပါသည်။
 
-၃။ မြန်မာစာရေးထုံးအရ အမှန်ဆုံး စာလုံးပေါင်းကို ရွေးချယ်ပါ။
-*က) ပရိသတ်
-ခ) ပရိတ်သတ်
-ဂ) ပရိသာတ်
-ရှင်းလင်းချက်: "ပရိသတ်" (သတ်ပုံ - သ တစ်လုံးတည်း) သာ အမှန်ဖြစ်ပါသည်။`;
+၃။ [Short] မြန်မာနိုင်ငံ၏ မြို့တော်အမည်ကို ရေးသားပါ။ (အတိုဖြေမေးခွန်း နမူနာ)
+အဖြေမှန်: နေပြည်တော် | Naypyidaw | Nay Pyi Taw
+ရှင်းလင်းချက်: မြန်မာနိုင်ငံ၏ မြို့တော်မှာ နေပြည်တော် (Naypyidaw) ဖြစ်ပါသည်။`;
 
 export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, onRefresh }) => {
   const isInstructor = currentUser.role === 'admin' || currentUser.role === 'co_admin';
@@ -1484,34 +1556,49 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
               (availability.isAvailable &&
                 (isPracticeMode || (!myLatestSub && !isStudentSessionExpiredOrLocked)));
 
+            const shortQuestionCount = cleanQuestions.filter((q) =>
+              isShortAnswerQuestion(q)
+            ).length;
             const hasFullAnswerKey = cleanQuestions.some(
-              (q) => typeof getQuestionCorrectIndex(q) === 'number'
+              (q) => isShortAnswerQuestion(q) || typeof getQuestionCorrectIndex(q) === 'number'
             );
-            const computedCorrectCount =
-              myLatestSub && hasFullAnswerKey
-                ? cleanQuestions.filter((q, qIdx) => {
-                    const cIdx = getQuestionCorrectIndex(q);
-                    const sAns = getStudentAnswerForQuestion(myLatestSub, q, qIdx);
-                    return typeof cIdx === 'number' && typeof sAns === 'number' && sAns === cIdx;
-                  }).length
+            const myEvaluated =
+              myLatestSub && hasFullAnswerKey && cleanQuestions.length > 0
+                ? evaluateQuizSubmission({
+                    questions: cleanQuestions,
+                    answers: myLatestSub.answers,
+                    textAnswers: myLatestSub.textAnswers,
+                    manualGrades: myLatestSub.manualGrades,
+                    passingScore: quiz.passingScore,
+                  })
                 : undefined;
 
             const correctCount = myLatestSub
-              ? typeof computedCorrectCount === 'number'
-                ? computedCorrectCount
+              ? myEvaluated
+                ? myEvaluated.correctCount
                 : typeof myLatestSub.correctCount === 'number'
                 ? myLatestSub.correctCount
                 : 0
               : 0;
-            const displayScore =
-              myLatestSub && cleanQuestions.length > 0 && typeof computedCorrectCount === 'number'
-                ? Math.round((computedCorrectCount / cleanQuestions.length) * 100)
-                : myLatestSub?.score ?? 0;
-            const displayPassed = myLatestSub
-              ? typeof computedCorrectCount === 'number'
-                ? displayScore >= quiz.passingScore
-                : myLatestSub.passed
-              : false;
+            const displayScore = myEvaluated ? myEvaluated.score : myLatestSub?.score ?? 0;
+            const displayPassed = myEvaluated ? myEvaluated.passed : myLatestSub?.passed ?? false;
+            const myPendingReviewCount = myEvaluated
+              ? myEvaluated.pendingManualReviewCount
+              : myLatestSub?.pendingManualReviewCount ?? 0;
+
+            const instructorPendingReviewStudents =
+              isInstructor && shortQuestionCount > 0
+                ? allQuizSubs.filter((sub) => {
+                    const ev = evaluateQuizSubmission({
+                      questions: cleanQuestions,
+                      answers: sub.answers,
+                      textAnswers: sub.textAnswers,
+                      manualGrades: sub.manualGrades,
+                      passingScore: quiz.passingScore,
+                    });
+                    return ev.pendingManualReviewCount > 0;
+                  }).length
+                : 0;
 
             const isExamOpenNow = availability.state === 'open';
             const isExamScheduled = availability.state === 'scheduled_future';
@@ -1522,6 +1609,9 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
 
             const secondaryMetaParts: string[] = [];
             secondaryMetaParts.push(tzMode === 'MMT' ? 'MMT (UTC+06:30)' : 'Local Time');
+            if (shortQuestionCount > 0) {
+              secondaryMetaParts.push(`အတိုဖြေ ${shortQuestionCount} ပုဒ်`);
+            }
             if (quiz.shuffleQuestions && quiz.shuffleOptions) {
               secondaryMetaParts.push('Shuffle Questions & Choices');
             } else if (quiz.shuffleQuestions) {
@@ -1705,6 +1795,14 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                           style={{ width: `${submissionRatePct}%` }}
                         />
                       </div>
+                      {instructorPendingReviewStudents > 0 && (
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 pt-0.5">
+                          <PenLine className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            အတိုဖြေစစ်ဆေးရန် ကျန်ရှိသူ ({instructorPendingReviewStudents}) ဦး
+                          </span>
+                        </div>
+                      )}
                     </button>
                   ) : myLatestSub ? (
                     <div
@@ -1738,7 +1836,9 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                            {myLatestSub.autoSubmittedOnTimeout
+                            {myPendingReviewCount > 0
+                              ? `⏳ အတိုဖြေ (${myPendingReviewCount}) ပုဒ် ဆရာစစ်ဆေးရန် ကျန်ရှိနေပါသည်`
+                              : myLatestSub.autoSubmittedOnTimeout
                               ? 'အချိန်ပြည့်၍ အလိုအလျောက်ပိတ်ပြီး'
                               : 'ဖြေဆိုပြီး'}{' '}
                             · {myLatestSub.submittedAt}
@@ -2065,6 +2165,26 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                 }
               : undefined
           }
+          onSubmissionUpdated={(updatedSub) => {
+            setReviewModalData((prev) => {
+              if (!prev) return prev;
+              const nextList = prev.submissionList
+                ? prev.submissionList.map((s) =>
+                    s.studentId === updatedSub.studentId ? updatedSub : s
+                  )
+                : prev.submissionList;
+              return {
+                ...prev,
+                submission:
+                  prev.submission?.studentId === updatedSub.studentId
+                    ? updatedSub
+                    : prev.submission,
+                submissionList: nextList,
+              };
+            });
+            setRefreshTick((t) => t + 1);
+            onRefresh();
+          }}
         />
       )}
 
@@ -2261,7 +2381,11 @@ const TakeQuizModal: React.FC<{
   const [answers, setAnswers] = useState<Record<string, number>>(
     () => session.draftAnswers || {}
   );
+  const [textAnswers, setTextAnswers] = useState<Record<string, string>>(
+    () => session.draftTextAnswers || {}
+  );
   const answersRef = useRef<Record<string, number>>(session.draftAnswers || {});
+  const textAnswersRef = useRef<Record<string, string>>(session.draftTextAnswers || {});
   const hasSubmittedRef = useRef(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -2279,18 +2403,20 @@ const TakeQuizModal: React.FC<{
   const [autoLockedSubmission, setAutoLockedSubmission] = useState<QuizSubmission | null>(null);
   const [showConfirmUnanswered, setShowConfirmUnanswered] = useState(false);
 
-  // Sync draft answers to student session whenever an answer is selected
+  // Sync draft answers (both MCQ & Short Answer) to student session
   useEffect(() => {
     answersRef.current = answers;
+    textAnswersRef.current = textAnswers;
     if (!hasSubmittedRef.current && !isTimeExpiredLocked) {
       ClassroomDB.updateStudentExamSessionDraft(
         quiz.id,
         currentUser.id,
         answers,
-        fiveMinWarningTriggered
+        fiveMinWarningTriggered,
+        textAnswers
       );
     }
-  }, [answers, fiveMinWarningTriggered, quiz.id, currentUser.id, isTimeExpiredLocked]);
+  }, [answers, textAnswers, fiveMinWarningTriggered, quiz.id, currentUser.id, isTimeExpiredLocked]);
 
   const executeSubmit = async (isTimeoutAutoClose: boolean) => {
     if (hasSubmittedRef.current) return;
@@ -2312,6 +2438,7 @@ const TakeQuizModal: React.FC<{
         startedAtMs: session.startedAtMs,
         startedAtMmt: session.startedAtMmt,
         autoSubmittedOnTimeout: isTimeoutAutoClose,
+        textAnswers: textAnswersRef.current,
       }
     );
 
@@ -2369,7 +2496,8 @@ const TakeQuizModal: React.FC<{
         quiz.id,
         currentUser.id,
         answersRef.current,
-        true
+        true,
+        textAnswersRef.current
       );
       playExamWarningTone('five_min');
     }
@@ -2377,8 +2505,13 @@ const TakeQuizModal: React.FC<{
 
   if (questions.length === 0) return null;
 
+  const isQuestionAnswered = (q: QuizQuestion) =>
+    isShortAnswerQuestion(q)
+      ? (textAnswers[q.id] || '').trim().length > 0
+      : answers[q.id] !== undefined;
+
   const currentQ = questions[currentIdx] || questions[0];
-  const answeredCount = Object.keys(answers).length;
+  const answeredCount = questions.filter((q) => isQuestionAnswered(q)).length;
   const remainingPct = Math.min(100, Math.max(0, (secondsLeft / totalDurationSeconds) * 100));
   const isFiveMinWarningZone = secondsLeft > 0 && secondsLeft <= 300;
   const isOneMinCriticalZone = secondsLeft > 0 && secondsLeft <= 60;
@@ -2531,13 +2664,14 @@ const TakeQuizModal: React.FC<{
         {!isTimeExpiredLocked && (
           <div className="px-4 sm:px-6 py-2.5 bg-slate-100/70 dark:bg-slate-900 border-b border-slate-200/70 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto shrink-0">
             {questions.map((q, idx) => {
-              const isAnswered = answers[q.id] !== undefined;
+              const isAnswered = isQuestionAnswered(q);
               const isCurrent = idx === currentIdx;
               return (
                 <button
                   key={q.id}
                   type="button"
                   onClick={() => setCurrentIdx(idx)}
+                  title={isShortAnswerQuestion(q) ? `မေးခွန်း ${idx + 1} (အတိုဖြေ)` : `မေးခွန်း ${idx + 1}`}
                   className={`w-7 h-7 rounded-lg font-mono text-xs font-extrabold shrink-0 transition-all cursor-pointer ${
                     isCurrent
                       ? 'bg-indigo-600 text-white ring-2 ring-indigo-400 scale-105'
@@ -2622,64 +2756,104 @@ const TakeQuizModal: React.FC<{
             {/* Question Body */}
             <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
               <div className="space-y-1.5">
-                <span className="inline-block text-[11px] font-mono font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                  မေးခွန်း အမှတ်စဉ် ({currentIdx + 1} / {questions.length})
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-block text-[11px] font-mono font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                    မေးခွန်း အမှတ်စဉ် ({currentIdx + 1} / {questions.length})
+                  </span>
+                  {isShortAnswerQuestion(currentQ) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
+                      <PenLine className="w-3 h-3" />
+                      <span>အတိုဖြေမေးခွန်း (Short Question)</span>
+                    </span>
+                  )}
+                </div>
                 <div className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white leading-relaxed whitespace-pre-line">
                   {currentQ.question}
                 </div>
               </div>
 
-              <div className="space-y-2.5 pt-1">
-                {(() => {
-                  const baseOptionEntries = currentQ.options.map((optText, origIdx) => ({
-                    text: optText,
-                    originalIdx: origIdx,
-                  }));
-                  const displayOptions = quiz.shuffleOptions
-                    ? seededShuffleArray(
-                        baseOptionEntries,
-                        `oshuffle|${quiz.id}|${currentUser.id}|${session.startedAtMs}|${currentQ.id}`
-                      )
-                    : baseOptionEntries;
+              {isShortAnswerQuestion(currentQ) ? (
+                <div className="space-y-2.5 pt-1">
+                  <div className="rounded-2xl border-2 border-slate-200 dark:border-slate-700 focus-within:border-emerald-500 dark:focus-within:border-emerald-400 bg-white dark:bg-slate-800/80 transition-colors overflow-hidden">
+                    <textarea
+                      rows={4}
+                      disabled={isTimeExpiredLocked}
+                      value={textAnswers[currentQ.id] || ''}
+                      onChange={(e) => {
+                        if (isTimeExpiredLocked) return;
+                        const val = e.target.value;
+                        setTextAnswers((prev) => ({
+                          ...prev,
+                          [currentQ.id]: val,
+                        }));
+                      }}
+                      placeholder="သင်၏ အဖြေကို ဤနေရာတွင် ရှင်းလင်းစွာ ရေးသားဖြေဆိုပါ..."
+                      className="w-full p-4 bg-transparent text-sm text-slate-900 dark:text-white leading-relaxed focus:outline-none resize-y min-h-[120px]"
+                    />
+                    <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900/70 border-t border-slate-200/80 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>
+                        {getShortAnswerMatchMode(currentQ) === 'manual_only'
+                          ? 'ဤမေးခွန်းကို အဖြေလွှာအပ်ပြီးနောက် ဆရာမှ ဖတ်ရှုစစ်ဆေး အမှတ်ပေးပါမည်။'
+                          : 'အဖြေမှန်စာရင်းနှင့် အလိုအလျောက် တိုက်ဆိုင်စစ်ဆေးပေးပါမည်။'}
+                      </span>
+                      <span className="font-mono tabular-nums font-bold">
+                        {(textAnswers[currentQ.id] || '').trim().length} စာလုံး
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5 pt-1">
+                  {(() => {
+                    const baseOptionEntries = currentQ.options.map((optText, origIdx) => ({
+                      text: optText,
+                      originalIdx: origIdx,
+                    }));
+                    const displayOptions = quiz.shuffleOptions
+                      ? seededShuffleArray(
+                          baseOptionEntries,
+                          `oshuffle|${quiz.id}|${currentUser.id}|${session.startedAtMs}|${currentQ.id}`
+                        )
+                      : baseOptionEntries;
 
-                  return displayOptions.map((entry, displayIdx) => {
-                    const isSelected = answers[currentQ.id] === entry.originalIdx;
-                    return (
-                      <button
-                        key={entry.originalIdx}
-                        type="button"
-                        disabled={isTimeExpiredLocked}
-                        onClick={() => {
-                          if (isTimeExpiredLocked) return;
-                          setAnswers((prev) => ({
-                            ...prev,
-                            [currentQ.id]: entry.originalIdx,
-                          }));
-                        }}
-                        className={`w-full p-3.5 sm:p-4 rounded-2xl border-2 text-left transition-all cursor-pointer flex items-start gap-3 ${
-                          isSelected
-                            ? 'bg-indigo-50 dark:bg-indigo-950/70 border-indigo-600 dark:border-indigo-400 text-indigo-950 dark:text-white shadow-xs'
-                            : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700/80 hover:border-indigo-300 text-slate-800 dark:text-slate-200'
-                        }`}
-                      >
-                        <span
-                          className={`w-7 h-7 rounded-xl font-mono text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                    return displayOptions.map((entry, displayIdx) => {
+                      const isSelected = answers[currentQ.id] === entry.originalIdx;
+                      return (
+                        <button
+                          key={entry.originalIdx}
+                          type="button"
+                          disabled={isTimeExpiredLocked}
+                          onClick={() => {
+                            if (isTimeExpiredLocked) return;
+                            setAnswers((prev) => ({
+                              ...prev,
+                              [currentQ.id]: entry.originalIdx,
+                            }));
+                          }}
+                          className={`w-full p-3.5 sm:p-4 rounded-2xl border-2 text-left transition-all cursor-pointer flex items-start gap-3 ${
                             isSelected
-                              ? 'bg-indigo-600 text-white'
-                              : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                              ? 'bg-indigo-50 dark:bg-indigo-950/70 border-indigo-600 dark:border-indigo-400 text-indigo-950 dark:text-white shadow-xs'
+                              : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700/80 hover:border-indigo-300 text-slate-800 dark:text-slate-200'
                           }`}
                         >
-                          {OPTION_LABELS[displayIdx] || displayIdx + 1}
-                        </span>
-                        <span className="text-xs sm:text-sm font-semibold leading-relaxed pt-0.5 break-words flex-1">
-                          {entry.text}
-                        </span>
-                      </button>
-                    );
-                  });
-                })()}
-              </div>
+                          <span
+                            className={`w-7 h-7 rounded-xl font-mono text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                              isSelected
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {OPTION_LABELS[displayIdx] || displayIdx + 1}
+                          </span>
+                          <span className="text-xs sm:text-sm font-semibold leading-relaxed pt-0.5 break-words flex-1">
+                            {entry.text}
+                          </span>
+                        </button>
+                      );
+                    });
+                  })()}
+                </div>
+              )}
 
               {showConfirmUnanswered && (
                 <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-xs text-amber-900 dark:text-amber-200 space-y-2">
@@ -2783,6 +2957,7 @@ const QuizAnswerReviewModal: React.FC<{
   hasPrevStudent?: boolean;
   hasNextStudent?: boolean;
   studentNavLabel?: string;
+  onSubmissionUpdated?: (updatedSub: QuizSubmission) => void;
 }> = ({
   quiz,
   submission,
@@ -2795,17 +2970,27 @@ const QuizAnswerReviewModal: React.FC<{
   hasPrevStudent,
   hasNextStudent,
   studentNavLabel,
+  onSubmissionUpdated,
 }) => {
-  const [filterMode, setFilterMode] = useState<'all' | 'correct' | 'wrong'>('all');
+  const [filterMode, setFilterMode] = useState<'all' | 'correct' | 'wrong' | 'pending'>('all');
   const [liveSubmission, setLiveSubmission] = useState<QuizSubmission | undefined>(submission);
   const [syncState, setSyncState] = useState(() => ClassroomDB.getQuizSubmissionSyncState(quiz.id));
   const [reviewedQuestions, setReviewedQuestions] = useState<QuizQuestion[] | null>(() =>
     ClassroomDB.getReviewedQuizQuestions(quiz.id)
   );
   const [isLoadingReviewKey, setIsLoadingReviewKey] = useState(false);
+  const [gradeNoteDrafts, setGradeNoteDrafts] = useState<Record<string, string>>({});
+  const [gradingSavedQuestionId, setGradingSavedQuestionId] = useState<string | null>(null);
+
+  const canTeacherGrade =
+    (currentUser.role === 'admin' || currentUser.role === 'co_admin') &&
+    !isAnswerKeyOnly &&
+    Boolean(liveSubmission);
 
   useEffect(() => {
     setLiveSubmission(submission);
+    setGradeNoteDrafts({});
+    setGradingSavedQuestionId(null);
   }, [submission]);
 
   useEffect(() => {
@@ -2842,16 +3027,20 @@ const QuizAnswerReviewModal: React.FC<{
     return () => window.removeEventListener('quiz-submission-sync-state', handleSyncEvent);
   }, [quiz.id, submission?.studentId, currentUser.id]);
 
-  // If any question in quiz.questions is missing correctIndex (e.g., from an older cached session),
+  // If any question in quiz.questions is missing answer key info,
   // immediately fetch the authoritative answer key from Supabase so Green/Red review is 100% accurate.
   useEffect(() => {
     const baseQs = (quiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__');
-    const alreadyHasAllCorrectIndices =
-      baseQs.length > 0 && baseQs.every((q) => typeof getQuestionCorrectIndex(q) === 'number');
-    if (alreadyHasAllCorrectIndices) return;
+    const alreadyHasAllKeys =
+      baseQs.length > 0 &&
+      baseQs.every((q) => isShortAnswerQuestion(q) || typeof getQuestionCorrectIndex(q) === 'number');
+    if (alreadyHasAllKeys) return;
 
     const cached = ClassroomDB.getReviewedQuizQuestions(quiz.id);
-    if (cached && cached.some((q) => typeof getQuestionCorrectIndex(q) === 'number')) {
+    if (
+      cached &&
+      cached.some((q) => isShortAnswerQuestion(q) || typeof getQuestionCorrectIndex(q) === 'number')
+    ) {
       setReviewedQuestions(cached);
       return;
     }
@@ -2895,15 +3084,41 @@ const QuizAnswerReviewModal: React.FC<{
       return {
         ...q,
         ...(typeof normCorrect === 'number' ? { correctIndex: normCorrect } : {}),
+        ...(matched?.acceptedAnswers && !q.acceptedAnswers?.length
+          ? { acceptedAnswers: matched.acceptedAnswers }
+          : {}),
+        ...(matched?.sampleAnswer && !q.sampleAnswer
+          ? { sampleAnswer: matched.sampleAnswer }
+          : {}),
+        ...(matched?.shortAnswerMatchMode && !q.shortAnswerMatchMode
+          ? { shortAnswerMatchMode: matched.shortAnswerMatchMode }
+          : {}),
         explanation: matched?.explanation ?? q.explanation,
       };
     });
   }, [quiz.id, quiz.courseId, quiz.questions, reviewedQuestions]);
 
   const hasAnswerKeyOnClient = useMemo(
-    () => questions.some((q) => typeof getQuestionCorrectIndex(q) === 'number'),
+    () =>
+      questions.some(
+        (q) => isShortAnswerQuestion(q) || typeof getQuestionCorrectIndex(q) === 'number'
+      ),
     [questions]
   );
+
+  // Authoritative unified evaluation for MCQ + Short Questions (including teacher manual grades)
+  const evalSummary = useMemo(() => {
+    if (!liveSubmission || isAnswerKeyOnly || !hasAnswerKeyOnClient || questions.length === 0) {
+      return null;
+    }
+    return evaluateQuizSubmission({
+      questions,
+      answers: liveSubmission.answers,
+      textAnswers: liveSubmission.textAnswers,
+      manualGrades: liveSubmission.manualGrades,
+      passingScore: quiz.passingScore,
+    });
+  }, [questions, liveSubmission, isAnswerKeyOnly, hasAnswerKeyOnClient, quiz.passingScore]);
 
   // Authoritative 1-point per correct answer, 0-point per wrong/unanswered calculation
   const stats = useMemo(() => {
@@ -2912,44 +3127,35 @@ const QuizAnswerReviewModal: React.FC<{
         correct: questions.length,
         wrong: 0,
         unanswered: 0,
+        pendingManualReview: 0,
         score: 100,
         passed: true,
       };
     }
-    let correct = 0;
-    let unanswered = 0;
-    if (hasAnswerKeyOnClient) {
-      questions.forEach((q, qIdx) => {
-        const correctOpt = getQuestionCorrectIndex(q);
-        const studentOpt = getStudentAnswerForQuestion(liveSubmission, q, qIdx);
-        if (studentOpt === undefined) {
-          unanswered += 1;
-        } else if (typeof correctOpt === 'number' && studentOpt === correctOpt) {
-          correct += 1;
-        }
-      });
-    } else if (typeof liveSubmission.correctCount === 'number') {
-      correct = liveSubmission.correctCount;
+    if (evalSummary) {
+      return {
+        correct: evalSummary.correctCount,
+        wrong: evalSummary.wrongCount,
+        unanswered: evalSummary.unansweredCount,
+        pendingManualReview: evalSummary.pendingManualReviewCount,
+        score: evalSummary.score,
+        passed: evalSummary.passed,
+      };
     }
+    const correct = typeof liveSubmission.correctCount === 'number' ? liveSubmission.correctCount : 0;
     const total = questions.length;
-    const wrong = Math.max(0, total - correct);
-    const computedScore =
-      hasAnswerKeyOnClient && total > 0
-        ? Math.round((correct / total) * 100)
-        : liveSubmission.score;
-    const computedPassed = hasAnswerKeyOnClient
-      ? computedScore >= quiz.passingScore
-      : liveSubmission.passed;
+    const pendingManualReview = liveSubmission.pendingManualReviewCount || 0;
     return {
       correct,
-      wrong,
-      unanswered,
-      score: computedScore,
-      passed: computedPassed,
+      wrong: Math.max(0, total - correct - pendingManualReview),
+      unanswered: 0,
+      pendingManualReview,
+      score: liveSubmission.score,
+      passed: liveSubmission.passed,
     };
-  }, [questions, liveSubmission, isAnswerKeyOnly, hasAnswerKeyOnClient, quiz.passingScore]);
+  }, [questions.length, liveSubmission, isAnswerKeyOnly, evalSummary]);
 
-  // Self-heal stored submission if it was previously saved with a stale 0 score
+  // Self-heal stored submission if it was previously saved with a stale score
   useEffect(() => {
     if (!liveSubmission || isAnswerKeyOnly || !hasAnswerKeyOnClient || questions.length === 0) {
       return;
@@ -2957,7 +3163,8 @@ const QuizAnswerReviewModal: React.FC<{
     if (
       liveSubmission.score !== stats.score ||
       liveSubmission.correctCount !== stats.correct ||
-      liveSubmission.passed !== stats.passed
+      liveSubmission.passed !== stats.passed ||
+      (liveSubmission.pendingManualReviewCount || 0) !== stats.pendingManualReview
     ) {
       const healed = ClassroomDB.updateLocalQuizSubmissionGrade(
         quiz.id,
@@ -2967,6 +3174,7 @@ const QuizAnswerReviewModal: React.FC<{
           correctCount: stats.correct,
           totalQuestions: questions.length,
           passed: stats.passed,
+          pendingManualReviewCount: stats.pendingManualReview,
         }
       );
       if (healed) {
@@ -2981,23 +3189,73 @@ const QuizAnswerReviewModal: React.FC<{
     quiz.id,
     stats.correct,
     stats.passed,
+    stats.pendingManualReview,
     stats.score,
   ]);
 
+  const handleTeacherGradeShortQuestion = (
+    questionId: string,
+    isCorrect: boolean | null,
+    explicitNote?: string
+  ) => {
+    if (!liveSubmission || !canTeacherGrade) return;
+    const existingNote = liveSubmission.manualGrades?.[questionId]?.note || '';
+    const noteToSave =
+      explicitNote !== undefined
+        ? explicitNote.trim()
+        : (gradeNoteDrafts[questionId] ?? existingNote).trim();
+
+    const quizWithResolvedQuestions: Quiz = {
+      ...quiz,
+      questions,
+    };
+
+    const updatedSubmission = ClassroomDB.gradeShortQuestionSubmission(
+      quizWithResolvedQuestions,
+      liveSubmission.studentId,
+      questionId,
+      isCorrect === null
+        ? null
+        : {
+            status: isCorrect ? 'correct' : 'wrong',
+            note: noteToSave || undefined,
+          },
+      currentUser
+    );
+    if (updatedSubmission) {
+      setLiveSubmission(updatedSubmission);
+      onSubmissionUpdated?.(updatedSubmission);
+      setGradingSavedQuestionId(questionId);
+      window.setTimeout(() => {
+        setGradingSavedQuestionId((prev) => (prev === questionId ? null : prev));
+      }, 1800);
+    }
+  };
+
   const filteredQuestions = useMemo(() => {
     return questions
-      .map((q, index) => ({ q, index }))
-      .filter(({ q, index }) => {
+      .map((q, index) => ({
+        q,
+        index,
+        evalItem: evalSummary ? evalSummary.perQuestion[index] : undefined,
+      }))
+      .filter(({ q, index, evalItem }) => {
         if (!liveSubmission || isAnswerKeyOnly || filterMode === 'all' || !hasAnswerKeyOnClient) {
           return true;
+        }
+        if (evalItem) {
+          if (filterMode === 'pending') return evalItem.isPendingManualReview;
+          if (filterMode === 'correct') return evalItem.isCorrect;
+          return !evalItem.isCorrect && !evalItem.isPendingManualReview;
         }
         const selectedOpt = getStudentAnswerForQuestion(liveSubmission, q, index);
         const correctOpt = getQuestionCorrectIndex(q);
         const isCorrect =
           selectedOpt !== undefined && typeof correctOpt === 'number' && selectedOpt === correctOpt;
+        if (filterMode === 'pending') return false;
         return filterMode === 'correct' ? isCorrect : !isCorrect;
       });
-  }, [questions, liveSubmission, isAnswerKeyOnly, filterMode, hasAnswerKeyOnClient]);
+  }, [questions, evalSummary, liveSubmission, isAnswerKeyOnly, filterMode, hasAnswerKeyOnClient]);
 
   const isViewingOwn = liveSubmission?.studentId === currentUser.id;
 
@@ -3222,6 +3480,11 @@ const QuizAnswerReviewModal: React.FC<{
                   <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300 font-extrabold border border-rose-300 dark:border-rose-700">
                     ✗ အဖြေမှား: {stats.wrong} ပုဒ် (၀ မှတ်)
                   </span>
+                  {stats.pendingManualReview > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 font-extrabold border border-amber-300 dark:border-amber-700">
+                      ⏳ စစ်ရန်ကျန်: {stats.pendingManualReview} ပုဒ်
+                    </span>
+                  )}
                   {liveSubmission.timeSpentSeconds ? (
                     <span>⏱ ကြာချိန်: {formatDurationSeconds(liveSubmission.timeSpentSeconds)}</span>
                   ) : null}
@@ -3265,6 +3528,19 @@ const QuizAnswerReviewModal: React.FC<{
               >
                 ✗ အမှား ({stats.wrong})
               </button>
+              {stats.pendingManualReview > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFilterMode('pending')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    filterMode === 'pending'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-amber-100/90 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
+                  }`}
+                >
+                  ⏳ စစ်ရန် ({stats.pendingManualReview})
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -3346,6 +3622,11 @@ const QuizAnswerReviewModal: React.FC<{
                       <span className="font-extrabold text-rose-600 dark:text-rose-400">
                         ✗ မှား {stats.wrong}
                       </span>
+                      {stats.pendingManualReview > 0 && (
+                        <span className="font-extrabold text-amber-700 dark:text-amber-400">
+                          ⏳ စစ်ရန် {stats.pendingManualReview}
+                        </span>
+                      )}
                       {liveSubmission.timeSpentSeconds ? (
                         <span>⏱ {formatDurationSeconds(liveSubmission.timeSpentSeconds)}</span>
                       ) : null}
@@ -3357,7 +3638,11 @@ const QuizAnswerReviewModal: React.FC<{
                 </div>
 
                 {/* Mobile Filter Buttons (Inside Scrollable Summary Card) */}
-                <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                <div
+                  className={`grid gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70 ${
+                    stats.pendingManualReview > 0 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() => setFilterMode('all')}
@@ -3391,6 +3676,19 @@ const QuizAnswerReviewModal: React.FC<{
                   >
                     ✗ မှား ({stats.wrong})
                   </button>
+                  {stats.pendingManualReview > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode('pending')}
+                      className={`py-2 px-2 rounded-xl text-[11px] font-bold text-center cursor-pointer transition-colors ${
+                        filterMode === 'pending'
+                          ? 'bg-amber-600 text-white shadow-xs'
+                          : 'bg-amber-100/90 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      ⏳ စစ်ရန် ({stats.pendingManualReview})
+                    </button>
+                  )}
                 </div>
 
                 {onRetake && (
@@ -3407,6 +3705,23 @@ const QuizAnswerReviewModal: React.FC<{
             ) : null}
           </div>
 
+          {/* Pending Manual Review Banner (for both Student & Teacher) */}
+          {!isAnswerKeyOnly && stats.pendingManualReview > 0 && (
+            <div className="p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-start gap-2.5 text-xs text-amber-950 dark:text-amber-200 min-w-0">
+              <PenLine className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 leading-relaxed">
+                <span className="font-extrabold">
+                  ⏳ အတိုဖြေမေးခွန်း ({stats.pendingManualReview}) ပုဒ် ဆရာစစ်ဆေးအမှတ်ပေးရန် ကျန်ရှိနေပါသည်။
+                </span>{' '}
+                <span>
+                  {canTeacherGrade
+                    ? 'အောက်ပါ အတိုဖြေမေးခွန်းတစ်ပုဒ်ချင်းစီတွင် "✓ မှန်သည် (+၁ မှတ်)" သို့မဟုတ် "✗ မှားသည် (၀ မှတ်)" နှိပ်၍ ချက်ချင်း အမှတ်ပေးနိုင်ပါသည်။'
+                    : 'ဆရာမှ စစ်ဆေးအမှတ်ပေးပြီးသည်နှင့် သင်၏ စုစုပေါင်းရမှတ် အလိုအလျောက် ပြောင်းလဲပြသပေးပါမည်။'}
+                </span>
+              </div>
+            </div>
+          )}
+
           {isLoadingReviewKey && !hasAnswerKeyOnClient && (
             <div className="p-3.5 md:p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center gap-2.5 text-xs font-bold text-indigo-800 dark:text-indigo-200 min-w-0">
               <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
@@ -3414,7 +3729,273 @@ const QuizAnswerReviewModal: React.FC<{
             </div>
           )}
 
-          {filteredQuestions.map(({ q, index }) => {
+          {filteredQuestions.map(({ q, index, evalItem }) => {
+            const isShort = isShortAnswerQuestion(q);
+
+            if (isShort) {
+              const studentText = evalItem?.studentTextAnswer ?? liveSubmission?.textAnswers?.[q.id] ?? '';
+              const isPendingReview = !isAnswerKeyOnly && Boolean(evalItem?.isPendingManualReview);
+              const isCorrect = isAnswerKeyOnly || Boolean(evalItem?.isCorrect);
+              const isUnanswered = !isAnswerKeyOnly && studentText.trim().length === 0;
+              const manualGrade = liveSubmission?.manualGrades?.[q.id];
+              const matchMode = getShortAnswerMatchMode(q);
+              const acceptedList = getCleanAcceptedAnswers(q);
+              const displayKey = getShortAnswerDisplayKey(q);
+              const noteDraft =
+                gradeNoteDrafts[q.id] !== undefined
+                  ? gradeNoteDrafts[q.id]
+                  : manualGrade?.note || '';
+
+              return (
+                <div
+                  key={q.id}
+                  className={`p-3.5 sm:p-5 rounded-2xl border-2 space-y-3 transition-all min-w-0 ${
+                    isAnswerKeyOnly
+                      ? 'bg-slate-50/70 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                      : isPendingReview
+                      ? 'bg-amber-50/55 dark:bg-amber-950/25 border-amber-400 dark:border-amber-700'
+                      : isCorrect
+                      ? 'bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-700'
+                      : 'bg-rose-50/60 dark:bg-rose-950/30 border-rose-400 dark:border-rose-700'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-3 min-w-0">
+                    <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-relaxed min-w-0 break-words">
+                      <span className="font-mono text-indigo-600 dark:text-indigo-400 mr-1.5">
+                        #{index + 1}.
+                      </span>
+                      <span className="inline-flex items-center gap-1 mr-1.5 px-2 py-0.5 rounded-md bg-emerald-100/90 dark:bg-emerald-950/80 border border-emerald-300/80 dark:border-emerald-700/80 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold align-middle">
+                        <PenLine className="w-3 h-3" />
+                        အတိုဖြေ
+                      </span>
+                      {q.question}
+                    </div>
+
+                    {!isAnswerKeyOnly && (
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-start">
+                        <span
+                          className={`px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-extrabold inline-flex items-center gap-1 shadow-xs ${
+                            isPendingReview
+                              ? 'bg-amber-500 text-slate-950'
+                              : isCorrect
+                              ? 'bg-emerald-600 text-white'
+                              : isUnanswered
+                              ? 'bg-slate-600 text-white'
+                              : 'bg-rose-600 text-white'
+                          }`}
+                        >
+                          {isPendingReview ? (
+                            <span>⏳ ဆရာစစ်ဆေးရန်ကျန်</span>
+                          ) : isCorrect ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 shrink-0" />
+                              <span>အဖြေမှန် (+၁ မှတ် / 1 pt)</span>
+                            </>
+                          ) : isUnanswered ? (
+                            <span>မဖြေဆိုခဲ့ပါ (၀ မှတ် / 0 pt)</span>
+                          ) : (
+                            <>
+                              <X className="w-3.5 h-3.5 shrink-0" />
+                              <span>အဖြေမှား (၀ မှတ် / 0 pt)</span>
+                            </>
+                          )}
+                        </span>
+                        {manualGrade && (
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold">
+                            ဆရာစစ်ပြီး
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Student Written Answer Block */}
+                  {!isAnswerKeyOnly && (
+                    <div
+                      className={`p-3.5 rounded-xl border text-xs space-y-1.5 min-w-0 ${
+                        isPendingReview
+                          ? 'bg-white dark:bg-slate-900 border-amber-300 dark:border-amber-700'
+                          : isCorrect
+                          ? 'bg-white dark:bg-slate-900 border-emerald-300 dark:border-emerald-700'
+                          : 'bg-white dark:bg-slate-900 border-rose-300 dark:border-rose-700'
+                      }`}
+                    >
+                      <div className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400">
+                        {isViewingOwn ? 'သင်ရေးသားဖြေဆိုခဲ့သော အဖြေ:' : 'ကျောင်းသား ရေးသားဖြေဆိုထားသော အဖြေ:'}
+                      </div>
+                      <div
+                        className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                          studentText.trim()
+                            ? 'font-bold text-slate-900 dark:text-white'
+                            : 'italic text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {studentText.trim() || 'မဖြေဆိုခဲ့ပါ'}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Accepted Answers & Model Answer Key Block */}
+                  <div className="p-3.5 rounded-xl bg-emerald-100/75 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-700/80 text-xs space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-extrabold text-emerald-900 dark:text-emerald-200 inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>
+                          {matchMode === 'manual_only'
+                            ? 'စံပြအဖြေမှန် (Model Answer)'
+                            : 'အဖြေမှန်စာရင်း (Correct / Accepted Answer)'}
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                        {matchMode === 'manual_only'
+                          ? 'Manual Review'
+                          : matchMode === 'keywords'
+                            ? 'Keyword Match'
+                            : 'Smart Auto-Grade'}
+                      </span>
+                    </div>
+
+                    {acceptedList.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {acceptedList.map((ans, aIdx) => (
+                          <span
+                            key={`${ans}-${aIdx}`}
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-400/80 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 font-extrabold text-xs break-words"
+                          >
+                            {ans}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {q.sampleAnswer &&
+                      (!acceptedList.length ||
+                        !acceptedList.some(
+                          (a) => a.toLowerCase() === q.sampleAnswer?.trim().toLowerCase()
+                        )) && (
+                        <div className="text-emerald-950 dark:text-emerald-100 font-semibold leading-relaxed whitespace-pre-wrap break-words">
+                          {q.sampleAnswer}
+                        </div>
+                      )}
+
+                    {!displayKey && (
+                      <div className="text-emerald-800/80 dark:text-emerald-300/80 italic">
+                        စံပြအဖြေ မထည့်သွင်းထားပါ (ဆရာကိုယ်တိုင် ဖတ်ရှုစစ်ဆေးမည်)
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Teacher Remark (visible to both student & teacher) */}
+                  {manualGrade?.note && !canTeacherGrade && (
+                    <div className="p-3 rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs text-sky-950 dark:text-sky-200 flex items-start gap-2 min-w-0">
+                      <MessageSquareText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 break-words">
+                        <span className="font-extrabold">ဆရာ့မှတ်ချက်: </span>
+                        <span>{manualGrade.note}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Instant Teacher Manual Grading & Override Bar */}
+                  {canTeacherGrade && (
+                    <div className="p-3 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-indigo-200/90 dark:border-indigo-800/70 space-y-2.5 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-1.5">
+                          <PenLine className="w-3.5 h-3.5 shrink-0" />
+                          <span>ဆရာ အမှတ်စစ်ဆေး / ပြင်ဆင်ရန် (Instant Grade):</span>
+                        </span>
+                        {gradingSavedQuestionId === q.id && (
+                          <span className="text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400">
+                            ✓ သိမ်းဆည်းပြီး (Synced)
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleTeacherGradeShortQuestion(q.id, true)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                            manualGrade?.status === 'correct' || (!manualGrade && isCorrect && !isPendingReview)
+                              ? 'bg-emerald-600 text-white shadow-xs ring-2 ring-emerald-500/30'
+                              : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>မှန်သည် (+၁ မှတ်)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleTeacherGradeShortQuestion(q.id, false)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                            manualGrade?.status === 'wrong' || (!manualGrade && !isCorrect && !isPendingReview)
+                              ? 'bg-rose-600 text-white shadow-xs ring-2 ring-rose-500/30'
+                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 hover:bg-rose-100'
+                          }`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>မှားသည် (၀ မှတ်)</span>
+                        </button>
+
+                        {manualGrade && matchMode !== 'manual_only' && (
+                          <button
+                            type="button"
+                            onClick={() => handleTeacherGradeShortQuestion(q.id, null)}
+                            className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-bold cursor-pointer"
+                            title="Auto-Grade စနစ်အတိုင်း ပြန်လည်ထားရှိမည်"
+                          >
+                            Auto ပြန်ထား
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={noteDraft}
+                          onChange={(e) =>
+                            setGradeNoteDrafts((prev) => ({
+                              ...prev,
+                              [q.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="ဆရာ့မှတ်ချက် ရေးထည့်ရန် (မထည့်လည်းရပါသည်)..."
+                          className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
+                        />
+                        {noteDraft.trim() !== (manualGrade?.note || '').trim() && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleTeacherGradeShortQuestion(
+                                q.id,
+                                manualGrade ? manualGrade.status === 'correct' : isCorrect,
+                                noteDraft
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold shrink-0 cursor-pointer"
+                          >
+                            မှတ်ချက်သိမ်းမည်
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Explanation Box */}
+                  {q.explanation && (
+                    <div className="p-3 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800/60 text-xs text-indigo-950 dark:text-indigo-200 flex items-start gap-2 min-w-0">
+                      <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 break-words">
+                        <span className="font-extrabold">ရှင်းလင်းချက်: </span>
+                        <span>{q.explanation}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
             const selectedOption = !isAnswerKeyOnly
               ? getStudentAnswerForQuestion(liveSubmission, q, index)
               : undefined;
@@ -3651,9 +4232,9 @@ const TeacherQuizScoreboardModal: React.FC<{
 }) => {
   const [analyticsTab, setAnalyticsTab] = useState<'summary' | 'questions' | 'individual'>('summary');
   const [search, setSearch] = useState('');
-  const [tabFilter, setTabFilter] = useState<'all' | 'submitted' | 'pending' | 'passed' | 'failed'>(
-    'all'
-  );
+  const [tabFilter, setTabFilter] = useState<
+    'all' | 'submitted' | 'pending' | 'passed' | 'failed' | 'needs_review'
+  >('all');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [localTick, setLocalTick] = useState(0);
 
@@ -3678,9 +4259,11 @@ const TeacherQuizScoreboardModal: React.FC<{
       }
     };
     window.addEventListener('classroom-realtime-sync', handleRealtimeSync);
+    window.addEventListener('quiz-realtime-updated', handleRealtimeSync);
     return () => {
       mounted = false;
       window.removeEventListener('classroom-realtime-sync', handleRealtimeSync);
+      window.removeEventListener('quiz-realtime-updated', handleRealtimeSync);
     };
   }, [quiz.id]);
 
@@ -3707,25 +4290,37 @@ const TeacherQuizScoreboardModal: React.FC<{
       }
     });
 
+    const hasKey = cleanQuestions.some(
+      (q) => isShortAnswerQuestion(q) || typeof getQuestionCorrectIndex(q) === 'number'
+    );
+
     const list = Array.from(studentMap.entries()).map(([studentId, item]) => {
       const name = item.user?.name || item.submission?.studentName || 'Student';
       const username = item.user?.username || item.submission?.studentUsername || '';
       const sub = item.submission;
-      const hasKey = cleanQuestions.some((q) => typeof getQuestionCorrectIndex(q) === 'number');
-      const computedCorrect =
-        sub && hasKey
-          ? cleanQuestions.filter((q, qIdx) => {
-              const cIdx = getQuestionCorrectIndex(q);
-              const sAns = getStudentAnswerForQuestion(sub, q, qIdx);
-              return typeof cIdx === 'number' && typeof sAns === 'number' && sAns === cIdx;
-            }).length
+      const evaluated =
+        sub && hasKey && cleanQuestions.length > 0
+          ? evaluateQuizSubmission({
+              questions: cleanQuestions,
+              answers: sub.answers,
+              textAnswers: sub.textAnswers,
+              manualGrades: sub.manualGrades,
+              passingScore: quiz.passingScore,
+            })
           : undefined;
       const correctCount = sub
-        ? typeof computedCorrect === 'number'
-          ? computedCorrect
+        ? evaluated
+          ? evaluated.correctCount
           : typeof sub.correctCount === 'number'
           ? sub.correctCount
           : 0
+        : 0;
+      const score = sub ? (evaluated ? evaluated.score : sub.score) : 0;
+      const passed = sub ? (evaluated ? evaluated.passed : sub.passed) : false;
+      const pendingManualReviewCount = sub
+        ? evaluated
+          ? evaluated.pendingManualReviewCount
+          : sub.pendingManualReviewCount || 0
         : 0;
 
       return {
@@ -3734,6 +4329,9 @@ const TeacherQuizScoreboardModal: React.FC<{
         username,
         submission: sub,
         correctCount,
+        score,
+        passed,
+        pendingManualReviewCount,
       };
     });
 
@@ -3741,20 +4339,21 @@ const TeacherQuizScoreboardModal: React.FC<{
       if (a.submission && !b.submission) return -1;
       if (!a.submission && b.submission) return 1;
       if (a.submission && b.submission) {
-        if (b.submission.score !== a.submission.score) {
-          return b.submission.score - a.submission.score;
+        if (b.score !== a.score) {
+          return b.score - a.score;
         }
       }
       return a.name.localeCompare(b.name);
     });
-  }, [enrolledStudents, subByStudentId, submissions, cleanQuestions]);
+  }, [enrolledStudents, subByStudentId, submissions, cleanQuestions, quiz.passingScore]);
 
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
       if (tabFilter === 'submitted' && !r.submission) return false;
       if (tabFilter === 'pending' && r.submission) return false;
-      if (tabFilter === 'passed' && (!r.submission || !r.submission.passed)) return false;
-      if (tabFilter === 'failed' && (!r.submission || r.submission.passed)) return false;
+      if (tabFilter === 'passed' && (!r.submission || !r.passed)) return false;
+      if (tabFilter === 'failed' && (!r.submission || r.passed)) return false;
+      if (tabFilter === 'needs_review' && r.pendingManualReviewCount <= 0) return false;
       if (search.trim()) {
         const q = search.trim().toLowerCase();
         return r.name.toLowerCase().includes(q) || r.username.toLowerCase().includes(q);
@@ -3774,6 +4373,11 @@ const TeacherQuizScoreboardModal: React.FC<{
     }
   };
 
+  const hasShortQuestions = useMemo(
+    () => cleanQuestions.some((q) => isShortAnswerQuestion(q)),
+    [cleanQuestions]
+  );
+
   const handleExportCSV = () => {
     const headers = [
       'No',
@@ -3783,6 +4387,7 @@ const TeacherQuizScoreboardModal: React.FC<{
       'Score (%)',
       `Correct (/${cleanQuestions.length})`,
       'Pass/Fail',
+      ...(hasShortQuestions ? ['Pending Manual Review'] : []),
       'Submitted At',
     ];
     const csvRows = rows.map((r, idx) => [
@@ -3790,9 +4395,10 @@ const TeacherQuizScoreboardModal: React.FC<{
       `"${r.name.replace(/"/g, '""')}"`,
       `"${r.username}"`,
       r.submission ? 'Submitted' : 'Not Submitted',
-      r.submission ? `${r.submission.score}%` : '-',
+      r.submission ? `${r.score}%` : '-',
       r.submission ? `${r.correctCount}/${cleanQuestions.length}` : '-',
-      r.submission ? (r.submission.passed ? 'PASS' : 'FAIL') : '-',
+      r.submission ? (r.passed ? 'PASS' : 'FAIL') : '-',
+      ...(hasShortQuestions ? [r.submission ? `${r.pendingManualReviewCount}` : '-'] : []),
       r.submission ? `"${r.submission.submittedAt}"` : '-',
     ]);
 
@@ -3809,8 +4415,9 @@ const TeacherQuizScoreboardModal: React.FC<{
 
   const submittedCount = rows.filter((r) => Boolean(r.submission)).length;
   const pendingCount = rows.length - submittedCount;
-  const passedCount = rows.filter((r) => r.submission?.passed).length;
+  const passedCount = rows.filter((r) => r.submission && r.passed).length;
   const failedCount = submittedCount - passedCount;
+  const needsReviewCount = rows.filter((r) => r.pendingManualReviewCount > 0).length;
 
   return (
     <div
@@ -3985,6 +4592,20 @@ const TeacherQuizScoreboardModal: React.FC<{
                 >
                   ကျရှုံးသူ ({failedCount})
                 </button>
+                {needsReviewCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTabFilter('needs_review')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1 ${
+                      tabFilter === 'needs_review'
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
+                    }`}
+                  >
+                    <PenLine className="w-3 h-3" />
+                    <span>စစ်ရန်ကျန် ({needsReviewCount})</span>
+                  </button>
+                )}
               </div>
 
               <div className="relative w-full sm:w-64">
@@ -4049,15 +4670,21 @@ const TeacherQuizScoreboardModal: React.FC<{
 
                         {sub ? (
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {row.pendingManualReviewCount > 0 && (
+                              <span className="px-2.5 py-1 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold inline-flex items-center gap-1 tabular-nums">
+                                <PenLine className="w-3 h-3" />
+                                <span>စစ်ရန် {row.pendingManualReviewCount} ပုဒ်</span>
+                              </span>
+                            )}
                             <span
-                              className={`px-3 py-1 rounded-xl font-mono text-xs font-extrabold ${
-                                sub.passed
+                              className={`px-3 py-1 rounded-xl font-mono text-xs font-extrabold tabular-nums ${
+                                row.passed
                                   ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
                                   : 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
                               }`}
                             >
-                              {row.correctCount}/{cleanQuestions.length} မှတ် · ({sub.score}%) ·{' '}
-                              {sub.passed ? 'PASS' : 'FAIL'}
+                              {row.correctCount}/{cleanQuestions.length} မှတ် · ({row.score}%) ·{' '}
+                              {row.passed ? 'PASS' : 'FAIL'}
                             </span>
 
                             <button
@@ -4066,7 +4693,11 @@ const TeacherQuizScoreboardModal: React.FC<{
                               className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5" />
-                              <span>အဖြေလွှာကြည့်ရန်</span>
+                              <span>
+                                {row.pendingManualReviewCount > 0
+                                  ? 'အဖြေလွှာစစ်ဆေးမည်'
+                                  : 'အဖြေလွှာကြည့်ရန်'}
+                              </span>
                             </button>
 
                             <button
@@ -4120,7 +4751,11 @@ const FlashcardsPracticeModal: React.FC<{
 
   if (questions.length === 0) return null;
   const currentCard = questions[cardIndex] || questions[0];
-  const correctAnswerText = currentCard.options[currentCard.correctIndex] || '';
+  const isCurrentCardShort = isShortAnswerQuestion(currentCard);
+  const currentCardAccepted = isCurrentCardShort ? getCleanAcceptedAnswers(currentCard) : [];
+  const correctAnswerText = isCurrentCardShort
+    ? getShortAnswerDisplayKey(currentCard) || 'စံပြအဖြေမထည့်သွင်းထားပါ'
+    : currentCard.options[currentCard.correctIndex] || '';
 
   const speakText = (text: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -4194,7 +4829,11 @@ const FlashcardsPracticeModal: React.FC<{
                   : 'bg-indigo-600 text-white'
               }`}
             >
-              {isFlipped ? '✓ အဖြေမှန် (Answer Side)' : '❓ မေးခွန်း (Question Side)'}
+              {isFlipped
+                ? '✓ အဖြေမှန် (Answer Side)'
+                : isCurrentCardShort
+                  ? '✍️ အတိုဖြေမေးခွန်း (Short Question)'
+                  : '❓ မေးခွန်း (Question Side)'}
             </span>
 
             <button
@@ -4212,31 +4851,51 @@ const FlashcardsPracticeModal: React.FC<{
 
           {!isFlipped ? (
             <div className="my-auto py-4 space-y-4">
-              <p className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-relaxed text-center">
+              <p className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-relaxed text-center whitespace-pre-line">
                 {currentCard.question}
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
-                {currentCard.options.map((opt, idx) => (
-                  <div
-                    key={idx}
-                    className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                  >
-                    <span className="font-mono font-extrabold text-indigo-600 dark:text-indigo-400 mr-1.5">
-                      {OPTION_LABELS[idx]})
-                    </span>
-                    {opt}
-                  </div>
-                ))}
-              </div>
+              {isCurrentCardShort ? (
+                <div className="max-w-md mx-auto px-4 py-3 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-dashed border-emerald-300 dark:border-emerald-700 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  အဖြေကို စိတ်ထဲတွင် စဉ်းစားပြီး ကတ်ပြားကို နှိပ်၍ စံပြအဖြေမှန်နှင့် တိုက်ဆိုင်ကြည့်ပါ
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
+                  {currentCard.options.map((opt, idx) => (
+                    <div
+                      key={idx}
+                      className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      <span className="font-mono font-extrabold text-indigo-600 dark:text-indigo-400 mr-1.5">
+                        {OPTION_LABELS[idx]})
+                      </span>
+                      {opt}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="my-auto py-4 space-y-3 text-center">
               <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300 uppercase">
-                အဖြေမှန် (Correct Answer)
+                {isCurrentCardShort ? 'စံပြအဖြေမှန် (Model Answer)' : 'အဖြေမှန် (Correct Answer)'}
               </div>
-              <div className="text-lg sm:text-xl font-black text-emerald-900 dark:text-emerald-100">
-                {OPTION_LABELS[currentCard.correctIndex]}) {correctAnswerText}
+              <div className="text-lg sm:text-xl font-black text-emerald-900 dark:text-emerald-100 whitespace-pre-wrap break-words">
+                {isCurrentCardShort
+                  ? correctAnswerText
+                  : `${OPTION_LABELS[currentCard.correctIndex]}) ${correctAnswerText}`}
               </div>
+              {isCurrentCardShort && currentCardAccepted.length > 1 && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                  {currentCardAccepted.map((ans, aIdx) => (
+                    <span
+                      key={aIdx}
+                      className="px-2.5 py-0.5 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-300 dark:border-emerald-700 text-[11px] font-bold text-emerald-800 dark:text-emerald-200"
+                    >
+                      {ans}
+                    </span>
+                  ))}
+                </div>
+              )}
               {currentCard.explanation && (
                 <div className="p-3 rounded-2xl bg-white/90 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 text-xs text-slate-700 dark:text-slate-200 max-w-lg mx-auto leading-relaxed">
                   <strong>💡 ရှင်းလင်းချက်:</strong> {currentCard.explanation}
@@ -4401,6 +5060,7 @@ const QuizEditorModal: React.FC<{
   );
   const [bankSearch, setBankSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [shortAnswerInputMap, setShortAnswerInputMap] = useState<Record<string, string>>({});
   const [restoredDraftSavedAt, setRestoredDraftSavedAt] = useState<string | null>(
     initialRestored?.savedAt ?? null
   );
@@ -4511,12 +5171,112 @@ const QuizEditorModal: React.FC<{
       ...prev,
       {
         id: `q-${Date.now()}-${prev.length + 1}`,
+        questionType: 'mcq',
         question: '',
         options: ['', '', '', ''],
         correctIndex: 0,
         explanation: '',
       },
     ]);
+  };
+
+  const handleAddShortQuestion = () => {
+    setQuestions((prev) => [
+      ...prev,
+      {
+        id: `q-short-${Date.now()}-${prev.length + 1}`,
+        questionType: 'short_answer',
+        question: '',
+        options: [],
+        correctIndex: 0,
+        acceptedAnswers: [],
+        shortAnswerMatchMode: 'exact_flexible',
+        sampleAnswer: '',
+        explanation: '',
+      },
+    ]);
+  };
+
+  const handleSwitchQuestionType = (qIdx: number, nextType: 'mcq' | 'short_answer') => {
+    setQuestions((prev) =>
+      prev.map((q, i) => {
+        if (i !== qIdx) return q;
+        if (nextType === 'short_answer') {
+          const existingSample =
+            q.sampleAnswer ||
+            (Array.isArray(q.options) && q.options[q.correctIndex]?.trim()) ||
+            '';
+          const existingAccepted = getCleanAcceptedAnswers(q);
+          return {
+            ...q,
+            questionType: 'short_answer',
+            shortAnswerMatchMode: q.shortAnswerMatchMode || 'exact_flexible',
+            acceptedAnswers:
+              existingAccepted.length > 0
+                ? existingAccepted
+                : existingSample
+                  ? [existingSample]
+                  : [],
+            sampleAnswer: existingSample,
+          };
+        }
+        const safeOpts =
+          Array.isArray(q.options) && q.options.length >= 2
+            ? q.options
+            : [q.sampleAnswer || getCleanAcceptedAnswers(q)[0] || '', '', '', ''];
+        return {
+          ...q,
+          questionType: 'mcq',
+          options: safeOpts,
+          correctIndex: Math.min(Math.max(0, q.correctIndex || 0), safeOpts.length - 1),
+        };
+      })
+    );
+  };
+
+  const handleAddAcceptedAnswer = (qIdx: number, qId: string, rawOverride?: string) => {
+    const raw = (rawOverride ?? shortAnswerInputMap[qId] ?? '').trim();
+    if (!raw) return;
+    const newParts = raw
+      .split(/[|;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (newParts.length === 0) return;
+
+    setQuestions((prev) =>
+      prev.map((q, i) => {
+        if (i !== qIdx) return q;
+        const current = getCleanAcceptedAnswers(q);
+        const existingLower = new Set(current.map((c) => c.toLowerCase()));
+        const merged = [...current];
+        newParts.forEach((p) => {
+          if (!existingLower.has(p.toLowerCase())) {
+            merged.push(p);
+            existingLower.add(p.toLowerCase());
+          }
+        });
+        return {
+          ...q,
+          acceptedAnswers: merged,
+          sampleAnswer: q.sampleAnswer?.trim() ? q.sampleAnswer : merged[0] || '',
+        };
+      })
+    );
+    setShortAnswerInputMap((prev) => ({ ...prev, [qId]: '' }));
+  };
+
+  const handleRemoveAcceptedAnswer = (qIdx: number, ansIdx: number) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => {
+        if (i !== qIdx) return q;
+        const current = getCleanAcceptedAnswers(q);
+        const next = current.filter((_, idx) => idx !== ansIdx);
+        return {
+          ...q,
+          acceptedAnswers: next,
+        };
+      })
+    );
   };
 
   const handleRemoveQuestion = (idx: number) => {
@@ -4620,8 +5380,47 @@ const QuizEditorModal: React.FC<{
 
     const validQuestions = questions
       .map((q) => {
+        if (isShortAnswerQuestion(q)) {
+          const pendingChip = (shortAnswerInputMap[q.id] || '').trim();
+          const baseAccepted = getCleanAcceptedAnswers(q);
+          const extraAccepted = pendingChip
+            ? pendingChip
+                .split(/[|;]+/)
+                .map((item) => item.trim())
+                .filter(Boolean)
+            : [];
+          const mergedAccepted = [...baseAccepted];
+          extraAccepted.forEach((item) => {
+            if (!mergedAccepted.some((a) => a.toLowerCase() === item.toLowerCase())) {
+              mergedAccepted.push(item);
+            }
+          });
+          const sample = (q.sampleAnswer || '').trim() || mergedAccepted[0] || '';
+          let matchMode = getShortAnswerMatchMode(q);
+          // If teacher chose auto-grade/keywords without adding any accepted answer but provided a sample answer, use sample as accepted answer; otherwise gracefully switch to manual_only
+          const finalAccepted =
+            mergedAccepted.length > 0
+              ? mergedAccepted
+              : matchMode !== 'manual_only' && sample
+                ? [sample]
+                : [];
+          if (matchMode !== 'manual_only' && finalAccepted.length === 0) {
+            matchMode = 'manual_only';
+          }
+          return {
+            ...q,
+            questionType: 'short_answer' as const,
+            question: q.question.trim(),
+            options: [],
+            correctIndex: 0,
+            acceptedAnswers: finalAccepted,
+            shortAnswerMatchMode: matchMode,
+            sampleAnswer: sample,
+            explanation: (q.explanation || '').trim(),
+          };
+        }
         // Keep non-empty options and adjust correctIndex if leading empty options were trimmed
-        const pairs = q.options.map((o, idx) => ({
+        const pairs = (q.options || []).map((o, idx) => ({
           text: o.trim(),
           wasCorrect: idx === q.correctIndex,
         }));
@@ -4629,15 +5428,23 @@ const QuizEditorModal: React.FC<{
         const newCorrectIdx = nonEmpty.findIndex((p) => p.wasCorrect);
         return {
           ...q,
+          questionType: 'mcq' as const,
           question: q.question.trim(),
           options: nonEmpty.map((p) => p.text),
           correctIndex: newCorrectIdx >= 0 ? newCorrectIdx : 0,
+          explanation: (q.explanation || '').trim(),
         };
       })
-      .filter((q) => q.question.length > 0 && q.options.length >= 2);
+      .filter((q) => {
+        if (!q.question) return false;
+        if (isShortAnswerQuestion(q)) return true;
+        return q.options.length >= 2;
+      });
 
     if (validQuestions.length === 0) {
-      setErrorMsg('အနည်းဆုံး မေးခွန်း (၁) ပုဒ်နှင့် ရွေးချယ်စရာ အဖြေ (၂) ခု ပြည့်စုံစွာ ထည့်သွင်းပေးပါ။');
+      setErrorMsg(
+        'အနည်းဆုံး မေးခွန်း (၁) ပုဒ် (Multiple Choice အတွက် ရွေးချယ်စရာ အနည်းဆုံး ၂ ခု သို့မဟုတ် Short Question မေးခွန်းစာသား) ပြည့်စုံစွာ ထည့်သွင်းပေးပါ။'
+      );
       return;
     }
 
@@ -5062,14 +5869,24 @@ const QuizEditorModal: React.FC<{
               </div>
 
               {inputTab === 'builder' && (
-                <button
-                  type="button"
-                  onClick={handleAddQuestion}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>မေးခွန်းအသစ် ထပ်ထည့်မည်</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleAddQuestion}
+                    className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Multiple Choice</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddShortQuestion}
+                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold flex items-center gap-1 cursor-pointer"
+                  >
+                    <PenLine className="w-3.5 h-3.5" />
+                    <span>+ Short Question (အတိုဖြေ)</span>
+                  </button>
+                </div>
               )}
             </div>
 
@@ -5102,9 +5919,17 @@ const QuizEditorModal: React.FC<{
                       ).slice(0, 5);
                       const cloned: QuizQuestion[] = randomFive.map((rq, idx) => ({
                         id: `q-bank-${Date.now()}-${idx}`,
+                        questionType: isShortAnswerQuestion(rq) ? 'short_answer' : 'mcq',
                         question: rq.question,
-                        options: [...rq.options],
+                        options: Array.isArray(rq.options) ? [...rq.options] : [],
                         correctIndex: rq.correctIndex,
+                        ...(isShortAnswerQuestion(rq)
+                          ? {
+                              acceptedAnswers: getCleanAcceptedAnswers(rq),
+                              shortAnswerMatchMode: getShortAnswerMatchMode(rq),
+                              sampleAnswer: rq.sampleAnswer || '',
+                            }
+                          : {}),
                         explanation: rq.explanation || '',
                       }));
                       const nonEmpty = questions.filter((q) => q.question.trim().length > 0);
@@ -5137,7 +5962,8 @@ const QuizEditorModal: React.FC<{
                       return (
                         bq.question.toLowerCase().includes(q) ||
                         bq.sourceQuizTitle.toLowerCase().includes(q) ||
-                        bq.options.some((o: string) => o.toLowerCase().includes(q))
+                        (bq.options || []).some((o: string) => o.toLowerCase().includes(q)) ||
+                        getShortAnswerDisplayKey(bq).toLowerCase().includes(q)
                       );
                     })
                     .map((bq, bIdx) => {
@@ -5146,6 +5972,7 @@ const QuizEditorModal: React.FC<{
                           eq.question.trim().toLowerCase() ===
                           bq.question.trim().toLowerCase()
                       );
+                      const isBankShort = isShortAnswerQuestion(bq);
                       return (
                         <div
                           key={`${bq.id}-${bIdx}`}
@@ -5156,8 +5983,16 @@ const QuizEditorModal: React.FC<{
                               <span className="px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold">
                                 {bq.sourceQuizTitle}
                               </span>
+                              {isBankShort && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
+                                  Short Question
+                                </span>
+                              )}
                               <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
-                                ✓ အဖြေမှန်: {OPTION_LABELS[bq.correctIndex] || 'A'} ({bq.options[bq.correctIndex]})
+                                ✓ အဖြေမှန်:{' '}
+                                {isBankShort
+                                  ? getShortAnswerDisplayKey(bq) || 'Manual Review'
+                                  : `${OPTION_LABELS[bq.correctIndex] || 'A'} (${bq.options[bq.correctIndex]})`}
                               </span>
                             </div>
                             <p className="text-xs font-extrabold text-slate-900 dark:text-white">
@@ -5176,9 +6011,17 @@ const QuizEditorModal: React.FC<{
                                 ...nonEmpty,
                                 {
                                   id: `q-bank-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                  questionType: isBankShort ? 'short_answer' : 'mcq',
                                   question: bq.question,
-                                  options: [...bq.options],
+                                  options: Array.isArray(bq.options) ? [...bq.options] : [],
                                   correctIndex: bq.correctIndex,
+                                  ...(isBankShort
+                                    ? {
+                                        acceptedAnswers: getCleanAcceptedAnswers(bq),
+                                        shortAnswerMatchMode: getShortAnswerMatchMode(bq),
+                                        sampleAnswer: bq.sampleAnswer || '',
+                                      }
+                                    : {}),
                                   explanation: bq.explanation || '',
                                 },
                               ]);
@@ -5204,7 +6047,7 @@ const QuizEditorModal: React.FC<{
                       💡 မြန်မာစာ (<code className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono">က) ခ) ဂ) ဃ)</code>) သို့မဟုတ် English (<code className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono">A) B) C) D)</code>) ကြိုက်နှစ်သက်ရာ ပုံစံဖြင့် Copy/Paste ချနိုင်ပါသည်။
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      ✨ <strong>Auto Choice Count:</strong> ရွေးချယ်စရာ Choose (၂) ခုပဲ ပါလျှင် (၂) ခုတည်း အလိုအလျောက် သတ်မှတ်ပေးပြီး၊ (၃) ခု၊ (၄) ခု၊ (၅) ခု ပါလျှင်လည်း ပါသလောက် အလိုအလျောက် စီပေးပါသည် (အဖြေမှန်ရှေ့တွင် <code className="px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono">*</code> ခံပေးပါ)။
+                      ✨ <strong>Auto Choice Count &amp; Short Question:</strong> Multiple Choice (A, B, C / က, ခ, ဂ) အပြင် <code className="px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono">[Short]</code> နှင့် <code className="px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono">အဖြေမှန်: အဖြေ၁ | အဖြေ၂</code> ပုံစံဖြင့် အတိုဖြေမေးခွန်းများပါ တစ်ခါတည်း Paste ချနိုင်ပါသည်။
                     </div>
                   </div>
                   <button
@@ -5236,151 +6079,360 @@ const QuizEditorModal: React.FC<{
               </div>
             ) : (
               <div className="space-y-4">
-                {questions.map((q, qIdx) => (
-                  <div
-                    key={q.id}
-                    className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono font-extrabold text-indigo-600 dark:text-indigo-400">
-                        မေးခွန်း အမှတ်စဉ် #{qIdx + 1} ({q.options.length} Choices)
-                      </span>
+                {questions.map((q, qIdx) => {
+                  const isShort = isShortAnswerQuestion(q);
+                  const matchMode = isShort ? getShortAnswerMatchMode(q) : 'exact_flexible';
+                  const acceptedList = isShort ? getCleanAcceptedAnswers(q) : [];
+                  const chipDraft = shortAnswerInputMap[q.id] || '';
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {/* Quick Choice Count Presets (2, 3, 4) + Add Choice */}
-                        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
-                          <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 mr-1">
-                            Choose:
-                          </span>
-                          {[2, 3, 4].map((cnt) => (
-                            <button
-                              key={cnt}
-                              type="button"
-                              onClick={() => handleSetOptionCountForQuestion(qIdx, cnt)}
-                              className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold cursor-pointer ${
-                                q.options.length === cnt
-                                  ? 'bg-indigo-600 text-white'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
-                              }`}
-                              title={`ရွေးချယ်စရာ ${cnt} ခု ထားရန်`}
-                            >
-                              {cnt} ခု
-                            </button>
-                          ))}
-                          {q.options.length < 8 && (
-                            <button
-                              type="button"
-                              onClick={() => handleAddOptionToQuestion(qIdx)}
-                              className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 text-[10px] font-extrabold cursor-pointer"
-                              title="ရွေးချယ်စရာ အကွက် ၁ ခု ထပ်တိုးမည်"
-                            >
-                              + ထပ်တိုး
-                            </button>
-                          )}
-                        </div>
-
-                        {questions.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveQuestion(qIdx)}
-                            className="text-rose-600 hover:underline text-[11px] font-bold flex items-center gap-1 cursor-pointer ml-1"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>မေးခွန်းဖျက်မည်</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <input
-                      type="text"
-                      value={q.question}
-                      onChange={(e) => handleQuestionChange(qIdx, 'question', e.target.value)}
-                      placeholder="မေးခွန်းစာသား ရိုက်ထည့်ပါ (မြန်မာစာ သို့မဟုတ် English)..."
-                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-bold"
-                    />
-
-                    <div className="space-y-1.5">
+                  return (
+                    <div
+                      key={q.id}
+                      className={`p-4 rounded-2xl border space-y-3 transition-colors ${
+                        isShort
+                          ? 'bg-emerald-50/35 dark:bg-emerald-950/15 border-emerald-200/90 dark:border-emerald-800/70'
+                          : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                          ရွေးချယ်စရာ အဖြေများ (အဖြေမှန်ဖြစ်သော အကွက်ဘေးရှိ A, B, C ခလုတ်ကို နှိပ်၍ အစိမ်းရောင် အမှန်ခြစ်ပေးပါ):
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {q.options.map((opt, oIdx) => {
-                          const isCorrect = q.correctIndex === oIdx;
-                          const label = OPTION_LABELS[oIdx] || String(oIdx + 1);
-                          return (
-                            <div
-                              key={oIdx}
-                              className={`flex items-center gap-2 p-2 rounded-xl border ${
-                                isCorrect
-                                  ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500'
-                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`font-mono font-extrabold ${
+                              isShort
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-indigo-600 dark:text-indigo-400'
+                            }`}
+                          >
+                            မေးခွန်း #{qIdx + 1}
+                          </span>
+
+                          {/* Segmented Question Type Switcher */}
+                          <div className="inline-flex items-center p-0.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchQuestionType(qIdx, 'mcq')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                                !isShort
+                                  ? 'bg-indigo-600 text-white shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                               }`}
                             >
-                              <button
-                                type="button"
-                                onClick={() => handleQuestionChange(qIdx, 'correctIndex', oIdx)}
-                                className={`w-6 h-6 rounded-lg font-mono text-xs font-extrabold flex items-center justify-center shrink-0 cursor-pointer ${
-                                  isCorrect
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                                }`}
-                                title="ဤအဖြေကို အဖြေမှန်အဖြစ် သတ်မှတ်ရန် နှိပ်ပါ"
-                              >
-                                {label}
-                              </button>
-                              <input
-                                type="text"
-                                value={opt}
-                                onChange={(e) => handleOptionChange(qIdx, oIdx, e.target.value)}
-                                placeholder={`Option ${label}`}
-                                className="flex-1 bg-transparent text-slate-900 dark:text-white focus:outline-none text-xs min-w-0"
-                              />
-                              {isCorrect && (
-                                <span className="text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400 shrink-0">
-                                  ✓ အဖြေမှန်
-                                </span>
-                              )}
-                              {q.options.length > 2 && (
+                              MCQ / True-False
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchQuestionType(qIdx, 'short_answer')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                                isShort
+                                  ? 'bg-emerald-600 text-white shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                              }`}
+                            >
+                              <PenLine className="w-3 h-3" />
+                              <span>Short Question (အတိုဖြေ)</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {!isShort && (
+                            <div className="flex items-center gap-1 bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                              <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 mr-1">
+                                Choose:
+                              </span>
+                              {[2, 3, 4].map((cnt) => (
+                                <button
+                                  key={cnt}
+                                  type="button"
+                                  onClick={() => handleSetOptionCountForQuestion(qIdx, cnt)}
+                                  className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold cursor-pointer ${
+                                    q.options.length === cnt
+                                      ? 'bg-indigo-600 text-white'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                                  }`}
+                                  title={`ရွေးချယ်စရာ ${cnt} ခု ထားရန်`}
+                                >
+                                  {cnt} ခု
+                                </button>
+                              ))}
+                              {q.options.length < 8 && (
                                 <button
                                   type="button"
-                                  onClick={() => handleRemoveOptionFromQuestion(qIdx, oIdx)}
-                                  className="w-5 h-5 rounded-md hover:bg-rose-100 dark:hover:bg-rose-950/60 text-slate-400 hover:text-rose-600 flex items-center justify-center shrink-0 cursor-pointer"
-                                  title="ဤရွေးချယ်စရာ အကွက်ကို လျှော့မည် (Remove Choice)"
+                                  onClick={() => handleAddOptionToQuestion(qIdx)}
+                                  className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 text-[10px] font-extrabold cursor-pointer"
+                                  title="ရွေးချယ်စရာ အကွက် ၁ ခု ထပ်တိုးမည်"
                                 >
-                                  <X className="w-3.5 h-3.5" />
+                                  + ထပ်တိုး
                                 </button>
                               )}
                             </div>
-                          );
-                        })}
+                          )}
+
+                          {questions.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveQuestion(qIdx)}
+                              className="text-rose-600 hover:underline text-[11px] font-bold flex items-center gap-1 cursor-pointer ml-1"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>မေးခွန်းဖျက်မည်</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isShort ? (
+                        <textarea
+                          rows={2}
+                          value={q.question}
+                          onChange={(e) => handleQuestionChange(qIdx, 'question', e.target.value)}
+                          placeholder="အတိုဖြေမေးခွန်းစာသား ရိုက်ထည့်ပါ (ဥပမာ — မြန်မာနိုင်ငံ၏ မြို့တော်အမည်ကို ရေးသားပါ)..."
+                          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-bold leading-relaxed focus:outline-none focus:border-emerald-500"
+                        />
+                      ) : (
+                        <input
+                          type="text"
+                          value={q.question}
+                          onChange={(e) => handleQuestionChange(qIdx, 'question', e.target.value)}
+                          placeholder="မေးခွန်းစာသား ရိုက်ထည့်ပါ (မြန်မာစာ သို့မဟုတ် English)..."
+                          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-bold"
+                        />
+                      )}
+
+                      {isShort ? (
+                        <div className="space-y-3">
+                          {/* Grading Mode Selector */}
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                              အမှတ်စစ်ဆေးမည့် နည်းလမ်း (Short Answer Grading Mode):
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              {(
+                                [
+                                  {
+                                    value: 'exact_flexible' as ShortAnswerMatchMode,
+                                    title: 'Smart Auto-Grade',
+                                    desc: 'အဖြေမှန်စာရင်းနှင့် တိုက်ဆိုင်၍ အလိုအလျောက် စစ်ပေးမည် (စာလုံးအကြီး/အသေး၊ Space ခွင့်လွှတ်)',
+                                  },
+                                  {
+                                    value: 'keywords' as ShortAnswerMatchMode,
+                                    title: 'Keyword Match',
+                                    desc: 'ကျောင်းသားအဖြေထဲတွင် အဓိကစကားလုံး (Keyword) ပါဝင်လျှင် မှန်သည်ဟု အလိုအလျောက် စစ်ပေးမည်',
+                                  },
+                                  {
+                                    value: 'manual_only' as ShortAnswerMatchMode,
+                                    title: 'Manual Review',
+                                    desc: 'အဖြေလွှာထဲတွင် ဆရာကိုယ်တိုင် ဖတ်ရှု၍ မှန် (+၁) / မှား (၀) အမှတ်ပေးမည်',
+                                  },
+                                ] as const
+                              ).map((modeOpt) => {
+                                const active = matchMode === modeOpt.value;
+                                return (
+                                  <button
+                                    key={modeOpt.value}
+                                    type="button"
+                                    onClick={() =>
+                                      handleQuestionChange(
+                                        qIdx,
+                                        'shortAnswerMatchMode',
+                                        modeOpt.value
+                                      )
+                                    }
+                                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                      active
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 ring-1 ring-emerald-500/40'
+                                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                                    }`}
+                                  >
+                                    <div
+                                      className={`text-xs font-extrabold ${
+                                        active
+                                          ? 'text-emerald-800 dark:text-emerald-300'
+                                          : 'text-slate-800 dark:text-slate-200'
+                                      }`}
+                                    >
+                                      {active ? '✓ ' : ''}
+                                      {modeOpt.title}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                                      {modeOpt.desc}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Accepted Answers Tag Builder (when Auto-Grade or Keyword Match) */}
+                          {matchMode !== 'manual_only' && (
+                            <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-800/70 space-y-2.5">
+                              <div className="text-[11px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                                {matchMode === 'keywords'
+                                  ? '✓ လက်ခံမည့် အဓိကစကားလုံးများ (Accepted Keywords)'
+                                  : '✓ လက်ခံမည့် အဖြေမှန်များ (Accepted Answers — မြန်မာ/English စာလုံးပေါင်းမျိုးစုံ ထည့်ထားနိုင်သည်)'}
+                              </div>
+
+                              {acceptedList.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {acceptedList.map((ans, aIdx) => (
+                                    <span
+                                      key={`${ans}-${aIdx}`}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100/90 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 text-xs font-bold"
+                                    >
+                                      <span>{ans}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveAcceptedAnswer(qIdx, aIdx)}
+                                        className="text-emerald-700 dark:text-emerald-300 hover:text-rose-600 cursor-pointer"
+                                        title="ဖယ်ရှားမည်"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={chipDraft}
+                                  onChange={(e) =>
+                                    setShortAnswerInputMap((prev) => ({
+                                      ...prev,
+                                      [q.id]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleAddAcceptedAnswer(qIdx, q.id);
+                                    }
+                                  }}
+                                  placeholder="အဖြေမှန် ရိုက်ထည့်ပြီး Enter နှိပ်ပါ (ဥပမာ — နေပြည်တော် | Naypyidaw)..."
+                                  className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-emerald-500"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddAcceptedAnswer(qIdx, q.id)}
+                                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shrink-0 cursor-pointer"
+                                >
+                                  + ထည့်မည်
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Model / Reference Answer */}
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                              စံပြအဖြေမှန် (Model / Reference Answer — အဖြေလွှာစစ်ဆေးချိန်တွင် ပြသပေးမည်)
+                            </label>
+                            <input
+                              type="text"
+                              value={q.sampleAnswer || ''}
+                              onChange={(e) =>
+                                handleQuestionChange(qIdx, 'sampleAnswer', e.target.value)
+                              }
+                              placeholder="ဥပမာ — မြန်မာနိုင်ငံ၏ မြို့တော်မှာ နေပြည်တော် (Naypyidaw) ဖြစ်ပါသည်။"
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                              ရွေးချယ်စရာ အဖြေများ (အဖြေမှန်ဖြစ်သော အကွက်ဘေးရှိ A, B, C ခလုတ်ကို နှိပ်၍ အစိမ်းရောင် အမှန်ခြစ်ပေးပါ):
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {q.options.map((opt, oIdx) => {
+                              const isCorrect = q.correctIndex === oIdx;
+                              const label = OPTION_LABELS[oIdx] || String(oIdx + 1);
+                              return (
+                                <div
+                                  key={oIdx}
+                                  className={`flex items-center gap-2 p-2 rounded-xl border ${
+                                    isCorrect
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500'
+                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuestionChange(qIdx, 'correctIndex', oIdx)}
+                                    className={`w-6 h-6 rounded-lg font-mono text-xs font-extrabold flex items-center justify-center shrink-0 cursor-pointer ${
+                                      isCorrect
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                    }`}
+                                    title="ဤအဖြေကို အဖြေမှန်အဖြစ် သတ်မှတ်ရန် နှိပ်ပါ"
+                                  >
+                                    {label}
+                                  </button>
+                                  <input
+                                    type="text"
+                                    value={opt}
+                                    onChange={(e) => handleOptionChange(qIdx, oIdx, e.target.value)}
+                                    placeholder={`Option ${label}`}
+                                    className="flex-1 bg-transparent text-slate-900 dark:text-white focus:outline-none text-xs min-w-0"
+                                  />
+                                  {isCorrect && (
+                                    <span className="text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400 shrink-0">
+                                      ✓ အဖြေမှန်
+                                    </span>
+                                  )}
+                                  {q.options.length > 2 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveOptionFromQuestion(qIdx, oIdx)}
+                                      className="w-5 h-5 rounded-md hover:bg-rose-100 dark:hover:bg-rose-950/60 text-slate-400 hover:text-rose-600 flex items-center justify-center shrink-0 cursor-pointer"
+                                      title="ဤရွေးချယ်စရာ အကွက်ကို လျှော့မည် (Remove Choice)"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <input
+                          type="text"
+                          value={q.explanation}
+                          onChange={(e) =>
+                            handleQuestionChange(qIdx, 'explanation', e.target.value)
+                          }
+                          placeholder="💡 အဖြေမှန် ရှင်းလင်းချက် / မှတ်ချက် (မထည့်လည်းရပါသည်)..."
+                          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs"
+                        />
                       </div>
                     </div>
+                  );
+                })}
 
-                    <div>
-                      <input
-                        type="text"
-                        value={q.explanation}
-                        onChange={(e) =>
-                          handleQuestionChange(qIdx, 'explanation', e.target.value)
-                        }
-                        placeholder="💡 အဖြေမှန် ရှင်းလင်းချက် / မှတ်ချက် (မထည့်လည်းရပါသည်)..."
-                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs"
-                      />
-                    </div>
-                  </div>
-                ))}
-
-                <button
-                  type="button"
-                  onClick={handleAddQuestion}
-                  className="w-full py-2.5 rounded-2xl border-2 border-dashed border-indigo-300 dark:border-indigo-700 text-indigo-600 dark:text-indigo-400 font-extrabold hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>နောက်ထပ် မေးခွန်းတစ်ပုဒ် ထပ်ထည့်မည် (+ Add Question)</span>
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleAddQuestion}
+                    className="w-full py-2.5 rounded-2xl border-2 border-dashed border-indigo-300 dark:border-indigo-700 text-indigo-600 dark:text-indigo-400 font-extrabold hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>+ Multiple Choice / True-False ထပ်ထည့်မည်</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddShortQuestion}
+                    className="w-full py-2.5 rounded-2xl border-2 border-dashed border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 font-extrabold hover:bg-emerald-50/50 dark:hover:bg-emerald-950/30 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <PenLine className="w-4 h-4" />
+                    <span>+ Short Question (အတိုဖြေ) ထပ်ထည့်မည်</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>

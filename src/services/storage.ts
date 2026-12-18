@@ -9,6 +9,7 @@ import {
   Quiz,
   QuizQuestion,
   QuizSubmission,
+  ShortAnswerManualGrade,
   StudentExamSession,
   StudentProgress,
   CertificateData,
@@ -36,6 +37,7 @@ import {
   LibraryChannelConfig,
   TelegramHotlineConfig,
 } from '../types/classroom';
+import { evaluateQuizSubmission } from '../utils/examGrading';
 import {
   SupabaseService,
   NOTIFICATION_TTL_MS,
@@ -9501,6 +9503,7 @@ export class ClassroomDB {
       durationMinutes,
       expiresAtMs: nowMs + durationMinutes * 60 * 1000,
       draftAnswers: {},
+      draftTextAnswers: {},
       fiveMinWarningShown: false,
       isLockedOut: false,
       quizStatusUpdatedAtMs: quiz.statusUpdatedAtMs || nowMs,
@@ -9515,7 +9518,8 @@ export class ClassroomDB {
     quizId: string,
     studentId: string,
     draftAnswers: Record<string, number>,
-    fiveMinWarningShown?: boolean
+    fiveMinWarningShown?: boolean,
+    draftTextAnswers?: Record<string, string>
   ): void {
     const allSessions = this.getItem<Record<string, StudentExamSession>>(
       STORAGE_KEYS.STUDENT_EXAM_SESSIONS,
@@ -9527,6 +9531,7 @@ export class ClassroomDB {
     allSessions[key] = {
       ...existing,
       draftAnswers,
+      ...(draftTextAnswers !== undefined ? { draftTextAnswers } : {}),
       ...(typeof fiveMinWarningShown === 'boolean' ? { fiveMinWarningShown } : {}),
     };
     this.setItem(STORAGE_KEYS.STUDENT_EXAM_SESSIONS, allSessions);
@@ -10093,6 +10098,8 @@ export class ClassroomDB {
       correctCount: number;
       totalQuestions: number;
       passed: boolean;
+      pendingManualReviewCount?: number;
+      manualGrades?: Record<string, ShortAnswerManualGrade>;
     }
   ): QuizSubmission | undefined {
     const deterministicId = `qsub_${quizId}_${studentId}`;
@@ -10109,6 +10116,12 @@ export class ClassroomDB {
           correctCount: gradePatch.correctCount,
           totalQuestions: gradePatch.totalQuestions,
           passed: gradePatch.passed,
+          ...(typeof gradePatch.pendingManualReviewCount === 'number'
+            ? { pendingManualReviewCount: gradePatch.pendingManualReviewCount }
+            : {}),
+          ...(gradePatch.manualGrades !== undefined
+            ? { manualGrades: gradePatch.manualGrades }
+            : {}),
         };
         return updatedSub;
       }
@@ -10116,10 +10129,86 @@ export class ClassroomDB {
     });
     if (updatedSub) {
       this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, nextSubs);
+      this.markLocalWrite(updatedSub.id);
       if (updatedSub.passed) {
         this.recordPassedQuiz(studentId, updatedSub.courseId, quizId);
       }
       void SupabaseService.upsertQuizSubmission(updatedSub);
+    }
+    return updatedSub;
+  }
+
+  /**
+   * Teacher (Admin / Co-Admin) manual grading or override for a student's Short Question answer.
+   * Recalculates authoritative total score, pass/fail, and pending review count, persists locally,
+   * and syncs immediately to Supabase (`public.quiz_submissions`).
+   */
+  static gradeShortQuestionSubmission(
+    quiz: Quiz,
+    studentId: string,
+    questionId: string,
+    grade: { status: 'correct' | 'wrong'; note?: string } | null,
+    grader: User
+  ): QuizSubmission | undefined {
+    if (grader.role !== 'admin' && grader.role !== 'co_admin') {
+      return undefined;
+    }
+    const deterministicId = `qsub_${quiz.id}_${studentId}`;
+    const allSubs = this.getItem<QuizSubmission[]>(
+      STORAGE_KEYS.QUIZ_SUBMISSIONS,
+      INITIAL_QUIZ_SUBMISSIONS
+    );
+    const targetSub = allSubs.find(
+      (item) =>
+        item.id === deterministicId || (item.quizId === quiz.id && item.studentId === studentId)
+    );
+    if (!targetSub) return undefined;
+
+    const nextManualGrades: Record<string, ShortAnswerManualGrade> = {
+      ...(targetSub.manualGrades || {}),
+    };
+    if (grade === null) {
+      delete nextManualGrades[questionId];
+    } else {
+      nextManualGrades[questionId] = {
+        status: grade.status,
+        note: grade.note?.trim() || undefined,
+        gradedBy: grader.name,
+        gradedAt: this.formatMyanmarDateTime(Date.now(), false),
+      };
+    }
+
+    const storedQuiz = this.getQuizzes(quiz.courseId).find((q) => q.id === quiz.id) || quiz;
+    const evalRes = evaluateQuizSubmission({
+      questions: storedQuiz.questions || quiz.questions || [],
+      answers: targetSub.answers,
+      textAnswers: targetSub.textAnswers,
+      manualGrades: nextManualGrades,
+      passingScore: storedQuiz.passingScore,
+      isDataForm: storedQuiz.itemType === 'data_form',
+    });
+
+    const updatedSub: QuizSubmission = {
+      ...targetSub,
+      manualGrades: Object.keys(nextManualGrades).length > 0 ? nextManualGrades : undefined,
+      score: evalRes.score,
+      correctCount: evalRes.correctCount,
+      totalQuestions: evalRes.totalQuestions,
+      passed: evalRes.passed,
+      pendingManualReviewCount: evalRes.pendingManualReviewCount,
+    };
+
+    this.setItem(
+      STORAGE_KEYS.QUIZ_SUBMISSIONS,
+      allSubs.map((item) => (item.id === targetSub.id ? updatedSub : item))
+    );
+    this.markLocalWrite(updatedSub.id);
+    if (updatedSub.passed) {
+      this.recordPassedQuiz(studentId, updatedSub.courseId || quiz.courseId, quiz.id);
+    }
+    void SupabaseService.upsertQuizSubmission(updatedSub);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
     }
     return updatedSub;
   }
@@ -10143,6 +10232,8 @@ export class ClassroomDB {
       studentName: sub.studentName,
       studentUsername: sub.studentUsername,
       answers: sub.answers || {},
+      textAnswers: sub.textAnswers,
+      manualGrades: sub.manualGrades,
       formResponses: sub.formResponses,
       timeSpentSeconds: sub.timeSpentSeconds,
       startedAtMs: sub.startedAtMs,
@@ -10164,6 +10255,10 @@ export class ClassroomDB {
           typeof rpcRes.correctCount === 'number' ? rpcRes.correctCount : sub.correctCount,
         totalQuestions:
           typeof rpcRes.totalQuestions === 'number' ? rpcRes.totalQuestions : sub.totalQuestions,
+        pendingManualReviewCount:
+          typeof rpcRes.pendingManualReviewCount === 'number'
+            ? rpcRes.pendingManualReviewCount
+            : sub.pendingManualReviewCount,
       };
       const allSubs = this.getItem<QuizSubmission[]>(
         STORAGE_KEYS.QUIZ_SUBMISSIONS,
@@ -10205,6 +10300,7 @@ export class ClassroomDB {
       startedAtMs?: number;
       startedAtMmt?: string;
       autoSubmittedOnTimeout?: boolean;
+      textAnswers?: Record<string, string>;
     }
   ): {
     submission: QuizSubmission;
@@ -10237,7 +10333,7 @@ export class ClassroomDB {
         (qs.id === deterministicId || (qs.quizId === quiz.id && qs.studentId === currentUser.id))
     );
 
-    // Normalize student answers so every key has a clean 0-based number index
+    // Normalize student MCQ answers so every key has a clean 0-based number index
     const normalizedAnswers: Record<string, number> = {};
     if (answers && typeof answers === 'object') {
       Object.entries(answers).forEach(([k, v]) => {
@@ -10248,11 +10344,25 @@ export class ClassroomDB {
       });
     }
 
+    // Normalize Short Question written answers
+    const normalizedTextAnswers: Record<string, string> = {};
+    if (options?.textAnswers && typeof options.textAnswers === 'object') {
+      Object.entries(options.textAnswers).forEach(([k, v]) => {
+        const cleaned = String(v ?? '').trim();
+        if (cleaned.length > 0) {
+          normalizedTextAnswers[k] = cleaned;
+        }
+      });
+    }
+
     // Security Guard for Students in Official Exam Mode:
-    // 1. Prevent overwriting an already-submitted official exam (UNLESS it was previously mis-scored as 0 due to stripped answer key)
-    // 2. Prevent submitting if the exam was manually closed (unless auto-submitting an active timed session on timeout)
     if (currentUser.role === 'student' && quiz.mode !== 'practice') {
-      if (prevSub && (prevSub.score > 0 || (prevSub.correctCount ?? 0) > 0)) {
+      if (
+        prevSub &&
+        (prevSub.score > 0 ||
+          (prevSub.correctCount ?? 0) > 0 ||
+          (prevSub.textAnswers && Object.keys(prevSub.textAnswers).length > 0))
+      ) {
         return {
           submission: prevSub,
           passed: prevSub.passed,
@@ -10267,31 +10377,18 @@ export class ClassroomDB {
       }
     }
 
-    // Real Exam Grading: +1 point for each correct answer, 0 points for wrong or unanswered
-    let correctCount = 0;
-    if (totalQuestions > 0) {
-      cleanQuestions.forEach((q, qIdx) => {
-        const rawQ = q as unknown as Record<string, unknown>;
-        const correctIdx =
-          this.normalizeQuizIndex(q.correctIndex) ??
-          this.normalizeQuizIndex(rawQ.correct_index) ??
-          this.normalizeQuizIndex(rawQ.correctAnswer) ??
-          this.normalizeQuizIndex(rawQ.answer);
-        const studentAns =
-          this.normalizeQuizIndex(normalizedAnswers[q.id]) ??
-          this.normalizeQuizIndex(normalizedAnswers[String(qIdx)]);
-        if (
-          typeof correctIdx === 'number' &&
-          typeof studentAns === 'number' &&
-          studentAns === correctIdx
-        ) {
-          correctCount += 1;
-        }
-      });
-    }
+    // Unified Exam Grading (MCQ + True/False + Short Question Smart Auto-Grade / Keyword / Manual Review)
+    const evalRes = evaluateQuizSubmission({
+      questions: cleanQuestions,
+      answers: normalizedAnswers,
+      textAnswers: normalizedTextAnswers,
+      passingScore: quiz.passingScore,
+      isDataForm: quiz.itemType === 'data_form',
+    });
 
-    const score = totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 100;
-    const passed = score >= quiz.passingScore;
+    const correctCount = evalRes.correctCount;
+    const score = evalRes.score;
+    const passed = evalRes.passed;
     const nowMs = Date.now();
 
     // Lock or clear student active session
@@ -10324,6 +10421,9 @@ export class ClassroomDB {
       totalQuestions,
       passed,
       answers: normalizedAnswers,
+      textAnswers:
+        Object.keys(normalizedTextAnswers).length > 0 ? normalizedTextAnswers : undefined,
+      pendingManualReviewCount: evalRes.pendingManualReviewCount,
       timeSpentSeconds,
       startedAtMs: options?.startedAtMs,
       startedAtMmt:
@@ -10341,7 +10441,7 @@ export class ClassroomDB {
     this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, [newSub, ...filteredSubs]);
     this.markLocalWrite(deterministicId);
 
-    // Phase 4 Server-Side Exam Grading RPC (`public.submit_quiz_attempt`) with 4x automatic retry & status banner events
+    // Phase 4 Server-Side Exam Grading RPC (`public.submit_quiz_attempt`) + Authoritative Short-Answer Sync
     this.setQuizSubmissionSyncState(quiz.id, 'saving');
     const syncPromise = this.retryQuizSubmissionSync(quiz.id, currentUser.id).then((ok) => {
       if (!ok) {
@@ -10609,37 +10709,31 @@ export class ClassroomDB {
           if (!qz || qz.itemType === 'data_form') return sub;
           const cleanQs = (qz.questions || []).filter((q) => q && q.id !== '__quiz_meta__');
           if (cleanQs.length === 0) return sub;
-          const hasAnswerKey = cleanQs.some(
-            (q) => typeof this.normalizeQuizIndex(q.correctIndex) === 'number'
-          );
-          if (!hasAnswerKey) return sub;
 
-          let trueCorrect = 0;
-          cleanQs.forEach((q, qIdx) => {
-            const cIdx = this.normalizeQuizIndex(q.correctIndex);
-            const sAns =
-              this.normalizeQuizIndex(sub.answers?.[q.id]) ??
-              this.normalizeQuizIndex(sub.answers?.[String(qIdx)]);
-            if (typeof cIdx === 'number' && typeof sAns === 'number' && sAns === cIdx) {
-              trueCorrect += 1;
-            }
+          const evalRes = evaluateQuizSubmission({
+            questions: cleanQs,
+            answers: sub.answers,
+            textAnswers: sub.textAnswers,
+            manualGrades: sub.manualGrades,
+            passingScore: qz.passingScore || 60,
+            isDataForm: false,
           });
-          const trueTotal = cleanQs.length;
-          const trueScore = Math.round((trueCorrect / trueTotal) * 100);
-          const truePassed = trueScore >= (qz.passingScore || 60);
+          if (!evalRes.hasGradableKey) return sub;
 
           if (
-            sub.score !== trueScore ||
-            sub.correctCount !== trueCorrect ||
-            sub.totalQuestions !== trueTotal ||
-            sub.passed !== truePassed
+            sub.score !== evalRes.score ||
+            sub.correctCount !== evalRes.correctCount ||
+            sub.totalQuestions !== evalRes.totalQuestions ||
+            sub.passed !== evalRes.passed ||
+            (sub.pendingManualReviewCount ?? 0) !== evalRes.pendingManualReviewCount
           ) {
             const healed: QuizSubmission = {
               ...sub,
-              score: trueScore,
-              correctCount: trueCorrect,
-              totalQuestions: trueTotal,
-              passed: truePassed,
+              score: evalRes.score,
+              correctCount: evalRes.correctCount,
+              totalQuestions: evalRes.totalQuestions,
+              passed: evalRes.passed,
+              pendingManualReviewCount: evalRes.pendingManualReviewCount,
             };
             void SupabaseService.upsertQuizSubmission(healed);
             return healed;

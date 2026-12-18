@@ -7,11 +7,18 @@ import {
   ClipboardList,
   Clock,
   FileText,
+  PenLine,
   TrendingUp,
   Users,
   XCircle,
 } from 'lucide-react';
 import { DataFormField, Quiz, QuizQuestion, QuizSubmission, User } from '../types/classroom';
+import {
+  evaluateQuizSubmission,
+  getShortAnswerDisplayKey,
+  getShortAnswerMatchMode,
+  isShortAnswerQuestion,
+} from '../utils/examGrading';
 
 const OPTION_LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 
@@ -63,6 +70,7 @@ export interface ComputedStudentScore {
   score: number;
   correctCount: number;
   passed: boolean;
+  pendingManualReviewCount: number;
 }
 
 export function computeExamSubmissionScores(
@@ -70,28 +78,32 @@ export function computeExamSubmissionScores(
   cleanQuestions: QuizQuestion[],
   submissions: QuizSubmission[]
 ): ComputedStudentScore[] {
+  const hasGradableKey = cleanQuestions.some(
+    (q) => isShortAnswerQuestion(q) || getQuestionCorrectIndex(q) >= 0
+  );
   return submissions.map((sub) => {
-    const hasKey = cleanQuestions.some((q) => getQuestionCorrectIndex(q) >= 0);
-    if (!hasKey || cleanQuestions.length === 0) {
+    if (!hasGradableKey || cleanQuestions.length === 0) {
       return {
         submission: sub,
         score: sub.score,
         correctCount: typeof sub.correctCount === 'number' ? sub.correctCount : 0,
         passed: sub.passed,
+        pendingManualReviewCount: sub.pendingManualReviewCount || 0,
       };
     }
-    let correctCount = 0;
-    cleanQuestions.forEach((q, idx) => {
-      const cIdx = getQuestionCorrectIndex(q);
-      const sIdx = getStudentAnswerForQuestion(sub, q, idx);
-      if (cIdx >= 0 && sIdx === cIdx) correctCount += 1;
+    const evaluated = evaluateQuizSubmission({
+      questions: cleanQuestions,
+      answers: sub.answers,
+      textAnswers: sub.textAnswers,
+      manualGrades: sub.manualGrades,
+      passingScore: quiz.passingScore,
     });
-    const score = Math.round((correctCount / cleanQuestions.length) * 100);
     return {
       submission: sub,
-      score,
-      correctCount,
-      passed: score >= quiz.passingScore,
+      score: evaluated.score,
+      correctCount: evaluated.correctCount,
+      passed: evaluated.passed,
+      pendingManualReviewCount: evaluated.pendingManualReviewCount,
     };
   });
 }
@@ -164,25 +176,47 @@ export const ExamSummaryTab: React.FC<ExamSummaryTabProps> = ({
 
   const maxBucketCount = Math.max(1, ...buckets.map((b) => b.count));
 
-  // Frequently Missed Questions (< 50% correct rate)
+  const studentsPendingManualCount = useMemo(
+    () => computed.filter((c) => c.pendingManualReviewCount > 0).length,
+    [computed]
+  );
+
+  // Frequently Missed Questions (< 50% correct rate — supports both MCQ and Short Answer)
   const frequentlyMissed = useMemo(() => {
     if (submittedCount === 0) return [];
+    const evalsBySub = submissions.map((sub) =>
+      evaluateQuizSubmission({
+        questions: cleanQuestions,
+        answers: sub.answers,
+        textAnswers: sub.textAnswers,
+        manualGrades: sub.manualGrades,
+        passingScore: quiz.passingScore,
+      })
+    );
     return cleanQuestions
       .map((q, qIdx) => {
+        const isShort = isShortAnswerQuestion(q);
         const correctIdx = getQuestionCorrectIndex(q);
-        if (correctIdx < 0) return null;
+        if (!isShort && correctIdx < 0) return null;
         let correctCount = 0;
-        submissions.forEach((sub) => {
-          if (getStudentAnswerForQuestion(sub, q, qIdx) === correctIdx) {
-            correctCount += 1;
+        let gradedCount = 0;
+        evalsBySub.forEach((ev) => {
+          const item = ev.perQuestion[qIdx];
+          if (!item) return;
+          if (!item.isPendingManualReview) {
+            gradedCount += 1;
+            if (item.isCorrect) correctCount += 1;
           }
         });
-        const pct = Math.round((correctCount / submittedCount) * 100);
+        if (gradedCount === 0) return null;
+        const pct = Math.round((correctCount / gradedCount) * 100);
         return {
           qIdx,
           question: q,
+          isShort,
           correctIdx,
           correctCount,
+          gradedCount,
           pct,
         };
       })
@@ -191,7 +225,7 @@ export const ExamSummaryTab: React.FC<ExamSummaryTabProps> = ({
       )
       .sort((a, b) => a.pct - b.pct)
       .slice(0, 5);
-  }, [cleanQuestions, submissions, submittedCount]);
+  }, [cleanQuestions, submissions, submittedCount, quiz.passingScore]);
 
   // SVG Donut math
   const donutRadius = 56;
@@ -203,6 +237,20 @@ export const ExamSummaryTab: React.FC<ExamSummaryTabProps> = ({
 
   return (
     <div className="space-y-5">
+      {studentsPendingManualCount > 0 && (
+        <div className="p-3.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800/70 flex items-start gap-2.5 text-xs text-amber-950 dark:text-amber-200">
+          <PenLine className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="leading-relaxed">
+            <span className="font-extrabold">
+              အတိုဖြေမေးခွန်း စစ်ဆေးအမှတ်ပေးရန် ကျန်ရှိသူ ({studentsPendingManualCount}) ဦး ရှိနေပါသည်။
+            </span>{' '}
+            <span>
+              "တစ်ဦးချင်းစာရင်း (Individual)" Tab တွင် ကျောင်းသား၏ အဖြေလွှာကိုဖွင့်၍ မှန်/မှား တိုက်ရိုက်အမှတ်ပေးနိုင်ပါသည်။
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* 4 Summary KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
@@ -493,7 +541,9 @@ export const ExamSummaryTab: React.FC<ExamSummaryTabProps> = ({
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {frequentlyMissed.map((item) => {
               const correctLabel = OPTION_LABELS[item.correctIdx] || String(item.correctIdx + 1);
-              const correctText = item.question.options[item.correctIdx] || '';
+              const correctText = item.isShort
+                ? getShortAnswerDisplayKey(item.question) || 'ဆရာစစ်ဆေးရန် (Manual Review)'
+                : `${correctLabel}) ${item.question.options[item.correctIdx] || ''}`;
               return (
                 <div key={item.question.id || item.qIdx} className="py-3 first:pt-1 last:pb-0 space-y-1.5">
                   <div className="flex items-start justify-between gap-3">
@@ -501,11 +551,16 @@ export const ExamSummaryTab: React.FC<ExamSummaryTabProps> = ({
                       <span className="text-rose-600 dark:text-rose-400 font-mono mr-1.5">
                         Q{item.qIdx + 1}.
                       </span>
+                      {item.isShort && (
+                        <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-extrabold align-middle">
+                          အတိုဖြေ
+                        </span>
+                      )}
                       {item.question.question}
                     </div>
                     <div className="shrink-0 text-right tabular-nums">
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-xs font-extrabold">
-                        {item.correctCount} / {submittedCount} ဦး ({item.pct}%)
+                        {item.correctCount} / {item.gradedCount} ဦး ({item.pct}%)
                       </span>
                     </div>
                   </div>
@@ -518,7 +573,7 @@ export const ExamSummaryTab: React.FC<ExamSummaryTabProps> = ({
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     အဖြေမှန်:{' '}
                     <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                      {correctLabel}) {correctText}
+                      {correctText}
                     </span>
                   </div>
                 </div>
@@ -548,7 +603,82 @@ export const ExamQuestionAnalysisTab: React.FC<ExamQuestionAnalysisTabProps> = (
   const totalSubmitted = submissions.length;
 
   const analyzedQuestions = useMemo(() => {
+    const evalsBySub = submissions.map((sub) => ({
+      sub,
+      evalRes: evaluateQuizSubmission({
+        questions: cleanQuestions,
+        answers: sub.answers,
+        textAnswers: sub.textAnswers,
+        manualGrades: sub.manualGrades,
+        passingScore: 60,
+      }),
+    }));
+
     return cleanQuestions.map((q, qIdx) => {
+      const isShort = isShortAnswerQuestion(q);
+      if (isShort) {
+        let correctCount = 0;
+        let wrongCount = 0;
+        let pendingCount = 0;
+        let unanswered = 0;
+        const responses: Array<{
+          studentName: string;
+          text: string;
+          status: 'correct' | 'wrong' | 'pending' | 'unanswered';
+        }> = [];
+
+        evalsBySub.forEach(({ sub, evalRes }) => {
+          const item = evalRes.perQuestion[qIdx];
+          if (!item || !item.isAnswered) {
+            unanswered += 1;
+            responses.push({
+              studentName: sub.studentName,
+              text: '',
+              status: 'unanswered',
+            });
+          } else if (item.isPendingManualReview) {
+            pendingCount += 1;
+            responses.push({
+              studentName: sub.studentName,
+              text: item.studentTextAnswer,
+              status: 'pending',
+            });
+          } else if (item.isCorrect) {
+            correctCount += 1;
+            responses.push({
+              studentName: sub.studentName,
+              text: item.studentTextAnswer,
+              status: 'correct',
+            });
+          } else {
+            wrongCount += 1;
+            responses.push({
+              studentName: sub.studentName,
+              text: item.studentTextAnswer,
+              status: 'wrong',
+            });
+          }
+        });
+
+        const gradedCount = correctCount + wrongCount + unanswered;
+        const correctPct =
+          gradedCount > 0 ? Math.round((correctCount / gradedCount) * 100) : 0;
+
+        return {
+          q,
+          qIdx,
+          isShort: true as const,
+          correctIdx: -1,
+          optionCounts: [] as number[],
+          unanswered,
+          correctCount,
+          wrongCount,
+          pendingCount,
+          correctPct,
+          responses,
+        };
+      }
+
       const correctIdx = getQuestionCorrectIndex(q);
       const optionCounts = q.options.map(() => 0);
       let unanswered = 0;
@@ -569,17 +699,27 @@ export const ExamQuestionAnalysisTab: React.FC<ExamQuestionAnalysisTabProps> = (
       return {
         q,
         qIdx,
+        isShort: false as const,
         correctIdx,
         optionCounts,
         unanswered,
         correctCount,
+        wrongCount: Math.max(0, totalSubmitted - correctCount - unanswered),
+        pendingCount: 0,
         correctPct,
+        responses: [] as Array<{
+          studentName: string;
+          text: string;
+          status: 'correct' | 'wrong' | 'pending' | 'unanswered';
+        }>,
       };
     });
   }, [cleanQuestions, submissions, totalSubmitted]);
 
   const visibleQuestions = onlyMissed
-    ? analyzedQuestions.filter((item) => totalSubmitted > 0 && item.correctPct < 50)
+    ? analyzedQuestions.filter(
+        (item) => totalSubmitted > 0 && item.pendingCount < totalSubmitted && item.correctPct < 50
+      )
     : analyzedQuestions;
 
   return (
@@ -610,7 +750,12 @@ export const ExamQuestionAnalysisTab: React.FC<ExamQuestionAnalysisTabProps> = (
             }`}
           >
             &lt;50% မှန် (
-            {analyzedQuestions.filter((a) => totalSubmitted > 0 && a.correctPct < 50).length})
+            {
+              analyzedQuestions.filter(
+                (a) => totalSubmitted > 0 && a.pendingCount < totalSubmitted && a.correctPct < 50
+              ).length
+            }
+            )
           </button>
         </div>
       </div>
@@ -622,7 +767,11 @@ export const ExamQuestionAnalysisTab: React.FC<ExamQuestionAnalysisTabProps> = (
       ) : (
         <div className="space-y-3.5">
           {visibleQuestions.map((item) => {
-            const isWeak = totalSubmitted > 0 && item.correctPct < 50;
+            const isWeak =
+              totalSubmitted > 0 && item.pendingCount < totalSubmitted && item.correctPct < 50;
+            const matchMode = item.isShort ? getShortAnswerMatchMode(item.q) : null;
+            const shortKey = item.isShort ? getShortAnswerDisplayKey(item.q) : '';
+
             return (
               <div
                 key={item.q.id || item.qIdx}
@@ -633,109 +782,208 @@ export const ExamQuestionAnalysisTab: React.FC<ExamQuestionAnalysisTabProps> = (
                     <span className="font-mono text-indigo-600 dark:text-indigo-400 mr-1.5">
                       Q{item.qIdx + 1}.
                     </span>
+                    {item.isShort && (
+                      <span className="inline-flex items-center gap-1 mr-1.5 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/70 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300 text-[10px] font-extrabold align-middle">
+                        <PenLine className="w-3 h-3" />
+                        အတိုဖြေ
+                      </span>
+                    )}
                     {item.q.question}
                   </div>
                   <div
                     className={`px-2.5 py-1 rounded-lg text-xs font-extrabold tabular-nums shrink-0 border ${
                       totalSubmitted === 0
                         ? 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
-                        : isWeak
-                          ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                          : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                        : item.pendingCount > 0 && item.correctCount === 0 && item.wrongCount === 0
+                          ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                          : isWeak
+                            ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                            : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
                     }`}
                   >
-                    မှန် {item.correctCount} / {totalSubmitted} ဦး ({item.correctPct}%)
+                    {item.pendingCount > 0 && item.correctCount === 0 && item.wrongCount === 0
+                      ? `စစ်ရန် ${item.pendingCount} ဦး`
+                      : `မှန် ${item.correctCount} / ${totalSubmitted} ဦး (${item.correctPct}%)`}
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  {item.q.options.map((optText, oIdx) => {
-                    const count = item.optionCounts[oIdx] || 0;
-                    const pct =
-                      totalSubmitted > 0 ? Math.round((count / totalSubmitted) * 100) : 0;
-                    const isCorrect = item.correctIdx === oIdx;
-                    const label = OPTION_LABELS[oIdx] || String(oIdx + 1);
-
-                    return (
-                      <div
-                        key={oIdx}
-                        className={`p-2.5 rounded-lg border transition-colors ${
-                          isCorrect
-                            ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800/80'
-                            : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`w-5 h-5 rounded-md font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0 ${
-                                isCorrect
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-                              }`}
-                            >
-                              {label}
-                            </span>
-                            <span
-                              className={`truncate font-semibold ${
-                                isCorrect
-                                  ? 'text-emerald-900 dark:text-emerald-200'
-                                  : 'text-slate-700 dark:text-slate-300'
-                              }`}
-                            >
-                              {optText}
-                            </span>
-                            {isCorrect && (
-                              <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400 shrink-0">
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                အဖြေမှန်
-                              </span>
-                            )}
-                          </div>
-                          <span
-                            className={`font-extrabold tabular-nums shrink-0 ${
-                              isCorrect
-                                ? 'text-emerald-700 dark:text-emerald-300'
-                                : count > 0
-                                  ? 'text-slate-700 dark:text-slate-300'
-                                  : 'text-slate-400'
-                            }`}
-                          >
-                            {count} ဦး ({pct}%)
-                          </span>
-                        </div>
-                        <div className="h-2 w-full rounded-full bg-white dark:bg-slate-900/90 overflow-hidden border border-slate-200/60 dark:border-slate-700/60">
-                          <div
-                            className={`h-full rounded-full transition-all duration-300 ${
-                              isCorrect
-                                ? 'bg-emerald-500'
-                                : pct >= 25
-                                  ? 'bg-rose-400 dark:bg-rose-500'
-                                  : 'bg-slate-400 dark:bg-slate-600'
-                            }`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
+                {item.isShort ? (
+                  <div className="space-y-3">
+                    {/* Answer Key + Grading Mode */}
+                    <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-800/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0 break-words">
+                        <span className="font-extrabold text-emerald-800 dark:text-emerald-300">
+                          အဖြေမှန် / စံပြအဖြေ:{' '}
+                        </span>
+                        <span className="font-semibold text-emerald-950 dark:text-emerald-100">
+                          {shortKey || 'ဆရာကိုယ်တိုင်စစ်ဆေးမည် (Manual Review)'}
+                        </span>
                       </div>
-                    );
-                  })}
-
-                  {item.unanswered > 0 && (
-                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      <span className="inline-flex items-center gap-1.5">
-                        <XCircle className="w-3.5 h-3.5 text-slate-400" />
-                        မဖြေဆိုခဲ့ (Unanswered)
-                      </span>
-                      <span className="font-bold">
-                        {item.unanswered} ဦး (
-                        {totalSubmitted > 0
-                          ? Math.round((item.unanswered / totalSubmitted) * 100)
-                          : 0}
-                        %)
+                      <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
+                        {matchMode === 'manual_only'
+                          ? 'ဆရာကိုယ်တိုင်စစ်ဆေး'
+                          : matchMode === 'keywords'
+                            ? 'Keyword စစ်ဆေး'
+                            : 'Smart Auto-Grade'}
                       </span>
                     </div>
-                  )}
-                </div>
+
+                    {/* Status Breakdown Strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
+                      <div className="px-3 py-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-800/60 flex items-center justify-between">
+                        <span className="font-semibold text-emerald-800 dark:text-emerald-300">မှန်</span>
+                        <span className="font-extrabold text-emerald-700 dark:text-emerald-300">{item.correctCount} ဦး</span>
+                      </div>
+                      <div className="px-3 py-2 rounded-lg bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200/70 dark:border-rose-800/60 flex items-center justify-between">
+                        <span className="font-semibold text-rose-800 dark:text-rose-300">မှား</span>
+                        <span className="font-extrabold text-rose-700 dark:text-rose-300">{item.wrongCount} ဦး</span>
+                      </div>
+                      <div className="px-3 py-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-800/60 flex items-center justify-between">
+                        <span className="font-semibold text-amber-800 dark:text-amber-300">စစ်ရန်</span>
+                        <span className="font-extrabold text-amber-700 dark:text-amber-300">{item.pendingCount} ဦး</span>
+                      </div>
+                      <div className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between">
+                        <span className="font-semibold text-slate-600 dark:text-slate-400">မဖြေ</span>
+                        <span className="font-extrabold text-slate-700 dark:text-slate-300">{item.unanswered} ဦး</span>
+                      </div>
+                    </div>
+
+                    {/* Written Responses Sample List */}
+                    {item.responses.length > 0 && (
+                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30">
+                        {item.responses.map((resp, rIdx) => (
+                          <div
+                            key={rIdx}
+                            className="px-3 py-2 flex items-start justify-between gap-3 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <span className="font-bold text-slate-700 dark:text-slate-200 mr-2">
+                                {resp.studentName}:
+                              </span>
+                              <span
+                                className={
+                                  resp.text
+                                    ? 'text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words'
+                                    : 'italic text-slate-400'
+                                }
+                              >
+                                {resp.text || 'မဖြေဆိုခဲ့ပါ'}
+                              </span>
+                            </div>
+                            <span
+                              className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                                resp.status === 'correct'
+                                  ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                                  : resp.status === 'pending'
+                                    ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
+                                    : resp.status === 'wrong'
+                                      ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                                      : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
+                              }`}
+                            >
+                              {resp.status === 'correct'
+                                ? '✓ မှန်'
+                                : resp.status === 'pending'
+                                  ? '⏳ စစ်ရန်'
+                                  : resp.status === 'wrong'
+                                    ? '✗ မှား'
+                                    : 'မဖြေ'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {item.q.options.map((optText, oIdx) => {
+                      const count = item.optionCounts[oIdx] || 0;
+                      const pct =
+                        totalSubmitted > 0 ? Math.round((count / totalSubmitted) * 100) : 0;
+                      const isCorrect = item.correctIdx === oIdx;
+                      const label = OPTION_LABELS[oIdx] || String(oIdx + 1);
+
+                      return (
+                        <div
+                          key={oIdx}
+                          className={`p-2.5 rounded-lg border transition-colors ${
+                            isCorrect
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800/80'
+                              : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`w-5 h-5 rounded-md font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0 ${
+                                  isCorrect
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {label}
+                              </span>
+                              <span
+                                className={`truncate font-semibold ${
+                                  isCorrect
+                                    ? 'text-emerald-900 dark:text-emerald-200'
+                                    : 'text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {optText}
+                              </span>
+                              {isCorrect && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400 shrink-0">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  အဖြေမှန်
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`font-extrabold tabular-nums shrink-0 ${
+                                isCorrect
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : count > 0
+                                    ? 'text-slate-700 dark:text-slate-300'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {count} ဦး ({pct}%)
+                            </span>
+                          </div>
+                          <div className="h-2 w-full rounded-full bg-white dark:bg-slate-900/90 overflow-hidden border border-slate-200/60 dark:border-slate-700/60">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                isCorrect
+                                  ? 'bg-emerald-500'
+                                  : pct >= 25
+                                    ? 'bg-rose-400 dark:bg-rose-500'
+                                    : 'bg-slate-400 dark:bg-slate-600'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {item.unanswered > 0 && (
+                      <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <span className="inline-flex items-center gap-1.5">
+                          <XCircle className="w-3.5 h-3.5 text-slate-400" />
+                          မဖြေဆိုခဲ့ (Unanswered)
+                        </span>
+                        <span className="font-bold">
+                          {item.unanswered} ဦး (
+                          {totalSubmitted > 0
+                            ? Math.round((item.unanswered / totalSubmitted) * 100)
+                            : 0}
+                          %)
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
