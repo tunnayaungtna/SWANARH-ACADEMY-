@@ -20,6 +20,7 @@ import {
   markLibraryItemRead,
   resolveNotificationTargetCourses,
 } from '../utils/libraryHelpers';
+import { useSeasonalFocusPause } from '../utils/seasonalTheme';
 import {
   LibraryEbookCard,
   LibraryLongNoteCard,
@@ -813,6 +814,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [showChannelSettingsModal, setShowChannelSettingsModal] = useState(false);
   const [showAccessInspectorModal, setShowAccessInspectorModal] = useState(false);
   const [activeReaderItem, setActiveReaderItem] = useState<LibraryItem | null>(null);
+
+  // Automatically pause seasonal particles inside the distraction-free Library Reading Room
+  useSeasonalFocusPause('library-reader-view', Boolean(activeReaderItem));
 
   // Reader appearance states
   const [readerFontSize, setReaderFontSize] = useState<number>(17);

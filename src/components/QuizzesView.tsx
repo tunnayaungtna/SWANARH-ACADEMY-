@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Course, Quiz, QuizQuestion, QuizSubmission, User } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
+import { useSeasonalFocusPause } from '../utils/seasonalTheme';
 import {
   FileQuestion,
   Plus,
@@ -546,6 +547,12 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
   const [activeFillDataForm, setActiveFillDataForm] = useState<Quiz | null>(null);
   const [responsesDataForm, setResponsesDataForm] = useState<Quiz | null>(null);
   const [downloadingFormPdfId, setDownloadingFormPdfId] = useState<string | null>(null);
+
+  // Automatically pause seasonal particles during focused exam taking, answer sheet review, or form entry
+  useSeasonalFocusPause(
+    'quizzes-focus-view',
+    Boolean(activeTakeQuiz || reviewModalData || activeFillDataForm)
+  );
 
   // Live 1-second clock tick so Myanmar Standard Time (MMT), scheduled Exam Open/Close times,
   // and per-student active exam countdowns update in real time
