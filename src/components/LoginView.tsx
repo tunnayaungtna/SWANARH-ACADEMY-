@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { ClassroomDB } from '../services/storage';
 import { User, UserRole } from '../types/classroom';
 import { AcademyLogo } from './AcademyLogo';
+import { SeasonalLogoWrapper } from './SeasonalLogoWrapper';
+import { useSeasonalThemeState } from '../utils/seasonalTheme';
 import { PWAInstallButton } from './PWAInstallButton';
 import { performFullAppVersionUpdate } from '../utils/appUpdater';
 import {
@@ -38,6 +40,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onToggleTheme,
 }) => {
   const [activeRole, setActiveRole] = useState<UserRole>('student');
+  const seasonal = useSeasonalThemeState();
 
   // Sign In inputs
   const [identifier, setIdentifier] = useState('');
@@ -182,7 +185,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
         <div className="max-w-7xl mx-auto neu-raised rounded-2xl px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="neu-inset-sm p-1 sm:p-1.5 rounded-xl shrink-0">
-              <AcademyLogo size="sm" />
+              <SeasonalLogoWrapper
+                themeId={seasonal.theme.id}
+                enabled={seasonal.effectsEnabled}
+              >
+                <AcademyLogo size="sm" />
+              </SeasonalLogoWrapper>
             </div>
             <div className="min-w-0 truncate">
               <span className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white block leading-tight truncate">
@@ -248,7 +256,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <div className="neu-card p-3.5 rounded-full inline-flex items-center justify-center">
               <div className="neu-inset p-2.5 rounded-full inline-flex items-center justify-center">
                 <div className="rounded-full bg-white p-1.5 shadow-xs">
-                  <AcademyLogo size="xl" />
+                  <SeasonalLogoWrapper
+                    themeId={seasonal.theme.id}
+                    enabled={seasonal.effectsEnabled}
+                  >
+                    <AcademyLogo size="xl" />
+                  </SeasonalLogoWrapper>
                 </div>
               </div>
             </div>

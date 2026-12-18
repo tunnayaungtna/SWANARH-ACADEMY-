@@ -18,7 +18,7 @@ import {
   getEligibleUnreadLibraryItems,
 } from './utils/libraryHelpers';
 import { ResponsiveModal, ResponsiveGrid } from './components/ui/ResponsivePrimitives';
-import { SeasonalOverlay } from './components/SeasonalOverlay';
+import { SeasonalCanvasOverlay } from './components/SeasonalCanvasOverlay';
 import {
   getActiveSeasonalTheme,
   getSeasonalEffectsEnabled,
@@ -1081,7 +1081,7 @@ export default function App() {
   if (!currentUser) {
     return (
       <>
-        <SeasonalOverlay
+        <SeasonalCanvasOverlay
           themeId={activeSeasonalTheme.id}
           enabled={seasonalEffectsEnabled}
         />
@@ -1128,7 +1128,7 @@ export default function App() {
 
   return (
     <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip neu-canvas text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-300">
-      <SeasonalOverlay
+      <SeasonalCanvasOverlay
         themeId={activeSeasonalTheme.id}
         enabled={seasonalEffectsEnabled}
       />
@@ -1162,6 +1162,7 @@ export default function App() {
           }}
           onToggleNavDrawer={() => setShowNavDrawer((prev) => !prev)}
           activeCourseTitle={selectedCourse?.title}
+          seasonalThemeId={activeSeasonalTheme.id}
           seasonalIcon={
             activeSeasonalTheme.id !== 'default' ? activeSeasonalTheme.toggleIcon : undefined
           }
@@ -1443,7 +1444,8 @@ export default function App() {
           /* Dashboard: Executive Academic Command Hub & Course Catalog */
           <div className="space-y-6 sm:space-y-7 min-w-0">
             {/* Dismissible New Year Top Greeting Strip (Jan 1 - Jan 7 MMT) */}
-            {activeSeasonalTheme.id === 'new_year' &&
+            {seasonalEffectsEnabled &&
+              activeSeasonalTheme.id === 'new_year' &&
               activeSeasonalTheme.greetingStrip &&
               !dismissedNewYearBanner && (
                 <div className="seasonal-print-hidden print:hidden rounded-2xl px-4 py-2.5 bg-gradient-to-r from-amber-50/95 via-yellow-50/90 to-amber-50/95 dark:from-amber-950/55 dark:via-yellow-950/40 dark:to-amber-950/55 border border-amber-300/70 dark:border-amber-600/45 flex items-center justify-between gap-3 shadow-2xs">
@@ -1464,11 +1466,12 @@ export default function App() {
             {/* Executive Command Masthead & Segmented Academic Toolkit Dock */}
             <div
               className={`premium-masthead rounded-3xl p-4 sm:p-5 space-y-4 min-w-0 overflow-hidden ${
-                activeSeasonalTheme.id === 'winter_snow'
+                seasonalEffectsEnabled && activeSeasonalTheme.id === 'winter_snow'
                   ? 'ring-1 ring-sky-300/75 dark:ring-sky-400/35 shadow-[0_14px_34px_-12px_rgba(56,189,248,0.22)]'
-                  : activeSeasonalTheme.id === 'thingyan' ||
-                    activeSeasonalTheme.id === 'new_year' ||
-                    activeSeasonalTheme.id === 'lantern_festival'
+                  : seasonalEffectsEnabled &&
+                    (activeSeasonalTheme.id === 'thingyan' ||
+                      activeSeasonalTheme.id === 'new_year' ||
+                      activeSeasonalTheme.id === 'lantern_festival')
                   ? 'ring-1 ring-amber-300/70 dark:ring-amber-400/35 shadow-[0_14px_34px_-12px_rgba(245,158,11,0.18)]'
                   : ''
               }`}
@@ -1499,7 +1502,8 @@ export default function App() {
                           : 'Authorized Student'}
                       </span>
 
-                      {activeSeasonalTheme.id !== 'default' &&
+                      {seasonalEffectsEnabled &&
+                        activeSeasonalTheme.id !== 'default' &&
                         activeSeasonalTheme.bannerBadge && (
                           <span
                             className={`seasonal-print-hidden print:hidden inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold border ${

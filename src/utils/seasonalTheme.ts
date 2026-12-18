@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 export type SeasonalThemeId =
   | 'winter_snow'
@@ -317,3 +317,46 @@ export function useSeasonalFocusPause(lockId: string, active: boolean): void {
     };
   }, [lockId, active]);
 }
+
+/**
+ * Reactive React hook providing the active MMT seasonal theme config and
+ * the user's persisted toggle state across Navbar, LoginView, and CourseDetail.
+ */
+export function useSeasonalThemeState(): {
+  theme: ActiveSeasonalTheme;
+  effectsEnabled: boolean;
+  toggleEffects: () => void;
+} {
+  const [theme, setTheme] = useState<ActiveSeasonalTheme>(() => getActiveSeasonalTheme());
+  const [effectsEnabled, setEffectsEnabled] = useState<boolean>(() => getSeasonalEffectsEnabled());
+
+  useEffect(() => {
+    const syncSeason = () => setTheme(getActiveSeasonalTheme());
+    const onPrefChange = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ enabled?: boolean }>)?.detail;
+      if (typeof detail?.enabled === 'boolean') {
+        setEffectsEnabled(detail.enabled);
+      } else {
+        setEffectsEnabled(getSeasonalEffectsEnabled());
+      }
+    };
+
+    const timer = window.setInterval(syncSeason, 60 * 60 * 1000);
+    window.addEventListener('popstate', syncSeason);
+    window.addEventListener(SEASONAL_PREF_CHANGED_EVENT, onPrefChange);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('popstate', syncSeason);
+      window.removeEventListener(SEASONAL_PREF_CHANGED_EVENT, onPrefChange);
+    };
+  }, []);
+
+  const toggleEffects = () => {
+    const next = !effectsEnabled;
+    setEffectsEnabled(next);
+    setSeasonalEffectsEnabled(next);
+  };
+
+  return { theme, effectsEnabled, toggleEffects };
+}
+

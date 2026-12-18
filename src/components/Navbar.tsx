@@ -4,6 +4,8 @@ import { ClassroomDB } from '../services/storage';
 import { ProfilePictureModal } from './ProfilePictureModal';
 import { EditUserAccountModal } from './EditUserAccountModal';
 import { AcademyLogo } from './AcademyLogo';
+import { SeasonalLogoWrapper } from './SeasonalLogoWrapper';
+import { SeasonalThemeId } from '../utils/seasonalTheme';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useBackHandler } from '../utils/backNavigation';
 import { performFullAppVersionUpdate } from '../utils/appUpdater';
@@ -64,6 +66,7 @@ interface NavbarProps {
   onUpdateCurrentUser: (user: User) => void;
   onToggleNavDrawer?: () => void;
   activeCourseTitle?: string;
+  seasonalThemeId?: SeasonalThemeId;
   seasonalIcon?: string;
   seasonalEffectsEnabled?: boolean;
   onToggleSeasonalEffects?: () => void;
@@ -94,6 +97,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onUpdateCurrentUser,
   onToggleNavDrawer,
   activeCourseTitle,
+  seasonalThemeId = 'default',
   seasonalIcon,
   seasonalEffectsEnabled = true,
   onToggleSeasonalEffects,
@@ -251,7 +255,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer text-left flex items-center gap-2 min-w-0 max-w-full min-h-[44px]"
           >
             <div className="neu-inset-sm p-1 sm:p-1.5 rounded-xl shrink-0">
-              <AcademyLogo size="sm" />
+              <SeasonalLogoWrapper
+                themeId={seasonalThemeId}
+                enabled={seasonalEffectsEnabled}
+              >
+                <AcademyLogo size="sm" />
+              </SeasonalLogoWrapper>
             </div>
             <div className="min-w-0 flex flex-col">
               <span className="truncate leading-tight">
