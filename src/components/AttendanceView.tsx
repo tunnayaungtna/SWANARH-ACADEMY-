@@ -21,6 +21,7 @@ import {
   mmtDateTimeToUtcIso,
   utcIsoToMmtParts,
 } from '../utils/attendanceSchedule';
+import { scheduleSilentReminderSyncForCourseAttendance } from '../utils/silentReminderSync';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -343,6 +344,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         }`
       );
       onRefresh();
+      scheduleSilentReminderSyncForCourseAttendance(currentUser, course.id);
       return;
     }
 
@@ -375,6 +377,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           }`
     );
     onRefresh();
+    scheduleSilentReminderSyncForCourseAttendance(currentUser, course.id);
   };
 
   const handleToggleOpen = (session: AttendanceSession) => {
@@ -401,6 +404,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         : `🔒 "${session.title}" အား Attendance ပိတ်လိုက်ပါပြီ။ ကျောင်းသားအကောင့်များ အားလုံးတွင် ပိတ်သွားပါပြီ။`
     );
     onRefresh();
+    if (!nextState) {
+      scheduleSilentReminderSyncForCourseAttendance(currentUser, course.id);
+    }
   };
 
   const handleCloseAllOpenAttendance = () => {
@@ -537,12 +543,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   ) => {
     ClassroomDB.instructorMarkAttendance(sessionId, student, status);
     onRefresh();
+    scheduleSilentReminderSyncForCourseAttendance(currentUser, course.id);
   };
 
   const handleMarkAllPresent = (sessionId: string) => {
     ClassroomDB.markAllStudentsAttendance(sessionId, enrolledStudents, 'present');
     showToast('ကျောင်းသားအားလုံးကို Present (တက်ရောက်) အဖြစ် မှတ်သားပြီးပါပြီ။');
     onRefresh();
+    scheduleSilentReminderSyncForCourseAttendance(currentUser, course.id);
   };
 
   // Breakdown of Checked-in vs Not Checked-in students for activeSession

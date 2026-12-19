@@ -6684,7 +6684,13 @@ export class ClassroomDB {
 
           remoteNotifications.forEach((rn) => {
             const createdMs = rn.createdAtMs || this.extractTimestampFromId(rn.id) || Date.now();
-            if (Date.now() - createdMs >= NOTIFICATION_TTL_MS) {
+            const isAcademicReminder = rn.id.startsWith('acad-rem-');
+            if (isAcademicReminder) {
+              const expMs = rn.expiresAtMs || createdMs + 72 * 60 * 60 * 1000;
+              if (Date.now() >= expMs) {
+                return;
+              }
+            } else if (Date.now() - createdMs >= NOTIFICATION_TTL_MS) {
               return;
             }
             const existing = notifMap.get(rn.id);
@@ -6701,7 +6707,9 @@ export class ClassroomDB {
             });
 
             // Trigger Cross-Device Notification on Phone, Tablet, or Computer Browser if this is a fresh unread notification for this user
+            // Never fire noisy popup banners for quiet academic reminders
             if (
+              !isAcademicReminder &&
               !existing &&
               !isAlreadyRead &&
               loggedUser &&
@@ -12961,9 +12969,15 @@ export class ClassroomDB {
           now;
         mutated = true;
       }
-      const expiresMs = n.expiresAtMs || createdMs + NOTIFICATION_TTL_MS;
+      const isAcademicReminder = n.id.startsWith('acad-rem-');
+      const expiresMs =
+        n.expiresAtMs || createdMs + (isAcademicReminder ? 72 * 60 * 60 * 1000 : NOTIFICATION_TTL_MS);
 
-      if (now >= expiresMs || now - createdMs >= NOTIFICATION_TTL_MS) {
+      const isExpired = isAcademicReminder
+        ? now >= expiresMs
+        : now >= expiresMs || now - createdMs >= NOTIFICATION_TTL_MS;
+
+      if (isExpired) {
         expiredIds.push(n.id);
         mutated = true;
       } else {
@@ -13235,6 +13249,30 @@ export class ClassroomDB {
         // ignore
       }
     }
+  }
+
+  static getAllAssignmentSubmissions(): AssignmentSubmission[] {
+    return this.getItem<AssignmentSubmission[]>(STORAGE_KEYS.SUBMISSIONS, INITIAL_SUBMISSIONS);
+  }
+
+  static getAllQuizSubmissions(): QuizSubmission[] {
+    return this.getItem<QuizSubmission[]>(STORAGE_KEYS.QUIZ_SUBMISSIONS, INITIAL_QUIZ_SUBMISSIONS);
+  }
+
+  static appendLocalNotifications(items: NotificationItem[]): void {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const existing = this.getItem<NotificationItem[]>(
+      STORAGE_KEYS.NOTIFICATIONS,
+      INITIAL_NOTIFICATIONS
+    );
+    const map = new Map<string, NotificationItem>();
+    existing.forEach((n) => map.set(n.id, n));
+    items.forEach((n) => {
+      if (!map.has(n.id)) {
+        map.set(n.id, n);
+      }
+    });
+    this.setItem(STORAGE_KEYS.NOTIFICATIONS, Array.from(map.values()));
   }
 
   static markAllNotificationsRead(userId: string): void {

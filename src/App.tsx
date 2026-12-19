@@ -25,6 +25,11 @@ import {
   setSeasonalEffectsEnabled,
   SEASONAL_PREF_CHANGED_EVENT,
 } from './utils/seasonalTheme';
+import { StudentAcademicNotice } from './components/StudentAcademicNotice';
+import {
+  runSilentReminderSyncForAdminDashboard,
+  runSilentReminderSyncForStudentSelf,
+} from './utils/silentReminderSync';
 
 const CertificateModal = React.lazy(() =>
   import('./components/CertificateModal').then((m) => ({ default: m.CertificateModal }))
@@ -189,6 +194,25 @@ export default function App() {
       window.removeEventListener('classroom-realtime-sync', onReadsUpdated);
     };
   }, []);
+
+  // 100% Silent Background Academic Reminder Sync (Zero UI noise, no polling intervals)
+  // - Admin/Co-Admin: throttled in localStorage to at most once every 6 hours per browser
+  // - Student: self-only check for currentUser.id across enrolled courses
+  useEffect(() => {
+    if (!currentUser || selectedCourse || courses.length === 0) return;
+    const timer = window.setTimeout(() => {
+      if (currentUser.role === 'admin' || currentUser.role === 'co_admin') {
+        void runSilentReminderSyncForAdminDashboard(currentUser, courses, allUsers);
+      } else if (currentUser.role === 'student') {
+        void runSilentReminderSyncForStudentSelf(currentUser, courses).then((inserted) => {
+          if (inserted) {
+            setNotifications(ClassroomDB.getNotifications(currentUser.id));
+          }
+        });
+      }
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [currentUser?.id, currentUser?.role, selectedCourse?.id, courses.length]);
 
   // Mobile Back Key step-by-step navigation handlers (outer to inner)
   useBackHandler(showNavDrawer, () => setShowNavDrawer(false));
@@ -1765,6 +1789,17 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {/* Subtle Student-Side Academic Notice (Self-Only, Dismissible) */}
+            {currentUser.role === 'student' && courses.length > 0 && (
+              <StudentAcademicNotice
+                currentUser={currentUser}
+                courses={courses}
+                refreshKey={refreshTick}
+                onOpenExam={(cid) => handleOpenCourseById(cid, 'quizzes')}
+                onOpenReportCard={(cid) => handleOpenCourseById(cid, 'report_card')}
+              />
+            )}
 
             {/* Course Grid Header & Carved Search Bar */}
             <div className="space-y-5 min-w-0">

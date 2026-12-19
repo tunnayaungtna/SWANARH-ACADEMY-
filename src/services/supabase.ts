@@ -3717,6 +3717,7 @@ export class SupabaseService {
       activeDeviceId: decoded.activeDeviceId,
       activeSessionToken: decoded.activeSessionToken,
       sessionUpdatedAtMs: decoded.sessionUpdatedAtMs,
+      createdAt: typeof row.created_at === 'string' ? row.created_at : undefined,
     };
   }
 
@@ -5891,15 +5892,17 @@ export class SupabaseService {
 
     return this.dedupeGet(cacheKey, async () => {
       try {
-        const cutoffIso = new Date(Date.now() - NOTIFICATION_TTL_MS).toISOString();
+        const nowMs = Date.now();
+        const cutoffIso = new Date(nowMs - NOTIFICATION_TTL_MS).toISOString();
+        const nowIso = new Date(nowMs).toISOString();
         let query = supabase
           .from('notifications')
           .select(
             'id,user_id,course_id,course_code,course_title,post_id,author_name,author_role,title,message,type,is_read,created_at,expires_at'
           )
-          .gt('created_at', cutoffIso)
+          .or(`created_at.gt.${cutoffIso},expires_at.gt.${nowIso}`)
           .order('created_at', { ascending: false })
-          .limit(40);
+          .limit(50);
 
         if (userId) {
           query = query.in('user_id', [userId, 'COURSE_BROADCAST']);
@@ -6049,7 +6052,19 @@ export class SupabaseService {
           .neq('user_id', LIBRARY_ITEM_SYSTEM_USER_ID)
           .neq('user_id', LIBRARY_CONFIG_SYSTEM_USER_ID)
           .neq('user_id', 'COURSE_BROADCAST')
+          .not('id', 'like', 'acad-rem-%')
           .or(`created_at.lt.${cutoffIso},expires_at.lte.${nowIso}`);
+
+        // Separately clean up expired academic reminders strictly after their 72-hour expires_at window
+        try {
+          await supabase
+            .from('notifications')
+            .delete()
+            .like('id', 'acad-rem-%')
+            .lte('expires_at', nowIso);
+        } catch {
+          // ignore
+        }
 
         if (error) {
           if (error.code === '42P01' || error.message?.includes('notifications')) {
@@ -6066,6 +6081,194 @@ export class SupabaseService {
       }
       return true;
     } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Single-batched read for student activity timestamps across existing `public.user_sessions`
+   * and `public.profiles` (`created_at`). Gracefully returns empty maps if offline or restricted.
+   */
+  static async getStudentActivitySnapshot(studentIds?: string[]): Promise<{
+    sessionLatestByUser: Record<string, number>;
+    profileCreatedByUser: Record<string, number>;
+  }> {
+    const cacheKey = `watchlist_activity:${studentIds && studentIds.length <= 5 ? studentIds.join(',') : 'all'}`;
+    const cached = this.getCachedQuery<{
+      sessionLatestByUser: Record<string, number>;
+      profileCreatedByUser: Record<string, number>;
+    }>(cacheKey);
+    if (cached) return cached;
+
+    return this.dedupeGet(cacheKey, async () => {
+      const sessionLatestByUser: Record<string, number> = {};
+      const profileCreatedByUser: Record<string, number> = {};
+
+      const cleanIds = Array.isArray(studentIds)
+        ? Array.from(new Set(studentIds.filter((id) => typeof id === 'string' && id.trim().length > 0)))
+        : [];
+      const useInFilter = cleanIds.length > 0 && cleanIds.length <= 250;
+
+      try {
+        let sessQuery = supabase
+          .from('user_sessions')
+          .select('user_id,created_at')
+          .order('created_at', { ascending: false })
+          .limit(1000);
+        if (useInFilter) {
+          sessQuery = sessQuery.in('user_id', cleanIds);
+        }
+
+        let profQuery = supabase
+          .from('profiles')
+          .select('id,created_at')
+          .limit(2000);
+        if (useInFilter) {
+          profQuery = profQuery.in('id', cleanIds);
+        } else {
+          profQuery = profQuery.eq('role', 'student');
+        }
+
+        const [sessRes, profRes] = await Promise.all([sessQuery, profQuery]);
+
+        if (!sessRes.error && Array.isArray(sessRes.data)) {
+          for (const row of sessRes.data as Array<{ user_id?: string; created_at?: string }>) {
+            const uid = row.user_id;
+            const ms = row.created_at ? new Date(row.created_at).getTime() : 0;
+            if (uid && Number.isFinite(ms) && ms > 0) {
+              if (!sessionLatestByUser[uid] || ms > sessionLatestByUser[uid]) {
+                sessionLatestByUser[uid] = ms;
+              }
+            }
+          }
+        }
+
+        if (!profRes.error && Array.isArray(profRes.data)) {
+          for (const row of profRes.data as Array<{ id?: string; created_at?: string }>) {
+            const uid = row.id;
+            const ms = row.created_at ? new Date(row.created_at).getTime() : 0;
+            if (uid && Number.isFinite(ms) && ms > 0) {
+              profileCreatedByUser[uid] = ms;
+            }
+          }
+        }
+      } catch (err) {
+        console.debug('[Watchlist] Activity snapshot skipped:', err);
+      }
+
+      const result = { sessionLatestByUser, profileCreatedByUser };
+      this.setCachedQuery(cacheKey, result, 120_000);
+      return result;
+    });
+  }
+
+  /**
+   * Single-batched read on `public.notifications` to verify 72-hour anti-spam cooldown
+   * for academic reminders matching our exact Burmese title prefixes.
+   */
+  static async getRecentAcademicReminders(params: {
+    sinceIso: string;
+    userIds?: string[];
+    courseIds?: string[];
+  }): Promise<
+    Array<{
+      id: string;
+      user_id: string;
+      course_id: string;
+      title: string;
+      created_at: string;
+    }> | null
+  > {
+    if (this.notificationsTableStatus === 'missing') {
+      return null;
+    }
+    try {
+      let query = supabase
+        .from('notifications')
+        .select('id,user_id,course_id,title,created_at')
+        .gte('created_at', params.sinceIso)
+        .or(
+          'title.like.သင်တန်းတက်ရောက်မှု အသိပေးချက် — %,title.like.စာမေးပွဲ ဖြေဆိုရန် အသိပေးချက် — %'
+        )
+        .limit(1000);
+
+      if (params.userIds && params.userIds.length > 0 && params.userIds.length <= 250) {
+        query = query.in('user_id', params.userIds);
+      }
+      if (params.courseIds && params.courseIds.length > 0 && params.courseIds.length <= 100) {
+        query = query.in('course_id', params.courseIds);
+      }
+
+      const { data, error } = await query;
+      if (error) {
+        if (error.code === '42P01' || error.message?.includes('notifications')) {
+          this.notificationsTableStatus = 'missing';
+        }
+        return null;
+      }
+      this.notificationsTableStatus = 'available';
+      return (data || []) as Array<{
+        id: string;
+        user_id: string;
+        course_id: string;
+        title: string;
+        created_at: string;
+      }>;
+    } catch (err) {
+      console.debug('[SilentReminder] Cooldown check failed:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Single-batched insert into `public.notifications` using ONLY the exact existing columns.
+   */
+  static async insertAcademicReminderNotifications(
+    notifs: NotificationItem[]
+  ): Promise<boolean> {
+    if (this.notificationsTableStatus === 'missing' || notifs.length === 0) {
+      return false;
+    }
+    try {
+      const now = Date.now();
+      const TTL_72H = 72 * 60 * 60 * 1000;
+      const rows = notifs.map((n) => {
+        const createdMs = n.createdAtMs || now;
+        const expiresMs = n.expiresAtMs || createdMs + TTL_72H;
+        return {
+          id: n.id,
+          user_id: n.userId,
+          course_id: n.courseId,
+          course_code: n.courseCode || null,
+          course_title: n.courseTitle,
+          post_id: null,
+          author_name: n.authorName || 'SwanArh Academy',
+          author_role: n.authorRole || 'admin',
+          title: n.title,
+          message: n.message,
+          type: n.type || 'grade',
+          is_read: false,
+          created_at: new Date(createdMs).toISOString(),
+          expires_at: new Date(expiresMs).toISOString(),
+        };
+      });
+
+      this.invalidateClientCache('notifs');
+      const chunks = this.chunkArray(rows, 250);
+      for (const batch of chunks) {
+        const { error } = await supabase.from('notifications').upsert(batch, { onConflict: 'id' });
+        if (error) {
+          if (error.code === '42P01' || error.message?.includes('notifications')) {
+            this.notificationsTableStatus = 'missing';
+          }
+          console.debug('[SilentReminder] Batched insert error:', error.message);
+          return false;
+        }
+      }
+      this.notificationsTableStatus = 'available';
+      return true;
+    } catch (err) {
+      console.debug('[SilentReminder] Batched insert exception:', err);
       return false;
     }
   }

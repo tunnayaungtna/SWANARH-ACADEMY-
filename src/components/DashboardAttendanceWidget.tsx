@@ -6,6 +6,7 @@ import {
   computeAttendanceLifecycle,
   getServerSyncedNowMs,
 } from '../utils/attendanceSchedule';
+import { scheduleSilentReminderSyncForCourseAttendance } from '../utils/silentReminderSync';
 import { ResponsiveTableContainer } from './ui/ResponsivePrimitives';
 import {
   CalendarCheck,
@@ -146,6 +147,7 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
       `✅ "${course.code}: ${course.title}" အတွက် Open Attendance ဖွင့်ပေးလိုက်ပါပြီ! ကျောင်းသားများ Dashboard တွင် "Mark Present" နှိပ်နိုင်ပါပြီ။`
     );
     onRefresh();
+    scheduleSilentReminderSyncForCourseAttendance(currentUser, course.id);
   };
 
   const handleCloseClassAttendance = (sessionId: string, courseId: string, courseCode: string) => {
@@ -171,6 +173,7 @@ export const DashboardAttendanceWidget: React.FC<DashboardAttendanceWidgetProps>
     setLiveNowMs(getServerSyncedNowMs());
     showToast(`🔒 "${courseCode}" ၏ Attendance Check-in ကို ပိတ်လိုက်ပါပြီ။`);
     onRefresh();
+    scheduleSilentReminderSyncForCourseAttendance(currentUser, courseId);
   };
 
   const handleStudentMarkPresent = (

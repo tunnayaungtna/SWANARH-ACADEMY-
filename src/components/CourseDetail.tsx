@@ -15,6 +15,7 @@ import {
   getEligibleUnreadLibraryItems,
 } from '../utils/libraryHelpers';
 import { useSeasonalThemeState } from '../utils/seasonalTheme';
+import { StudentAcademicNotice } from './StudentAcademicNotice';
 import {
   ArrowLeft,
   MessageSquare,
@@ -1017,6 +1018,17 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
             })}
           </div>
         )}
+
+      {/* Subtle Student-Side Academic Notice (Self-Only, Dismissible) */}
+      {currentUser.role === 'student' && activeTab !== 'report_card' && (
+        <StudentAcademicNotice
+          currentUser={currentUser}
+          courses={[course]}
+          activeCourse={course}
+          onOpenExam={() => handleSwitchTab('quizzes')}
+          onOpenReportCard={() => handleSwitchTab('report_card')}
+        />
+      )}
 
       {/* Tab Viewport */}
       <div>

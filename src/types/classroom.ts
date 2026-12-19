@@ -433,7 +433,7 @@ export interface NotificationItem {
   title: string;
   message: string;
   type: 'post' | 'grade' | 'quiz' | 'certificate' | 'private_note';
-  targetTab?: 'stream' | 'attendance' | 'quizzes' | 'people' | 'private_notes' | 'book_delivery' | 'library';
+  targetTab?: 'stream' | 'attendance' | 'quizzes' | 'report_card' | 'people' | 'private_notes' | 'book_delivery' | 'library';
   privateNoteId?: string;
   isRead: boolean;
   createdAt: string;

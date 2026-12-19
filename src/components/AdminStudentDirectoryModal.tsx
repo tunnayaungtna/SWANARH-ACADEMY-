@@ -1,9 +1,17 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Course, User, UserRole } from '../types/classroom';
 import { ClassroomDB } from '../services/storage';
 import { SupabaseService } from '../services/supabase';
 import { ProfilePictureModal } from './ProfilePictureModal';
 import { EditUserAccountModal } from './EditUserAccountModal';
+import { AdminWatchlistPanel } from './AdminWatchlistPanel';
+import {
+  WatchlistActivitySnapshot,
+  buildWatchlistStatusMap,
+  getCachedCourseWatchlistEntries,
+  invalidateWatchlistCache,
+} from '../utils/studentWatchlist';
+import { runSilentReminderSyncForAdminDashboard } from '../utils/silentReminderSync';
 import { useBackHandler } from '../utils/backNavigation';
 import { ResponsiveTableContainer } from './ui/ResponsivePrimitives';
 import {
@@ -86,8 +94,15 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
     pendingStudentCount: number;
   } | null>(null);
   const [isLoadingServerPage, setIsLoadingServerPage] = useState<boolean>(false);
+  const [activeDirectoryTab, setActiveDirectoryTab] = useState<'all_users' | 'watchlist'>(
+    'all_users'
+  );
+  const [watchlistActivitySnapshot, setWatchlistActivitySnapshot] = useState<
+    WatchlistActivitySnapshot | undefined
+  >(undefined);
   const [directoryRefreshTick, setDirectoryRefreshTick] = useState<number>(0);
   const onRefresh = () => {
+    invalidateWatchlistCache();
     setDirectoryRefreshTick((t) => t + 1);
     parentOnRefresh();
   };
@@ -316,8 +331,71 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
       setResettingUser(null);
       setNewUserPassword('');
       setResetPasswordError(null);
+      setActiveDirectoryTab('all_users');
     }
   }, [isOpen]);
+
+  // Single batched activity snapshot fetch + 100% silent background reminder sync when Manage Users opens
+  useEffect(() => {
+    if (!isOpen || courses.length === 0) return;
+    const staffUser = ClassroomDB.getCurrentUser();
+    if (!staffUser || (staffUser.role !== 'admin' && staffUser.role !== 'co_admin')) return;
+
+    let cancelled = false;
+    const enrolledIds = Array.from(
+      new Set(courses.flatMap((c) => (Array.isArray(c.enrolledStudentIds) ? c.enrolledStudentIds : [])))
+    );
+
+    SupabaseService.getStudentActivitySnapshot(enrolledIds.length <= 250 ? enrolledIds : undefined)
+      .then((snap) => {
+        if (!cancelled) {
+          setWatchlistActivitySnapshot(snap);
+        }
+      })
+      .catch(() => {
+        // silent fallback to local activity data
+      });
+
+    // Silently dispatch academic reminders in background (shares 6h throttle, zero Admin UI/toast)
+    void runSilentReminderSyncForAdminDashboard(staffUser, courses, ClassroomDB.getAllUsers()).catch(
+      () => {}
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, courses, directoryRefreshTick]);
+
+  // 5-minute TTL cached Watchlist entries shared by Tab badge, All Users subtle dots, and Watchlist tab
+  const watchlistCurrentUser = isOpen ? ClassroomDB.getCurrentUser() : null;
+  const watchlistAllUsers = isOpen ? ClassroomDB.getAllUsers() : [];
+  const watchlistEntries = useMemo(() => {
+    if (
+      !isOpen ||
+      !watchlistCurrentUser ||
+      (watchlistCurrentUser.role !== 'admin' && watchlistCurrentUser.role !== 'co_admin')
+    ) {
+      return [];
+    }
+    return getCachedCourseWatchlistEntries({
+      courses,
+      allUsers: watchlistAllUsers,
+      activitySnapshot: watchlistActivitySnapshot,
+    });
+  }, [
+    isOpen,
+    watchlistCurrentUser?.id,
+    watchlistCurrentUser?.role,
+    courses,
+    watchlistAllUsers.length,
+    watchlistActivitySnapshot,
+    directoryRefreshTick,
+  ]);
+
+  const watchlistStatusByStudentId = useMemo(
+    () => buildWatchlistStatusMap(watchlistEntries),
+    [watchlistEntries]
+  );
 
   if (!isOpen) return null;
 
@@ -2448,18 +2526,23 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
               <button
                 type="button"
                 onClick={() => {
+                  setActiveDirectoryTab('all_users');
                   setShowNewForm((prev) => !prev);
                   if (!showNewForm) setShowReportsDrawer(false);
                   setErrorMsg(null);
                 }}
                 className={`flex-1 sm:flex-initial px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs ${
-                  showNewForm
+                  showNewForm && activeDirectoryTab === 'all_users'
                     ? 'bg-slate-800 text-white dark:bg-slate-700'
                     : 'bg-indigo-600 hover:bg-indigo-700 text-white'
                 }`}
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                <span>{showNewForm ? 'စာရင်းပြန်ကြည့်မည်' : '+ အကောင့်သစ် ဖွင့်မည် (Add User)'}</span>
+                <span>
+                  {showNewForm && activeDirectoryTab === 'all_users'
+                    ? 'စာရင်းပြန်ကြည့်မည်'
+                    : '+ အကောင့်သစ် ဖွင့်မည် (Add User)'}
+                </span>
               </button>
 
               {currentLoggedUser && (
@@ -2481,11 +2564,12 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
               <button
                 type="button"
                 onClick={() => {
+                  setActiveDirectoryTab('all_users');
                   setShowReportsDrawer((prev) => !prev);
                   if (!showReportsDrawer) setShowNewForm(false);
                 }}
                 className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                  showReportsDrawer
+                  showReportsDrawer && activeDirectoryTab === 'all_users'
                     ? 'bg-emerald-600 text-white border-emerald-600'
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
                 }`}
@@ -2513,6 +2597,55 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
               >
                 <X className="w-3.5 h-3.5" />
                 <span>ပိတ်မည်</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Unified Segmented Tab Control: All Users vs. Student Watchlist */}
+          <div className="px-3.5 sm:px-6 py-2.5 bg-slate-50/90 dark:bg-slate-900/95 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+            <div
+              role="tablist"
+              aria-label="Manage Users Views"
+              className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/65 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/75"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeDirectoryTab === 'all_users'}
+                onClick={() => setActiveDirectoryTab('all_users')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  activeDirectoryTab === 'all_users'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>အသုံးပြုသူအားလုံး</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeDirectoryTab === 'watchlist'}
+                onClick={() => setActiveDirectoryTab('watchlist')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  activeDirectoryTab === 'watchlist'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span>စောင့်ကြည့်ရန်</span>
+                {watchlistEntries.length > 0 && (
+                  <span
+                    className={`ml-0.5 px-1.5 py-0.25 rounded-md font-mono text-[11px] tabular-nums font-semibold ${
+                      activeDirectoryTab === 'watchlist'
+                        ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                        : 'bg-slate-300/60 dark:bg-slate-700/80 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {watchlistEntries.length}
+                  </span>
+                )}
               </button>
             </div>
           </div>
@@ -2549,6 +2682,19 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
               </div>
             )}
 
+            {activeDirectoryTab === 'watchlist' && currentLoggedUser ? (
+              <AdminWatchlistPanel
+                currentUser={currentLoggedUser}
+                courses={courses}
+                entries={watchlistEntries}
+                onEditStudent={(studentToEdit) => {
+                  const freshStudent =
+                    allUsers.find((u) => u.id === studentToEdit.id) || studentToEdit;
+                  setEditingAccountUser(freshStudent);
+                }}
+              />
+            ) : (
+              <>
             {/* Newly Created Account Credentials Banner */}
             {createdCredentials && (
               <div className="p-3.5 sm:p-4 bg-indigo-50/90 dark:bg-indigo-950/50 border-2 border-indigo-300 dark:border-indigo-700 rounded-2xl shadow-xs text-xs space-y-3">
@@ -4118,6 +4264,8 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                     user.role === 'student'
                       ? courses.filter((c) => c.enrolledStudentIds.includes(user.id)).length
                       : courses.length;
+                  const watchlistBadge =
+                    user.role === 'student' ? watchlistStatusByStudentId.get(user.id) : undefined;
 
                   return (
                     <div
@@ -4172,6 +4320,17 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                                       user.rulesAccepted
                                         ? 'text-emerald-500 fill-emerald-500/20'
                                         : 'text-slate-300 dark:text-slate-600'
+                                    }`}
+                                  />
+                                )}
+                                {watchlistBadge && (
+                                  <span
+                                    title={watchlistBadge.tooltip}
+                                    aria-label={watchlistBadge.tooltip}
+                                    className={`inline-block w-2 h-2 rounded-full shrink-0 ml-0.5 ${
+                                      watchlistBadge.severity === 'high'
+                                        ? 'bg-rose-400 dark:bg-rose-400'
+                                        : 'bg-amber-400 dark:bg-amber-400'
                                     }`}
                                   />
                                 )}
@@ -4510,6 +4669,8 @@ export const AdminStudentDirectoryModal: React.FC<AdminStudentDirectoryModalProp
                 </div>
               )}
             </div>
+              </>
+            )}
           </div>
 
           {/* Admin Reset Password Modal Dialog (STRICTLY PRIMARY ADMIN ONLY) */}

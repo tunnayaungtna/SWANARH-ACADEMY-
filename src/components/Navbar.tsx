@@ -11,6 +11,10 @@ import { useBackHandler } from '../utils/backNavigation';
 import { performFullAppVersionUpdate } from '../utils/appUpdater';
 import { resolveAvatarUrl, DEFAULT_AVATAR_SVG } from '../data/presetAvatars';
 import {
+  isAcademicReminderNotification,
+  resolveAcademicReminderTargetTab,
+} from '../utils/silentReminderSync';
+import {
   Bell,
   Check,
   LogOut,
@@ -59,7 +63,15 @@ interface NavbarProps {
   onRefreshNotifications: () => void;
   onSelectNotificationCourse?: (
     courseId: string,
-    targetTab?: 'stream' | 'attendance' | 'quizzes' | 'book_delivery' | 'library' | 'private_notes' | 'people'
+    targetTab?:
+      | 'stream'
+      | 'attendance'
+      | 'quizzes'
+      | 'report_card'
+      | 'book_delivery'
+      | 'library'
+      | 'private_notes'
+      | 'people'
   ) => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
@@ -578,9 +590,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </div>
                   ) : (
                     notifications.map((notif) => {
-                      const remainingMins = notif.expiresAtMs
-                        ? Math.max(1, Math.ceil((notif.expiresAtMs - Date.now()) / 60000))
-                        : null;
+                      const isAcademicReminder = isAcademicReminderNotification(notif);
+                      const reminderTargetTab = resolveAcademicReminderTargetTab(notif);
+                      const remainingMins =
+                        !isAcademicReminder && notif.expiresAtMs
+                          ? Math.max(1, Math.ceil((notif.expiresAtMs - Date.now()) / 60000))
+                          : null;
                       return (
                         <div
                           key={notif.id}
@@ -590,7 +605,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                             if (notif.courseId && onSelectNotificationCourse) {
                               onSelectNotificationCourse(
                                 notif.courseId,
-                                notif.targetTab ||
+                                reminderTargetTab ||
+                                  notif.targetTab ||
                                   (notif.type === 'private_note' ? 'private_notes' : 'stream')
                               );
                               setShowNotifications(false);
@@ -620,7 +636,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                                 <span className="ml-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
                                   · 🔒 သီးသန့်စာ (မပျက်ပါ)
                                 </span>
-                              ) : (
+                              ) : isAcademicReminder ? null : (
                                 remainingMins !== null && (
                                   <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-semibold">
                                     · ⏱ {remainingMins}m ကျန်
@@ -630,7 +646,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                             </span>
                             {notif.courseId && (
                               <span className="font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
-                                {notif.type === 'private_note' ? 'စာဖတ်ရန် →' : 'အတန်းသို့ →'}
+                                {notif.type === 'private_note'
+                                  ? 'စာဖတ်ရန် →'
+                                  : isAcademicReminder
+                                  ? reminderTargetTab === 'quizzes'
+                                    ? 'စာမေးပွဲသို့ →'
+                                    : 'မှတ်တမ်းကြည့်ရန် →'
+                                  : 'အတန်းသို့ →'}
                               </span>
                             )}
                           </div>
