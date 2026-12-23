@@ -1204,6 +1204,11 @@ export default function App() {
         selectedCourse={selectedCourse}
         onNavigateHome={() => setSelectedCourse(null)}
         onSelectCourse={(course) => handleOpenCourse(course, 'stream')}
+        onOpenStudentReport={
+          currentUser.role === 'student' && courses.length > 0
+            ? () => handleOpenStudentReportModal(selectedCourse?.id || courses[0]?.id)
+            : undefined
+        }
         onOpenLibrary={() => setShowLibraryModal(true)}
         onOpenWebsite={() => setShowWebsiteModal(true)}
         onOpenStudyNotebook={() => setShowStudyNotebookModal(true)}
