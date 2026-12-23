@@ -658,37 +658,42 @@ html.dark .premium-tab-active {
 }
 
 /* ==========================================================================
-   SIDEBAR V11 — PREMIUM BURGUNDY NAVIGATION THEME
+   SIDEBAR V11 — CLASSROOM LIQUID SAPPHIRE & INDIGO NAVIGATION THEME
    ========================================================================== */
 .sidebar-v11-shell {
   background:
-    radial-gradient(125% 58% at 18% 0%, rgba(190, 24, 93, 0.30) 0%, transparent 62%),
-    radial-gradient(95% 45% at 92% 100%, rgba(136, 19, 55, 0.36) 0%, transparent 64%),
-    linear-gradient(168deg, #4B0E22 0%, #360818 52%, #23040E 100%);
-  border: 1px solid rgba(255, 220, 230, 0.14);
+    radial-gradient(125% 48% at 16% 0%, rgba(99, 102, 241, 0.11) 0%, transparent 62%),
+    radial-gradient(95% 42% at 92% 100%, rgba(56, 189, 248, 0.11) 0%, transparent 64%),
+    linear-gradient(168deg, rgba(255, 255, 255, 0.96) 0%, rgba(246, 250, 255, 0.92) 52%, rgba(238, 245, 255, 0.95) 100%);
+  border: 1px solid rgba(203, 219, 248, 0.92);
   box-shadow:
-    0 20px 44px -14px rgba(45, 6, 20, 0.44),
-    0 6px 16px -4px rgba(24, 3, 11, 0.28),
-    inset 0 1px 0 0 rgba(255, 232, 238, 0.20),
-    inset 0 -1px 0 0 rgba(0, 0, 0, 0.34);
-  color: #FDF2F5;
+    0 18px 40px -14px rgba(30, 58, 138, 0.14),
+    0 4px 12px -2px rgba(15, 23, 42, 0.05),
+    inset 0 1.5px 0 0 rgba(255, 255, 255, 1),
+    inset 0 -1px 0 0 rgba(199, 218, 252, 0.45);
+  color: #0f172a;
 }
 
 html.dark .sidebar-v11-shell {
   background:
-    radial-gradient(120% 54% at 16% 0%, rgba(159, 18, 57, 0.26) 0%, transparent 60%),
-    radial-gradient(90% 42% at 90% 100%, rgba(108, 14, 43, 0.30) 0%, transparent 65%),
-    linear-gradient(168deg, #320817 0%, #220510 52%, #150209 100%);
-  border: 1px solid rgba(255, 212, 224, 0.12);
+    radial-gradient(125% 52% at 16% 0%, rgba(99, 102, 241, 0.24) 0%, transparent 60%),
+    radial-gradient(95% 44% at 90% 100%, rgba(14, 165, 233, 0.16) 0%, transparent 64%),
+    linear-gradient(168deg, rgba(24, 35, 62, 0.96) 0%, rgba(15, 23, 42, 0.95) 54%, rgba(10, 16, 32, 0.97) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
   box-shadow:
-    0 22px 48px -12px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(159, 18, 57, 0.14),
-    inset 0 1px 0 0 rgba(255, 224, 232, 0.14),
-    inset 0 -1px 0 0 rgba(0, 0, 0, 0.48);
+    0 22px 46px -12px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(99, 102, 241, 0.12),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.42);
+  color: #f1f5f9;
 }
 
 .sidebar-v11-divider {
-  border-color: rgba(255, 220, 230, 0.11);
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+html.dark .sidebar-v11-divider {
+  border-color: rgba(148, 163, 184, 0.14);
 }
 
 .sidebar-v11-item {
@@ -709,7 +714,7 @@ html.dark .sidebar-v11-shell {
   background: linear-gradient(
     110deg,
     transparent 0%,
-    rgba(255, 236, 241, 0.10) 48%,
+    rgba(99, 102, 241, 0.08) 48%,
     transparent 100%
   );
   opacity: 0;
@@ -719,9 +724,22 @@ html.dark .sidebar-v11-shell {
     transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+html.dark .sidebar-v11-item::after {
+  background: linear-gradient(
+    110deg,
+    transparent 0%,
+    rgba(199, 210, 254, 0.09) 48%,
+    transparent 100%
+  );
+}
+
 .sidebar-v11-item:hover {
-  background-color: rgba(255, 228, 236, 0.095);
+  background-color: rgba(99, 102, 241, 0.075);
   transform: translateX(3px);
+}
+
+html.dark .sidebar-v11-item:hover {
+  background-color: rgba(148, 163, 184, 0.11);
 }
 
 .sidebar-v11-item:hover::after {
@@ -733,9 +751,20 @@ html.dark .sidebar-v11-shell {
   transform: translateX(1px) scale(0.99);
 }
 
+.sidebar-v11-item-rail {
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 .sidebar-v11-item-rail:hover {
-  background-color: rgba(255, 228, 236, 0.11);
+  background-color: rgba(99, 102, 241, 0.09);
   transform: scale(1.04);
+}
+
+html.dark .sidebar-v11-item-rail:hover {
+  background-color: rgba(148, 163, 184, 0.14);
 }
 
 .sidebar-v11-item-rail:active {
@@ -743,60 +772,109 @@ html.dark .sidebar-v11-shell {
 }
 
 .sidebar-v11-active {
-  background: linear-gradient(135deg, #FFF8F9 0%, #FCE7ED 100%);
-  color: #4A0D20;
+  background: linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%);
+  color: #ffffff;
   box-shadow:
-    0 10px 22px -8px rgba(15, 2, 7, 0.56),
-    0 2px 6px -1px rgba(15, 2, 7, 0.32),
-    inset 0 1px 0 0 #ffffff;
+    0 10px 22px -8px rgba(79, 70, 229, 0.52),
+    0 2px 6px -1px rgba(59, 130, 246, 0.28),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.30);
 }
 
 .sidebar-v11-active:hover {
-  background: linear-gradient(135deg, #FFFFFF 0%, #FDECEF 100%);
+  background: linear-gradient(135deg, #4338ca 0%, #2563eb 100%);
   transform: translateX(2px);
+}
+
+html.dark .sidebar-v11-active {
+  background: linear-gradient(135deg, #6366f1 0%, #3b82f6 100%);
+  color: #ffffff;
+  box-shadow:
+    0 10px 24px -8px rgba(79, 70, 229, 0.58),
+    0 2px 8px -1px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.28);
+}
+
+html.dark .sidebar-v11-active:hover {
+  background: linear-gradient(135deg, #5658ec 0%, #2563eb 100%);
 }
 
 .sidebar-v11-course-active {
   background: linear-gradient(
     135deg,
-    rgba(255, 241, 244, 0.17) 0%,
-    rgba(225, 29, 72, 0.22) 100%
+    rgba(238, 242, 255, 0.96) 0%,
+    rgba(224, 242, 254, 0.88) 100%
   );
-  border: 1px solid rgba(254, 205, 211, 0.30);
+  border: 1px solid rgba(99, 102, 241, 0.28);
   box-shadow:
-    0 8px 18px -8px rgba(15, 2, 7, 0.45),
-    inset 0 1px 0 0 rgba(255, 240, 244, 0.18);
+    0 6px 14px -6px rgba(79, 70, 229, 0.18),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.95);
 }
 
 .sidebar-v11-course-active:hover {
   background: linear-gradient(
     135deg,
-    rgba(255, 241, 244, 0.21) 0%,
-    rgba(225, 29, 72, 0.26) 100%
+    rgba(232, 238, 255, 0.98) 0%,
+    rgba(218, 239, 254, 0.92) 100%
+  );
+}
+
+html.dark .sidebar-v11-course-active {
+  background: linear-gradient(
+    135deg,
+    rgba(99, 102, 241, 0.22) 0%,
+    rgba(56, 189, 248, 0.14) 100%
+  );
+  border: 1px solid rgba(129, 140, 248, 0.36);
+  box-shadow:
+    0 8px 18px -8px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
+}
+
+html.dark .sidebar-v11-course-active:hover {
+  background: linear-gradient(
+    135deg,
+    rgba(99, 102, 241, 0.28) 0%,
+    rgba(56, 189, 248, 0.18) 100%
   );
 }
 
 .sidebar-v11-search {
-  background: rgba(20, 3, 9, 0.36);
-  border: 1px solid rgba(255, 220, 230, 0.14);
-  color: #FDF2F5;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(203, 219, 248, 0.95);
+  color: #0f172a;
   transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
 }
 
 .sidebar-v11-search::placeholder {
-  color: rgba(240, 198, 210, 0.58);
+  color: #94a3b8;
 }
 
 .sidebar-v11-search:focus {
   outline: none;
-  background: rgba(20, 3, 9, 0.52);
-  border-color: rgba(253, 164, 175, 0.52);
-  box-shadow: 0 0 0 2px rgba(253, 164, 175, 0.18);
+  background: #ffffff;
+  border-color: rgba(99, 102, 241, 0.65);
+  box-shadow: 0 0 0 2.5px rgba(99, 102, 241, 0.15);
+}
+
+html.dark .sidebar-v11-search {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.20);
+  color: #f1f5f9;
+}
+
+html.dark .sidebar-v11-search::placeholder {
+  color: #64748b;
+}
+
+html.dark .sidebar-v11-search:focus {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(129, 140, 248, 0.58);
+  box-shadow: 0 0 0 2.5px rgba(99, 102, 241, 0.22);
 }
 
 .sidebar-v11-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 214, 224, 0.24) transparent;
+  scrollbar-color: rgba(148, 163, 184, 0.36) transparent;
 }
 
 .sidebar-v11-scroll::-webkit-scrollbar {
@@ -808,12 +886,12 @@ html.dark .sidebar-v11-shell {
 }
 
 .sidebar-v11-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(255, 214, 224, 0.22);
+  background-color: rgba(148, 163, 184, 0.34);
   border-radius: 9999px;
 }
 
 .sidebar-v11-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(255, 214, 224, 0.40);
+  background-color: rgba(99, 102, 241, 0.45);
 }
 
 @keyframes sidebarV11DrawerIn {
@@ -841,6 +919,7 @@ html.dark .sidebar-v11-shell {
     transform: none !important;
   }
 }
+
 
 
 
