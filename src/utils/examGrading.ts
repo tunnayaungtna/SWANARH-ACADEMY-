@@ -78,9 +78,32 @@ export function normalizeChoiceIndex(val: unknown): number | undefined {
   return undefined;
 }
 
+const MYANMAR_TO_ARABIC_DIGITS: Record<string, string> = {
+  '၀': '0',
+  '၁': '1',
+  '၂': '2',
+  '၃': '3',
+  '၄': '4',
+  '၅': '5',
+  '၆': '6',
+  '၇': '7',
+  '၈': '8',
+  '၉': '9',
+};
+
 export function isShortAnswerQuestion(q?: QuizQuestion | null): boolean {
   if (!q) return false;
-  return q.questionType === 'short_answer';
+  if (q.questionType === 'short_answer') return true;
+  // Self-heal any short question whose questionType was previously omitted (valid MCQ always has >= 2 options)
+  if (
+    q.id !== '__quiz_meta__' &&
+    typeof q.question === 'string' &&
+    q.question.trim().length > 0 &&
+    (!Array.isArray(q.options) || q.options.length === 0)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function getShortAnswerMatchMode(q: QuizQuestion): ShortAnswerMatchMode {
@@ -103,21 +126,38 @@ export function getCleanAcceptedAnswers(q: QuizQuestion): string[] {
 }
 
 /**
+ * Splits teacher-entered accepted answer variants using |, ;, comma, or newline.
+ */
+export function splitAcceptedAnswerInput(raw: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[|;,\n]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+/**
  * Normalizes Myanmar & English short answers for smart comparison:
  * - Unicode NFC normalization
+ * - Converts Myanmar digits (၀-၉) to standard digits (0-9)
  * - Lowercase (for English/Latin)
- * - Strips leading/trailing punctuation (.,!?;:။၊"'`()[]{})
+ * - Strips zero-width characters & leading/trailing punctuation (.,!?;:။၊"'`()[]{})
  * - Collapses repeated internal whitespace
  */
 export function normalizeShortAnswerText(raw: string): string {
   if (!raw) return '';
   return raw
     .normalize('NFC')
+    .replace(/[၀-၉]/g, (d) => MYANMAR_TO_ARABIC_DIGITS[d] ?? d)
     .toLowerCase()
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/^[.,!?;:'"`()[\]{}။၊\-\s]+|[.,!?;:'"`()[\]{}။၊\-\s]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function hasMyanmarScript(text: string): boolean {
+  return /[\u1000-\u109F]/.test(text);
 }
 
 export function matchShortAnswerAuto(
@@ -128,6 +168,7 @@ export function matchShortAnswerAuto(
   if (matchMode === 'manual_only') return false;
   const normStudent = normalizeShortAnswerText(studentText);
   if (!normStudent) return false;
+  const compactStudent = hasMyanmarScript(normStudent) ? normStudent.replace(/\s+/g, '') : '';
 
   const cleanAccepted = acceptedAnswers
     .map((a) => normalizeShortAnswerText(a))
@@ -136,11 +177,40 @@ export function matchShortAnswerAuto(
   if (cleanAccepted.length === 0) return false;
 
   if (matchMode === 'keywords') {
-    return cleanAccepted.some((kw) => normStudent.includes(kw));
+    return cleanAccepted.some((kw) => {
+      // Support "term1 + term2" requiring ALL terms to appear
+      if (kw.includes('+')) {
+        const requiredParts = kw
+          .split('+')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        return (
+          requiredParts.length > 0 &&
+          requiredParts.every((part) => {
+            if (normStudent.includes(part)) return true;
+            if (compactStudent && hasMyanmarScript(part)) {
+              return compactStudent.includes(part.replace(/\s+/g, ''));
+            }
+            return false;
+          })
+        );
+      }
+      if (normStudent.includes(kw)) return true;
+      if (compactStudent && hasMyanmarScript(kw)) {
+        return compactStudent.includes(kw.replace(/\s+/g, ''));
+      }
+      return false;
+    });
   }
 
-  // 'exact_flexible': exact normalized match against any accepted answer variant
-  return cleanAccepted.some((ans) => normStudent === ans);
+  // 'exact_flexible': exact normalized match (plus Myanmar space-insensitive tolerance)
+  return cleanAccepted.some((ans) => {
+    if (normStudent === ans) return true;
+    if (compactStudent && hasMyanmarScript(ans)) {
+      return compactStudent === ans.replace(/\s+/g, '');
+    }
+    return false;
+  });
 }
 
 export function getQuestionCorrectOptionIndex(q: QuizQuestion): number | undefined {

@@ -9673,12 +9673,43 @@ export class ClassroomDB {
         }),
       createdAtMs: existing?.createdAtMs || nowMs,
       questions: (quizInput.questions || []).map((q, idx) => {
-        const trimmedOpts = q.options.map((opt) => opt.trim()).filter(Boolean);
+        const isShort =
+          q.questionType === 'short_answer' ||
+          (!Array.isArray(q.options) || q.options.map((o) => o.trim()).filter(Boolean).length === 0);
+        const id = q.id && q.id !== '__quiz_meta__' ? q.id : `q-${nowMs}-${idx + 1}`;
+        if (isShort) {
+          const cleanAccepted = Array.isArray(q.acceptedAnswers)
+            ? q.acceptedAnswers.map((a) => String(a ?? '').trim()).filter(Boolean)
+            : [];
+          const rawMode = q.shortAnswerMatchMode;
+          const matchMode =
+            rawMode === 'exact_flexible' || rawMode === 'keywords' || rawMode === 'manual_only'
+              ? rawMode
+              : cleanAccepted.length > 0
+                ? 'exact_flexible'
+                : 'manual_only';
+          return {
+            id,
+            questionType: 'short_answer' as const,
+            question: q.question.trim(),
+            options: [],
+            correctIndex: 0,
+            acceptedAnswers: cleanAccepted,
+            shortAnswerMatchMode: matchMode,
+            sampleAnswer: (q.sampleAnswer || '').trim(),
+            explanation: (q.explanation || '').trim(),
+          };
+        }
+        const trimmedOpts = (q.options || []).map((opt) => opt.trim()).filter(Boolean);
         return {
-          id: q.id && q.id !== '__quiz_meta__' ? q.id : `q-${nowMs}-${idx + 1}`,
+          id,
+          questionType: 'mcq' as const,
           question: q.question.trim(),
           options: trimmedOpts,
-          correctIndex: Math.max(0, Math.min(Math.max(0, trimmedOpts.length - 1), Number(q.correctIndex) || 0)),
+          correctIndex: Math.max(
+            0,
+            Math.min(Math.max(0, trimmedOpts.length - 1), Number(q.correctIndex) || 0)
+          ),
           explanation: (q.explanation || '').trim(),
         };
       }),
@@ -10219,6 +10250,210 @@ export class ClassroomDB {
       window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
     }
     return updatedSub;
+  }
+
+  /**
+   * Batch grade multiple students' answers for a single Short Question in 1 click (e.g. identical answer group).
+   * Atomically updates localStorage and syncs all affected submissions to Supabase.
+   */
+  static gradeShortQuestionBatch(
+    quiz: Quiz,
+    studentIds: string[],
+    questionId: string,
+    grade: { status: 'correct' | 'wrong'; note?: string } | null,
+    grader: User
+  ): QuizSubmission[] {
+    if (grader.role !== 'admin' && grader.role !== 'co_admin') return [];
+    const targetIdSet = new Set(studentIds.filter(Boolean));
+    if (targetIdSet.size === 0) return [];
+
+    const allSubs = this.getItem<QuizSubmission[]>(
+      STORAGE_KEYS.QUIZ_SUBMISSIONS,
+      INITIAL_QUIZ_SUBMISSIONS
+    );
+    const storedQuiz = this.getQuizzes(quiz.courseId).find((q) => q.id === quiz.id) || quiz;
+    const questionsToEval = storedQuiz.questions || quiz.questions || [];
+    const nowFormatted = this.formatMyanmarDateTime(Date.now(), false);
+    const updatedList: QuizSubmission[] = [];
+
+    const nextAllSubs = allSubs.map((item) => {
+      if (item.quizId !== quiz.id || !targetIdSet.has(item.studentId)) {
+        return item;
+      }
+      const nextManualGrades: Record<string, ShortAnswerManualGrade> = {
+        ...(item.manualGrades || {}),
+      };
+      if (grade === null) {
+        delete nextManualGrades[questionId];
+      } else {
+        const existingNote = nextManualGrades[questionId]?.note;
+        nextManualGrades[questionId] = {
+          status: grade.status,
+          note: grade.note !== undefined ? grade.note.trim() || undefined : existingNote,
+          gradedBy: grader.name,
+          gradedAt: nowFormatted,
+        };
+      }
+
+      const evalRes = evaluateQuizSubmission({
+        questions: questionsToEval,
+        answers: item.answers,
+        textAnswers: item.textAnswers,
+        manualGrades: nextManualGrades,
+        passingScore: storedQuiz.passingScore,
+        isDataForm: storedQuiz.itemType === 'data_form',
+      });
+
+      const updatedSub: QuizSubmission = {
+        ...item,
+        manualGrades: Object.keys(nextManualGrades).length > 0 ? nextManualGrades : undefined,
+        score: evalRes.score,
+        correctCount: evalRes.correctCount,
+        totalQuestions: evalRes.totalQuestions,
+        passed: evalRes.passed,
+        pendingManualReviewCount: evalRes.pendingManualReviewCount,
+      };
+      updatedList.push(updatedSub);
+      return updatedSub;
+    });
+
+    if (updatedList.length > 0) {
+      this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, nextAllSubs);
+      updatedList.forEach((sub) => {
+        this.markLocalWrite(sub.id);
+        if (sub.passed) {
+          this.recordPassedQuiz(sub.studentId, sub.courseId || quiz.courseId, quiz.id);
+        }
+        void SupabaseService.upsertQuizSubmission(sub);
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
+      }
+    }
+    return updatedList;
+  }
+
+  /**
+   * 1-Click Teacher Power Action: Adds a valid student answer variant to a Short Question's
+   * Accepted Answers list, persists the quiz to Supabase, and re-grades all matching submissions.
+   */
+  static addAcceptedAnswerAndRegrade(
+    quiz: Quiz,
+    questionId: string,
+    newAcceptedAnswer: string,
+    grader: User,
+    alsoMarkStudentIds?: string[]
+  ): { updatedQuiz: Quiz | null; updatedCount: number } {
+    if (grader.role !== 'admin' && grader.role !== 'co_admin') {
+      return { updatedQuiz: null, updatedCount: 0 };
+    }
+    const trimmedAns = newAcceptedAnswer.trim();
+    if (!trimmedAns) return { updatedQuiz: null, updatedCount: 0 };
+
+    const quizzes = this.getItem<Quiz[]>(STORAGE_KEYS.QUIZZES, INITIAL_QUIZZES);
+    const existingQuiz = quizzes.find((q) => q.id === quiz.id) || quiz;
+    let changed = false;
+
+    const nextQuestions = (existingQuiz.questions || []).map((q) => {
+      if (q.id !== questionId) return q;
+      const currentAccepted = Array.isArray(q.acceptedAnswers)
+        ? q.acceptedAnswers.map((a) => String(a ?? '').trim()).filter(Boolean)
+        : [];
+      const alreadyExists = currentAccepted.some(
+        (a) => a.toLowerCase() === trimmedAns.toLowerCase()
+      );
+      const mergedAccepted = alreadyExists ? currentAccepted : [...currentAccepted, trimmedAns];
+      const nextMode =
+        q.shortAnswerMatchMode === 'keywords'
+          ? ('keywords' as const)
+          : ('exact_flexible' as const);
+      changed = true;
+      return {
+        ...q,
+        questionType: 'short_answer' as const,
+        acceptedAnswers: mergedAccepted,
+        shortAnswerMatchMode: nextMode,
+        sampleAnswer: q.sampleAnswer?.trim() ? q.sampleAnswer : mergedAccepted[0] || '',
+      };
+    });
+
+    if (!changed) return { updatedQuiz: null, updatedCount: 0 };
+
+    const updatedQuiz = this.saveQuiz(
+      {
+        ...existingQuiz,
+        questions: nextQuestions,
+      },
+      grader
+    );
+
+    // Re-evaluate all submissions for this quiz against the updated answer key
+    const allSubs = this.getItem<QuizSubmission[]>(
+      STORAGE_KEYS.QUIZ_SUBMISSIONS,
+      INITIAL_QUIZ_SUBMISSIONS
+    );
+    const explicitIds = new Set(alsoMarkStudentIds || []);
+    const nowFormatted = this.formatMyanmarDateTime(Date.now(), false);
+    const changedSubs: QuizSubmission[] = [];
+
+    const nextSubs = allSubs.map((sub) => {
+      if (sub.quizId !== quiz.id) return sub;
+      const nextManual = { ...(sub.manualGrades || {}) };
+      // If teacher previously marked one of these matching students wrong or pending, mark them correct cleanly
+      if (explicitIds.has(sub.studentId)) {
+        nextManual[questionId] = {
+          status: 'correct',
+          note: nextManual[questionId]?.note,
+          gradedBy: grader.name,
+          gradedAt: nowFormatted,
+        };
+      }
+
+      const evalRes = evaluateQuizSubmission({
+        questions: nextQuestions,
+        answers: sub.answers,
+        textAnswers: sub.textAnswers,
+        manualGrades: nextManual,
+        passingScore: existingQuiz.passingScore,
+        isDataForm: existingQuiz.itemType === 'data_form',
+      });
+
+      const updated: QuizSubmission = {
+        ...sub,
+        manualGrades: Object.keys(nextManual).length > 0 ? nextManual : undefined,
+        score: evalRes.score,
+        correctCount: evalRes.correctCount,
+        totalQuestions: evalRes.totalQuestions,
+        passed: evalRes.passed,
+        pendingManualReviewCount: evalRes.pendingManualReviewCount,
+      };
+      if (
+        updated.score !== sub.score ||
+        updated.correctCount !== sub.correctCount ||
+        updated.passed !== sub.passed ||
+        (updated.pendingManualReviewCount || 0) !== (sub.pendingManualReviewCount || 0) ||
+        explicitIds.has(sub.studentId)
+      ) {
+        changedSubs.push(updated);
+      }
+      return updated;
+    });
+
+    if (changedSubs.length > 0) {
+      this.setItem(STORAGE_KEYS.QUIZ_SUBMISSIONS, nextSubs);
+      changedSubs.forEach((sub) => {
+        this.markLocalWrite(sub.id);
+        if (sub.passed) {
+          this.recordPassedQuiz(sub.studentId, sub.courseId || existingQuiz.courseId, quiz.id);
+        }
+        void SupabaseService.upsertQuizSubmission(sub);
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('quiz-realtime-updated'));
+      }
+    }
+
+    return { updatedQuiz, updatedCount: changedSubs.length };
   }
 
   static async retryQuizSubmissionSync(quizId: string, studentId: string): Promise<boolean> {

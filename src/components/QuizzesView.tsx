@@ -15,7 +15,10 @@ import {
   getCleanAcceptedAnswers,
   getShortAnswerDisplayKey,
   getShortAnswerMatchMode,
+  getStudentTextAnswerForQuestion,
   isShortAnswerQuestion,
+  matchShortAnswerAuto,
+  splitAcceptedAnswerInput,
 } from '../utils/examGrading';
 import {
   FileQuestion,
@@ -58,6 +61,12 @@ import {
   ListChecks,
   PenLine,
   MessageSquareText,
+  Copy,
+  ArrowUp,
+  ArrowDown,
+  ScrollText,
+  LayoutList,
+  FlaskConical,
 } from 'lucide-react';
 import {
   DataFormEditorModal,
@@ -79,6 +88,7 @@ import {
   ExamQuestionAnalysisTab,
   ExamSummaryTab,
 } from './ExamResultsAnalytics';
+import { ShortQuestionGradingStudio } from './ShortQuestionGradingStudio';
 
 interface QuizzesViewProps {
   course: Course;
@@ -398,7 +408,10 @@ function formatDurationSeconds(sec?: number): string {
   return `${mins}m ${rem}s`;
 }
 
-function parseSmartBulkQuestions(rawText: string): QuizQuestion[] {
+function parseSmartBulkQuestions(
+  rawText: string,
+  defaultToShortQuestions: boolean = false
+): QuizQuestion[] {
   if (!rawText || !rawText.trim()) return [];
   const normalized = rawText.replace(/\r\n/g, '\n').trim();
 
@@ -410,11 +423,25 @@ function parseSmartBulkQuestions(rawText: string): QuizQuestion[] {
 
   if (blocks.length === 1) {
     const splitByQHeader = normalized
-      .split(/\n(?=(?:Q\d+|မေးခွန်း\s*[၀-၉\d]+|\(?\d+[.)။]|\(?[၀-၉]+[.)။])\s+)/i)
+      .split(/\n(?=(?:Question\s*\d+|Q\d+|မေးခွန်း\s*[၀-၉\d]+|\(?\d+[.)။]|\(?[၀-၉]+[.)။])\s+)/i)
       .map((b) => b.trim())
       .filter(Boolean);
     if (splitByQHeader.length > 1) {
       blocks = splitByQHeader;
+    } else if (defaultToShortQuestions) {
+      // In Short-Questions-Only mode, allow 1 question per line if there are no answer/explanation prefixes
+      const nonEmptyLines = normalized
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const hasMetaLines = nonEmptyLines.some((l) =>
+        /^(?:အဖြေမှန်|အဖြေ|answer|ans|correct|စံပြအဖြေ|sample|model|reference|ရှင်းလင်းချက်|မှတ်ချက်|explanation|note)/i.test(
+          l
+        )
+      );
+      if (!hasMetaLines && nonEmptyLines.length > 1) {
+        blocks = nonEmptyLines;
+      }
     }
   }
 
@@ -474,37 +501,40 @@ function parseSmartBulkQuestions(rawText: string): QuizQuestion[] {
       }
 
       // 3. Check Option line: supports *A), (A), A., က), (က), က။, က-, ၁), etc.
-      const optMatch = line.match(
-        /^([*✓✔])?\s*(?:\(([A-Ha-hက-ဇ၁-၈1-8])\)|([A-Ha-hက-ဇ])(?=[.)။:\-\s])|([1-8၁-၈])(?=[.)။:\-]))[.)။:\-\s]*(.+)$/
-      );
-      if (optMatch && (questionText.length > 0 || options.length > 0)) {
-        let optText = (optMatch[5] || '').trim();
-        const starred =
-          Boolean(optMatch[1]) ||
-          optText.startsWith('*') ||
-          optText.endsWith('*') ||
-          optText.endsWith('✓') ||
-          optText.endsWith('✔') ||
-          /\((?:အဖြေမှန်|အဖြေ|correct|ans|✓|✔)\)|\[(?:အဖြေမှန်|အဖြေ|correct|ans|✓|✔)\]/i.test(
-            optText
-          );
+      // Skip option parsing when user explicitly toggled Short-Questions-Only mode
+      if (!defaultToShortQuestions) {
+        const optMatch = line.match(
+          /^([*✓✔])?\s*(?:\(([A-Ha-hက-ဇ၁-၈1-8])\)|([A-Ha-hက-ဇ])(?=[.)။:\-\s])|([1-8၁-၈])(?=[.)။:\-]))[.)။:\-\s]*(.+)$/
+        );
+        if (optMatch && (questionText.length > 0 || options.length > 0)) {
+          let optText = (optMatch[5] || '').trim();
+          const starred =
+            Boolean(optMatch[1]) ||
+            optText.startsWith('*') ||
+            optText.endsWith('*') ||
+            optText.endsWith('✓') ||
+            optText.endsWith('✔') ||
+            /\((?:အဖြေမှန်|အဖြေ|correct|ans|✓|✔)\)|\[(?:အဖြေမှန်|အဖြေ|correct|ans|✓|✔)\]/i.test(
+              optText
+            );
 
-        optText = optText
-          .replace(/^[*✓✔]+\s*/, '')
-          .replace(/\s*[*✓✔]+$/, '')
-          .replace(
-            /\((?:အဖြေမှန်|အဖြေ|correct|ans|✓|✔)\)|\[(?:အဖြေမှန်|အဖြေ|correct|ans|✓|✔)\]/gi,
-            ''
-          )
-          .trim();
+          optText = optText
+            .replace(/^[*✓✔]+\s*/, '')
+            .replace(/\s*[*✓✔]+$/, '')
+            .replace(
+              /\((?:အဖြေမှန်|အဖြေ|correct|ans|✓|✔)\)|\[(?:အဖြေမှန်|အဖြေ|correct|ans|✓|✔)\]/gi,
+              ''
+            )
+            .trim();
 
-        if (starred) {
-          correctIndex = options.length;
+          if (starred) {
+            correctIndex = options.length;
+          }
+          if (optText) {
+            options.push(optText);
+          }
+          return;
         }
-        if (optText) {
-          options.push(optText);
-        }
-        return;
       }
 
       // 4. Otherwise treat as Question text (supports multi-line Myanmar & English questions)
@@ -537,7 +567,7 @@ function parseSmartBulkQuestions(rawText: string): QuizQuestion[] {
     });
 
     // Preserve exact number of choices provided (2 choices stays 2 choices, up to 8 choices max)
-    if (questionText && options.length >= 2) {
+    if (!defaultToShortQuestions && questionText && options.length >= 2) {
       const keptOptions = options.slice(0, 8);
       parsed.push({
         id: `q-${now}-${idx + 1}`,
@@ -550,14 +580,13 @@ function parseSmartBulkQuestions(rawText: string): QuizQuestion[] {
     } else if (
       questionText &&
       options.length === 0 &&
-      (explicitShortTag || rawAnswerLine.length > 0 || sampleAnswerLine.length > 0)
+      (defaultToShortQuestions ||
+        explicitShortTag ||
+        rawAnswerLine.length > 0 ||
+        sampleAnswerLine.length > 0 ||
+        questionText.length >= 4)
     ) {
-      const acceptedAnswers = rawAnswerLine
-        ? rawAnswerLine
-            .split(/[|;]+/)
-            .map((item) => item.trim())
-            .filter(Boolean)
-        : [];
+      const acceptedAnswers = rawAnswerLine ? splitAcceptedAnswerInput(rawAnswerLine) : [];
       const matchMode: ShortAnswerMatchMode =
         explicitMatchMode || (acceptedAnswers.length > 0 ? 'exact_flexible' : 'manual_only');
       parsed.push({
@@ -589,9 +618,18 @@ D) Weak
 ခ) မှားပါသည် (False)
 ရှင်းလင်းချက်: ကမ္ဘာသည် နေကို လှည့်ပတ်နေသောကြောင့် True (မှန်ပါသည်) ဖြစ်ပါသည်။
 
-၃။ [Short] မြန်မာနိုင်ငံ၏ မြို့တော်အမည်ကို ရေးသားပါ။ (အတိုဖြေမေးခွန်း နမူနာ)
-အဖြေမှန်: နေပြည်တော် | Naypyidaw | Nay Pyi Taw
+၃။ မြန်မာနိုင်ငံ၏ မြို့တော်အမည်ကို ရေးသားပါ။
+အဖြေမှန်: နေပြည်တော်, Naypyidaw, Nay Pyi Taw
 ရှင်းလင်းချက်: မြန်မာနိုင်ငံ၏ မြို့တော်မှာ နေပြည်တော် (Naypyidaw) ဖြစ်ပါသည်။`;
+
+const SAMPLE_SHORT_BULK_TEXT = `၁။ မြန်မာနိုင်ငံ၏ မြို့တော်အမည်ကို ရေးသားပါ။
+အဖြေမှန်: နေပြည်တော်, Naypyidaw, Nay Pyi Taw
+
+၂။ [Keyword] Photosynthesis ဖြစ်စဉ်အတွက် လိုအပ်သော အဓိကအရာ (၂) ခုကို ရေးပါ။
+အဖြေမှန်: နေရောင်ခြည် + ရေ | sunlight + water
+
+၃။ သင်ယူခဲ့သော သင်ခန်းစာမှ အရေးကြီးဆုံး အချက် (၁) ချက်ကို ကိုယ်ပိုင်စကားဖြင့် အတိုချုံးရှင်းပြပါ။
+စံပြအဖြေ: ကျောင်းသား၏ ကိုယ်ပိုင်နားလည်မှုအပေါ်မူတည်၍ ဆရာမှ စစ်ဆေးအမှတ်ပေးမည်`;
 
 export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, onRefresh }) => {
   const isInstructor = currentUser.role === 'admin' || currentUser.role === 'co_admin';
@@ -1809,35 +1847,53 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({ course, currentUser, o
                       className={`px-3.5 py-3 rounded-xl border flex items-center justify-between gap-3 ${
                         displayPassed
                           ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/60'
-                          : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/60'
+                          : myPendingReviewCount > 0
+                          ? 'bg-amber-50/75 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/60'
+                          : 'bg-rose-50/60 dark:bg-rose-950/25 border-rose-200/80 dark:border-rose-800/60'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div
                           className={`w-10 h-10 rounded-xl flex items-center justify-center font-mono font-bold text-xs text-white shrink-0 tabular-nums ${
-                            displayPassed ? 'bg-emerald-600' : 'bg-amber-600'
+                            displayPassed
+                              ? 'bg-emerald-600'
+                              : myPendingReviewCount > 0
+                              ? 'bg-amber-500'
+                              : 'bg-rose-600'
                           }`}
                         >
-                          {displayScore}%
+                          {myPendingReviewCount > 0 && !displayPassed ? (
+                            <Clock className="w-4 h-4" />
+                          ) : (
+                            `${displayScore}%`
+                          )}
                         </div>
                         <div className="min-w-0">
                           <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums flex items-center gap-2 flex-wrap">
                             <span>
-                              ရမှတ် {correctCount} / {cleanQuestions.length} မှတ်
+                              {myPendingReviewCount > 0 && !displayPassed
+                                ? `စစ်ပြီး ${correctCount} / ${cleanQuestions.length} မှတ်`
+                                : `ရမှတ် ${correctCount} / ${cleanQuestions.length} မှတ်`}
                             </span>
                             <span
                               className={`text-[11px] font-semibold ${
                                 displayPassed
                                   ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-amber-700 dark:text-amber-400'
+                                  : myPendingReviewCount > 0
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-rose-700 dark:text-rose-400'
                               }`}
                             >
-                              {displayPassed ? '· Passed' : '· Not Passed'}
+                              {displayPassed
+                                ? '· Passed'
+                                : myPendingReviewCount > 0
+                                ? '· စစ်ဆေးနေဆဲ (Pending Review)'
+                                : '· Not Passed'}
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                             {myPendingReviewCount > 0
-                              ? `⏳ အတိုဖြေ (${myPendingReviewCount}) ပုဒ် ဆရာစစ်ဆေးရန် ကျန်ရှိနေပါသည်`
+                              ? `အတိုဖြေ (${myPendingReviewCount}) ပုဒ် ဆရာစစ်ဆေးရန် ကျန်ရှိနေပါသည်`
                               : myLatestSub.autoSubmittedOnTimeout
                               ? 'အချိန်ပြည့်၍ အလိုအလျောက်ပိတ်ပြီး'
                               : 'ဖြေဆိုပြီး'}{' '}
@@ -2377,6 +2433,15 @@ const TakeQuizModal: React.FC<{
     );
   }, [rawQuestions, quiz.shuffleQuestions, quiz.id, currentUser.id, session.startedAtMs]);
 
+  const hasShortQuestions = useMemo(
+    () => questions.some((q) => isShortAnswerQuestion(q)),
+    [questions]
+  );
+
+  // Google-Forms-style full scrollable paper by default for Short Question exams, with 1-click Focus toggle
+  const [examLayoutMode, setExamLayoutMode] = useState<'sheet' | 'single'>(() =>
+    rawQuestions.some((q) => isShortAnswerQuestion(q)) ? 'sheet' : 'single'
+  );
   const [currentIdx, setCurrentIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<string, number>>(
     () => session.draftAnswers || {}
@@ -2386,8 +2451,10 @@ const TakeQuizModal: React.FC<{
   );
   const answersRef = useRef<Record<string, number>>(session.draftAnswers || {});
   const textAnswersRef = useRef<Record<string, string>>(session.draftTextAnswers || {});
+  const sheetScrollRef = useRef<HTMLDivElement | null>(null);
   const hasSubmittedRef = useRef(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [draftSavedAtLabel, setDraftSavedAtLabel] = useState<string | null>(null);
 
   const totalDurationSeconds = Math.max(60, (session.durationMinutes || quiz.durationMinutes || 20) * 60);
   const [secondsLeft, setSecondsLeft] = useState(() =>
@@ -2403,20 +2470,46 @@ const TakeQuizModal: React.FC<{
   const [autoLockedSubmission, setAutoLockedSubmission] = useState<QuizSubmission | null>(null);
   const [showConfirmUnanswered, setShowConfirmUnanswered] = useState(false);
 
-  // Sync draft answers (both MCQ & Short Answer) to student session
+  // Debounced sync of draft answers (both MCQ & Short Answer) to student session for smooth Myanmar typing
   useEffect(() => {
     answersRef.current = answers;
     textAnswersRef.current = textAnswers;
-    if (!hasSubmittedRef.current && !isTimeExpiredLocked) {
+    if (hasSubmittedRef.current || isTimeExpiredLocked) return;
+
+    const timer = window.setTimeout(() => {
+      if (hasSubmittedRef.current || isTimeExpiredLocked) return;
       ClassroomDB.updateStudentExamSessionDraft(
         quiz.id,
         currentUser.id,
-        answers,
+        answersRef.current,
         fiveMinWarningTriggered,
-        textAnswers
+        textAnswersRef.current
       );
-    }
+      const hasAny =
+        Object.keys(answersRef.current).length > 0 ||
+        Object.values(textAnswersRef.current).some((v) => v.trim().length > 0);
+      if (hasAny) {
+        setDraftSavedAtLabel('မူကြမ်း သိမ်းပြီး');
+      }
+    }, 320);
+
+    return () => window.clearTimeout(timer);
   }, [answers, textAnswers, fiveMinWarningTriggered, quiz.id, currentUser.id, isTimeExpiredLocked]);
+
+  // Flush draft immediately when closing/unmounting so zero keystrokes are ever lost
+  useEffect(() => {
+    return () => {
+      if (!hasSubmittedRef.current && !isTimeExpiredLocked) {
+        ClassroomDB.updateStudentExamSessionDraft(
+          quiz.id,
+          currentUser.id,
+          answersRef.current,
+          fiveMinWarningTriggered,
+          textAnswersRef.current
+        );
+      }
+    };
+  }, [quiz.id, currentUser.id, fiveMinWarningTriggered, isTimeExpiredLocked]);
 
   const executeSubmit = async (isTimeoutAutoClose: boolean) => {
     if (hasSubmittedRef.current) return;
@@ -2660,30 +2753,76 @@ const TakeQuizModal: React.FC<{
           </div>
         )}
 
-        {/* Question Number Pills */}
+        {/* Question Number Pills + Sheet / Focus Layout Switcher */}
         {!isTimeExpiredLocked && (
-          <div className="px-4 sm:px-6 py-2.5 bg-slate-100/70 dark:bg-slate-900 border-b border-slate-200/70 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto shrink-0">
-            {questions.map((q, idx) => {
-              const isAnswered = isQuestionAnswered(q);
-              const isCurrent = idx === currentIdx;
-              return (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => setCurrentIdx(idx)}
-                  title={isShortAnswerQuestion(q) ? `မေးခွန်း ${idx + 1} (အတိုဖြေ)` : `မေးခွန်း ${idx + 1}`}
-                  className={`w-7 h-7 rounded-lg font-mono text-xs font-extrabold shrink-0 transition-all cursor-pointer ${
-                    isCurrent
-                      ? 'bg-indigo-600 text-white ring-2 ring-indigo-400 scale-105'
-                      : isAnswered
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700'
-                  }`}
-                >
-                  {idx + 1}
-                </button>
-              );
-            })}
+          <div className="px-4 sm:px-6 py-2.5 bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2.5 shrink-0">
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto min-w-0 flex-1">
+              {questions.map((q, idx) => {
+                const isAnswered = isQuestionAnswered(q);
+                const isCurrent = idx === currentIdx;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => {
+                      setCurrentIdx(idx);
+                      if (examLayoutMode === 'sheet') {
+                        const target = document.getElementById(`take-exam-q-${idx}`);
+                        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }
+                    }}
+                    title={
+                      isShortAnswerQuestion(q)
+                        ? `မေးခွန်း ${idx + 1} (အတိုဖြေ)`
+                        : `မေးခွန်း ${idx + 1}`
+                    }
+                    className={`w-7 h-7 rounded-lg font-mono text-xs font-extrabold shrink-0 transition-all cursor-pointer tabular-nums ${
+                      isCurrent && examLayoutMode === 'single'
+                        ? 'bg-indigo-600 text-white ring-2 ring-indigo-400 scale-105'
+                        : isAnswered
+                        ? 'bg-emerald-600 text-white'
+                        : isCurrent
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700 hover:border-indigo-400'
+                    }`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Layout Mode Switcher: All Questions Sheet vs 1-by-1 Focus */}
+            <div className="inline-flex items-center p-0.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0">
+              <button
+                type="button"
+                onClick={() => setExamLayoutMode('sheet')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                  examLayoutMode === 'sheet'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+                title="မေးခွန်းအားလုံးကို စာရွက်တစ်ပြိုင်နက် Scroll ဆွဲဖြေရန် (Google Forms ပုံစံ)"
+              >
+                <ScrollText className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">စာရွက်တစ်ပြိုင်နက်</span>
+                <span className="sm:hidden">All</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setExamLayoutMode('single')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                  examLayoutMode === 'single'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+                title="မေးခွန်းတစ်ပုဒ်ချင်းစီ အာရုံစိုက်ဖြေရန်"
+              >
+                <LayoutList className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">တစ်ပုဒ်ချင်း</span>
+                <span className="sm:hidden">1x1</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -2753,121 +2892,199 @@ const TakeQuizModal: React.FC<{
           </div>
         ) : (
           <>
-            {/* Question Body */}
-            <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-block text-[11px] font-mono font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                    မေးခွန်း အမှတ်စဉ် ({currentIdx + 1} / {questions.length})
-                  </span>
-                  {isShortAnswerQuestion(currentQ) && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
-                      <PenLine className="w-3 h-3" />
-                      <span>အတိုဖြေမေးခွန်း (Short Question)</span>
-                    </span>
-                  )}
-                </div>
-                <div className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white leading-relaxed whitespace-pre-line">
-                  {currentQ.question}
-                </div>
-              </div>
+            {/* Question Body: Google-Forms-Style Scrollable Sheet OR 1-by-1 Focus View */}
+            <div
+              ref={sheetScrollRef}
+              className={`p-4 sm:p-6 overflow-y-auto flex-1 ${
+                examLayoutMode === 'sheet'
+                  ? 'bg-slate-50/70 dark:bg-slate-950/35 space-y-4'
+                  : 'space-y-4'
+              }`}
+            >
+              {(() => {
+                const itemsToRender =
+                  examLayoutMode === 'sheet'
+                    ? questions.map((q, idx) => ({ q, idx }))
+                    : [{ q: currentQ, idx: currentIdx }];
 
-              {isShortAnswerQuestion(currentQ) ? (
-                <div className="space-y-2.5 pt-1">
-                  <div className="rounded-2xl border-2 border-slate-200 dark:border-slate-700 focus-within:border-emerald-500 dark:focus-within:border-emerald-400 bg-white dark:bg-slate-800/80 transition-colors overflow-hidden">
-                    <textarea
-                      rows={4}
-                      disabled={isTimeExpiredLocked}
-                      value={textAnswers[currentQ.id] || ''}
-                      onChange={(e) => {
-                        if (isTimeExpiredLocked) return;
-                        const val = e.target.value;
-                        setTextAnswers((prev) => ({
-                          ...prev,
-                          [currentQ.id]: val,
-                        }));
-                      }}
-                      placeholder="သင်၏ အဖြေကို ဤနေရာတွင် ရှင်းလင်းစွာ ရေးသားဖြေဆိုပါ..."
-                      className="w-full p-4 bg-transparent text-sm text-slate-900 dark:text-white leading-relaxed focus:outline-none resize-y min-h-[120px]"
-                    />
-                    <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900/70 border-t border-slate-200/80 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span>
-                        {getShortAnswerMatchMode(currentQ) === 'manual_only'
-                          ? 'ဤမေးခွန်းကို အဖြေလွှာအပ်ပြီးနောက် ဆရာမှ ဖတ်ရှုစစ်ဆေး အမှတ်ပေးပါမည်။'
-                          : 'အဖြေမှန်စာရင်းနှင့် အလိုအလျောက် တိုက်ဆိုင်စစ်ဆေးပေးပါမည်။'}
-                      </span>
-                      <span className="font-mono tabular-nums font-bold">
-                        {(textAnswers[currentQ.id] || '').trim().length} စာလုံး
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2.5 pt-1">
-                  {(() => {
-                    const baseOptionEntries = currentQ.options.map((optText, origIdx) => ({
-                      text: optText,
-                      originalIdx: origIdx,
-                    }));
-                    const displayOptions = quiz.shuffleOptions
-                      ? seededShuffleArray(
-                          baseOptionEntries,
-                          `oshuffle|${quiz.id}|${currentUser.id}|${session.startedAtMs}|${currentQ.id}`
-                        )
-                      : baseOptionEntries;
+                return itemsToRender.map(({ q: itemQ, idx: itemIdx }) => {
+                  const isShort = isShortAnswerQuestion(itemQ);
+                  const answered = isQuestionAnswered(itemQ);
+                  const shortTextVal = textAnswers[itemQ.id] || '';
+                  const charCount = shortTextVal.trim().length;
 
-                    return displayOptions.map((entry, displayIdx) => {
-                      const isSelected = answers[currentQ.id] === entry.originalIdx;
-                      return (
-                        <button
-                          key={entry.originalIdx}
-                          type="button"
-                          disabled={isTimeExpiredLocked}
-                          onClick={() => {
-                            if (isTimeExpiredLocked) return;
-                            setAnswers((prev) => ({
-                              ...prev,
-                              [currentQ.id]: entry.originalIdx,
+                  const contentBlock = (
+                    <div className="space-y-3.5">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-extrabold uppercase tracking-wider tabular-nums">
+                              မေးခွန်း {itemIdx + 1} / {questions.length}
+                            </span>
+                            {isShort && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
+                                <PenLine className="w-3 h-3" />
+                                <span>အတိုဖြေမေးခွန်း (Short Question)</span>
+                              </span>
+                            )}
+                          </div>
+                          {examLayoutMode === 'sheet' && (
+                            <span
+                              className={`text-[11px] font-bold inline-flex items-center gap-1 ${
+                                answered
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-400 dark:text-slate-500'
+                              }`}
+                            >
+                              {answered ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>ဖြေဆိုပြီး</span>
+                                </>
+                              ) : (
+                                <span>မဖြေရသေး</span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-relaxed whitespace-pre-line">
+                          {itemQ.question}
+                        </div>
+                      </div>
+
+                      {isShort ? (
+                        <div className="space-y-2 pt-0.5">
+                          <div className="rounded-2xl border border-slate-300 dark:border-slate-700 focus-within:border-emerald-500 dark:focus-within:border-emerald-400 focus-within:ring-2 focus-within:ring-emerald-500/15 bg-white dark:bg-slate-900/90 transition-all overflow-hidden">
+                            <textarea
+                              rows={examLayoutMode === 'sheet' ? 3 : 4}
+                              disabled={isTimeExpiredLocked}
+                              value={shortTextVal}
+                              onFocus={() => setCurrentIdx(itemIdx)}
+                              onChange={(e) => {
+                                if (isTimeExpiredLocked) return;
+                                const val = e.target.value;
+                                setTextAnswers((prev) => ({
+                                  ...prev,
+                                  [itemQ.id]: val,
+                                }));
+                              }}
+                              placeholder="သင်၏ အဖြေကို ဤနေရာတွင် ရှင်းလင်းစွာ ရေးသားဖြေဆိုပါ..."
+                              className="w-full p-3.5 sm:p-4 bg-transparent text-sm text-slate-900 dark:text-white leading-relaxed focus:outline-none resize-y min-h-[92px]"
+                            />
+                            <div className="px-3.5 py-2 bg-slate-50/90 dark:bg-slate-800/70 border-t border-slate-200/80 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span>
+                                {getShortAnswerMatchMode(itemQ) === 'manual_only'
+                                  ? 'အဖြေလွှာအပ်ပြီးနောက် ဆရာမှ ဖတ်ရှုစစ်ဆေး အမှတ်ပေးပါမည်။'
+                                  : 'အဖြေမှန်စာရင်းနှင့် အလိုအလျောက် တိုက်ဆိုင်စစ်ဆေးပေးပါမည်။'}
+                              </span>
+                              <span className="font-mono tabular-nums font-bold">
+                                {charCount} စာလုံး
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-2 pt-0.5">
+                          {(() => {
+                            const baseOptionEntries = itemQ.options.map((optText, origIdx) => ({
+                              text: optText,
+                              originalIdx: origIdx,
                             }));
-                          }}
-                          className={`w-full p-3.5 sm:p-4 rounded-2xl border-2 text-left transition-all cursor-pointer flex items-start gap-3 ${
-                            isSelected
-                              ? 'bg-indigo-50 dark:bg-indigo-950/70 border-indigo-600 dark:border-indigo-400 text-indigo-950 dark:text-white shadow-xs'
-                              : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700/80 hover:border-indigo-300 text-slate-800 dark:text-slate-200'
-                          }`}
-                        >
-                          <span
-                            className={`w-7 h-7 rounded-xl font-mono text-xs font-extrabold flex items-center justify-center shrink-0 ${
-                              isSelected
-                                ? 'bg-indigo-600 text-white'
-                                : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-                            }`}
-                          >
-                            {OPTION_LABELS[displayIdx] || displayIdx + 1}
-                          </span>
-                          <span className="text-xs sm:text-sm font-semibold leading-relaxed pt-0.5 break-words flex-1">
-                            {entry.text}
-                          </span>
-                        </button>
-                      );
-                    });
-                  })()}
-                </div>
-              )}
+                            const displayOptions = quiz.shuffleOptions
+                              ? seededShuffleArray(
+                                  baseOptionEntries,
+                                  `oshuffle|${quiz.id}|${currentUser.id}|${session.startedAtMs}|${itemQ.id}`
+                                )
+                              : baseOptionEntries;
+
+                            return displayOptions.map((entry, displayIdx) => {
+                              const isSelected = answers[itemQ.id] === entry.originalIdx;
+                              return (
+                                <button
+                                  key={entry.originalIdx}
+                                  type="button"
+                                  disabled={isTimeExpiredLocked}
+                                  onClick={() => {
+                                    if (isTimeExpiredLocked) return;
+                                    setCurrentIdx(itemIdx);
+                                    setAnswers((prev) => ({
+                                      ...prev,
+                                      [itemQ.id]: entry.originalIdx,
+                                    }));
+                                  }}
+                                  className={`w-full p-3.5 rounded-2xl border-2 text-left transition-all cursor-pointer flex items-start gap-3 ${
+                                    isSelected
+                                      ? 'bg-indigo-50 dark:bg-indigo-950/70 border-indigo-600 dark:border-indigo-400 text-indigo-950 dark:text-white shadow-xs'
+                                      : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700/80 hover:border-indigo-300 text-slate-800 dark:text-slate-200'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-7 h-7 rounded-xl font-mono text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                                      isSelected
+                                        ? 'bg-indigo-600 text-white'
+                                        : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {OPTION_LABELS[displayIdx] || displayIdx + 1}
+                                  </span>
+                                  <span className="text-xs sm:text-sm font-semibold leading-relaxed pt-0.5 break-words flex-1">
+                                    {entry.text}
+                                  </span>
+                                </button>
+                              );
+                            });
+                          })()}
+                        </div>
+                      )}
+                    </div>
+                  );
+
+                  if (examLayoutMode === 'sheet') {
+                    return (
+                      <div
+                        key={itemQ.id}
+                        id={`take-exam-q-${itemIdx}`}
+                        className={`p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border transition-colors scroll-mt-4 ${
+                          answered
+                            ? 'border-emerald-200/90 dark:border-emerald-800/70 shadow-xs'
+                            : 'border-slate-200/90 dark:border-slate-800'
+                        }`}
+                      >
+                        {contentBlock}
+                      </div>
+                    );
+                  }
+
+                  return <React.Fragment key={itemQ.id}>{contentBlock}</React.Fragment>;
+                });
+              })()}
 
               {showConfirmUnanswered && (
                 <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-xs text-amber-900 dark:text-amber-200 space-y-2">
                   <div className="font-extrabold">
-                    ⚠️ မေးခွန်း ({questions.length - answeredCount}) ပုဒ် ဖြေဆိုရန် ကျန်နေပါသေးသည်!
+                    မေးခွန်း ({questions.length - answeredCount}) ပုဒ် ဖြေဆိုရန် ကျန်နေပါသေးသည်!
                   </div>
                   <p>မဖြေရသေးသော မေးခွန်းများအတိုင်း အဖြေလွှာကို ယခု တန်းအပ်လိုပါသလား?</p>
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => setShowConfirmUnanswered(false)}
-                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+                      onClick={() => {
+                        setShowConfirmUnanswered(false);
+                        const firstUnansweredIdx = questions.findIndex(
+                          (q) => !isQuestionAnswered(q)
+                        );
+                        if (firstUnansweredIdx >= 0) {
+                          setCurrentIdx(firstUnansweredIdx);
+                          if (examLayoutMode === 'sheet') {
+                            document
+                              .getElementById(`take-exam-q-${firstUnansweredIdx}`)
+                              ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          }
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold cursor-pointer border border-amber-300/70 dark:border-amber-800"
                     >
-                      ပြန်စစ်မည်
+                      မဖြေရသေးသည့်ပုဒ်သို့ သွားမည်
                     </button>
                     <button
                       type="button"
@@ -2886,18 +3103,51 @@ const TakeQuizModal: React.FC<{
 
             {/* Exam Footer Navigation */}
             <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 flex items-center justify-between gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={currentIdx === 0 || isSubmitting}
-                onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-                className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                <span>ရှေ့တစ်ပုဒ်</span>
-              </button>
+              {examLayoutMode === 'single' ? (
+                <button
+                  type="button"
+                  disabled={currentIdx === 0 || isSubmitting}
+                  onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+                  className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>ရှေ့တစ်ပုဒ်</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
+                  <span className="font-mono font-bold tabular-nums">
+                    {answeredCount}/{questions.length} ဖြေပြီး
+                  </span>
+                  {draftSavedAtLabel && (
+                    <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{draftSavedAtLabel}</span>
+                    </span>
+                  )}
+                  {hasShortQuestions && answeredCount < questions.length && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextUnanswered = questions.findIndex(
+                          (q) => !isQuestionAnswered(q)
+                        );
+                        if (nextUnanswered >= 0) {
+                          setCurrentIdx(nextUnanswered);
+                          document
+                            .getElementById(`take-exam-q-${nextUnanswered}`)
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }
+                      }}
+                      className="hidden md:inline-flex px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 cursor-pointer"
+                    >
+                      မဖြေရသေးသည့်ပုဒ်သို့ →
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center gap-2">
-                {currentIdx < questions.length - 1 ? (
+                {examLayoutMode === 'single' && currentIdx < questions.length - 1 ? (
                   <button
                     type="button"
                     disabled={isSubmitting}
@@ -2919,7 +3169,7 @@ const TakeQuizModal: React.FC<{
                       void executeSubmit(false);
                     }
                   }}
-                  className="px-4 sm:px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="px-4 sm:px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
                 >
                   {isSubmitting ? (
                     <>
@@ -3285,10 +3535,14 @@ const QuizAnswerReviewModal: React.FC<{
                 className={`shrink-0 px-2 py-0.5 rounded-full font-mono text-[11px] font-extrabold tabular-nums ${
                   stats.passed
                     ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300/70 dark:border-emerald-700/70'
+                    : stats.pendingManualReview > 0
+                    ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-700/70'
                     : 'bg-rose-100 dark:bg-rose-950/80 text-rose-700 dark:text-rose-300 border border-rose-300/70 dark:border-rose-700/70'
                 }`}
               >
-                {stats.correct}/{questions.length}
+                {stats.pendingManualReview > 0 && !stats.passed
+                  ? `စစ်ဆေးနေဆဲ`
+                  : `${stats.correct}/${questions.length}`}
               </span>
             )}
           </div>
@@ -3443,34 +3697,56 @@ const QuizAnswerReviewModal: React.FC<{
             className={`hidden md:flex px-4 sm:px-6 py-4 border-b flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0 ${
               stats.passed
                 ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60'
+                : stats.pendingManualReview > 0
+                ? 'bg-amber-50/90 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/60'
                 : 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/60'
             }`}
           >
             <div className="flex items-center gap-3.5">
               <div
                 className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center text-white font-mono shadow-sm shrink-0 ${
-                  stats.passed ? 'bg-emerald-600' : 'bg-rose-600'
+                  stats.passed
+                    ? 'bg-emerald-600'
+                    : stats.pendingManualReview > 0
+                    ? 'bg-amber-500'
+                    : 'bg-rose-600'
                 }`}
               >
-                <span className="text-base sm:text-lg font-black leading-none">
+                <span className="text-base sm:text-lg font-black leading-none tabular-nums">
                   {stats.correct}/{questions.length}
                 </span>
-                <span className="text-[10px] font-extrabold mt-0.5">{stats.score}%</span>
+                <span className="text-[10px] font-extrabold mt-0.5 tabular-nums">
+                  {stats.pendingManualReview > 0 && !stats.passed ? 'စစ်နေဆဲ' : `${stats.score}%`}
+                </span>
               </div>
               <div className="space-y-1.5 text-xs">
                 <div className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
                   <span>{liveSubmission.studentName}</span>
-                  <span className="px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white font-mono text-xs sm:text-sm font-black">
-                    ရမှတ်: {stats.correct} / {questions.length} မှတ် ({stats.score}%)
+                  <span
+                    className={`px-2.5 py-0.5 rounded-lg text-white font-mono text-xs sm:text-sm font-black tabular-nums ${
+                      stats.pendingManualReview > 0 && !stats.passed
+                        ? 'bg-amber-600'
+                        : 'bg-emerald-600'
+                    }`}
+                  >
+                    {stats.pendingManualReview > 0 && !stats.passed
+                      ? `စစ်ပြီး: ${stats.correct} / ${questions.length} မှတ်`
+                      : `ရမှတ်: ${stats.correct} / ${questions.length} မှတ် (${stats.score}%)`}
                   </span>
                   <span
                     className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${
                       stats.passed
                         ? 'bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200 border border-emerald-400'
+                        : stats.pendingManualReview > 0
+                        ? 'bg-amber-100 dark:bg-amber-900 text-amber-900 dark:text-amber-200 border border-amber-400'
                         : 'bg-rose-100 dark:bg-rose-900 text-rose-800 dark:text-rose-200 border border-rose-400'
                     }`}
                   >
-                    {stats.passed ? '✓ အောင်မြင်သည် (PASSED)' : '✗ မအောင်မြင်သေးပါ (FAILED)'}
+                    {stats.passed
+                      ? '✓ အောင်မြင်သည် (PASSED)'
+                      : stats.pendingManualReview > 0
+                      ? 'ဆရာစစ်ဆေးနေဆဲ (Pending Review)'
+                      : '✗ မအောင်မြင်သေးပါ (FAILED)'}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-600 dark:text-slate-300 font-mono">
@@ -3566,6 +3842,8 @@ const QuizAnswerReviewModal: React.FC<{
                 className={`p-3.5 rounded-2xl border space-y-3 min-w-0 ${
                   stats.passed
                     ? 'bg-emerald-50/85 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/70'
+                    : stats.pendingManualReview > 0
+                    ? 'bg-amber-50/85 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70'
                     : 'bg-rose-50/85 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/70'
                 }`}
               >
@@ -3590,14 +3868,18 @@ const QuizAnswerReviewModal: React.FC<{
                 <div className="flex items-center gap-3 min-w-0">
                   <div
                     className={`w-14 h-14 rounded-2xl flex flex-col items-center justify-center text-white font-mono shadow-xs shrink-0 ${
-                      stats.passed ? 'bg-emerald-600' : 'bg-rose-600'
+                      stats.passed
+                        ? 'bg-emerald-600'
+                        : stats.pendingManualReview > 0
+                        ? 'bg-amber-500'
+                        : 'bg-rose-600'
                     }`}
                   >
                     <span className="text-sm font-black leading-none tabular-nums">
                       {stats.correct}/{questions.length}
                     </span>
                     <span className="text-[10px] font-extrabold mt-0.5 tabular-nums">
-                      {stats.score}%
+                      {stats.pendingManualReview > 0 && !stats.passed ? 'စစ်နေဆဲ' : `${stats.score}%`}
                     </span>
                   </div>
                   <div className="min-w-0 flex-1 space-y-1.5">
@@ -3606,10 +3888,16 @@ const QuizAnswerReviewModal: React.FC<{
                         className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
                           stats.passed
                             ? 'bg-emerald-100 dark:bg-emerald-900/80 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700'
+                            : stats.pendingManualReview > 0
+                            ? 'bg-amber-100 dark:bg-amber-900/80 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700'
                             : 'bg-rose-100 dark:bg-rose-900/80 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-700'
                         }`}
                       >
-                        {stats.passed ? '✓ PASSED' : '✗ FAILED'}
+                        {stats.passed
+                          ? '✓ PASSED'
+                          : stats.pendingManualReview > 0
+                          ? 'Pending Review'
+                          : '✗ FAILED'}
                       </span>
                       <span className="text-[11px] font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums">
                         အောင်မှတ် {quiz.passingScore}%
@@ -4230,7 +4518,6 @@ const TeacherQuizScoreboardModal: React.FC<{
   onInspectStudentSubmission,
   onDataChanged,
 }) => {
-  const [analyticsTab, setAnalyticsTab] = useState<'summary' | 'questions' | 'individual'>('summary');
   const [search, setSearch] = useState('');
   const [tabFilter, setTabFilter] = useState<
     'all' | 'submitted' | 'pending' | 'passed' | 'failed' | 'needs_review'
@@ -4238,10 +4525,36 @@ const TeacherQuizScoreboardModal: React.FC<{
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [localTick, setLocalTick] = useState(0);
 
-  const cleanQuestions = useMemo(
-    () => (quiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__'),
-    [quiz.questions]
+  // Always read the latest persisted quiz so "+ Add to Answer Key" in Grading Studio updates scores live
+  const liveQuiz = useMemo(
+    () => ClassroomDB.getQuizzes(course.id).find((q) => q.id === quiz.id) || quiz,
+    [course.id, quiz, localTick]
   );
+
+  const cleanQuestions = useMemo(
+    () => (liveQuiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__'),
+    [liveQuiz.questions]
+  );
+
+  const [analyticsTab, setAnalyticsTab] = useState<
+    'summary' | 'grade_short' | 'questions' | 'individual'
+  >(() => {
+    const initialQs = (quiz.questions || []).filter((q) => q && q.id !== '__quiz_meta__');
+    const hasShort = initialQs.some((q) => isShortAnswerQuestion(q));
+    if (!hasShort) return 'summary';
+    const initialSubs = ClassroomDB.getAllQuizSubmissionsForQuiz(quiz.id);
+    const hasPending = initialSubs.some((sub) => {
+      const ev = evaluateQuizSubmission({
+        questions: initialQs,
+        answers: sub.answers,
+        textAnswers: sub.textAnswers,
+        manualGrades: sub.manualGrades,
+        passingScore: quiz.passingScore,
+      });
+      return ev.pendingManualReviewCount > 0;
+    });
+    return hasPending ? 'grade_short' : 'summary';
+  });
 
   // Pull fresh submissions when teacher opens scoreboard & listen for live student submissions
   useEffect(() => {
@@ -4379,6 +4692,20 @@ const TeacherQuizScoreboardModal: React.FC<{
   );
 
   const handleExportCSV = () => {
+    const escapeCsvCell = (raw: string | number): string => {
+      const str = String(raw ?? '');
+      // Neutralize spreadsheet formula injection (=, +, -, @) while preserving numbers/dashes
+      const safe =
+        /^[=+@]/.test(str) || (/^-/.test(str) && str.length > 1 && !/^-\d/.test(str))
+          ? `'${str}`
+          : str;
+      return `"${safe.replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`;
+    };
+
+    const shortQuestionEntries = cleanQuestions
+      .map((q, idx) => ({ q, idx }))
+      .filter(({ q }) => isShortAnswerQuestion(q));
+
     const headers = [
       'No',
       'Student Name',
@@ -4386,21 +4713,70 @@ const TeacherQuizScoreboardModal: React.FC<{
       'Status',
       'Score (%)',
       `Correct (/${cleanQuestions.length})`,
-      'Pass/Fail',
+      'Result',
       ...(hasShortQuestions ? ['Pending Manual Review'] : []),
       'Submitted At',
-    ];
-    const csvRows = rows.map((r, idx) => [
-      idx + 1,
-      `"${r.name.replace(/"/g, '""')}"`,
-      `"${r.username}"`,
-      r.submission ? 'Submitted' : 'Not Submitted',
-      r.submission ? `${r.score}%` : '-',
-      r.submission ? `${r.correctCount}/${cleanQuestions.length}` : '-',
-      r.submission ? (r.passed ? 'PASS' : 'FAIL') : '-',
-      ...(hasShortQuestions ? [r.submission ? `${r.pendingManualReviewCount}` : '-'] : []),
-      r.submission ? `"${r.submission.submittedAt}"` : '-',
-    ]);
+      ...shortQuestionEntries.flatMap(({ q, idx }) => {
+        const snippet = q.question.replace(/\s+/g, ' ').trim().slice(0, 40);
+        return [`Q${idx + 1}: ${snippet}`, `Q${idx + 1} Grade`];
+      }),
+    ].map((h) => escapeCsvCell(h));
+
+    const csvRows = rows.map((r, idx) => {
+      const evalSummary =
+        r.submission && cleanQuestions.length > 0
+          ? evaluateQuizSubmission({
+              questions: cleanQuestions,
+              answers: r.submission.answers,
+              textAnswers: r.submission.textAnswers,
+              manualGrades: r.submission.manualGrades,
+              passingScore: liveQuiz.passingScore,
+            })
+          : undefined;
+
+      const statusLabel = r.submission
+        ? r.passed
+          ? 'PASS'
+          : r.pendingManualReviewCount > 0
+          ? 'PENDING REVIEW'
+          : 'FAIL'
+        : '-';
+
+      const shortAnswerCols = shortQuestionEntries.flatMap(({ q, idx: qIdx }) => {
+        if (!r.submission) return [escapeCsvCell('-'), escapeCsvCell('-')];
+        const written = getStudentTextAnswerForQuestion(r.submission.textAnswers, q, qIdx).trim();
+        const perQ = evalSummary?.perQuestion[qIdx];
+        const gradeLabel = !perQ || !perQ.isAnswered
+          ? 'မဖြေ'
+          : perQ.isPendingManualReview
+          ? 'စစ်ရန်ကျန်'
+          : perQ.isCorrect
+          ? 'မှန် (+1)'
+          : 'မှား (0)';
+        return [escapeCsvCell(written || '—'), escapeCsvCell(gradeLabel)];
+      });
+
+      return [
+        idx + 1,
+        escapeCsvCell(r.name),
+        escapeCsvCell(r.username),
+        escapeCsvCell(r.submission ? 'Submitted' : 'Not Submitted'),
+        escapeCsvCell(
+          r.submission
+            ? r.pendingManualReviewCount > 0 && !r.passed
+              ? `${r.score}% (Pending)`
+              : `${r.score}%`
+            : '-'
+        ),
+        escapeCsvCell(r.submission ? `${r.correctCount}/${cleanQuestions.length}` : '-'),
+        escapeCsvCell(statusLabel),
+        ...(hasShortQuestions
+          ? [escapeCsvCell(r.submission ? `${r.pendingManualReviewCount}` : '-')]
+          : []),
+        escapeCsvCell(r.submission ? r.submission.submittedAt : '-'),
+        ...shortAnswerCols,
+      ];
+    });
 
     const csvContent =
       '\uFEFF' + [headers.join(','), ...csvRows.map((row) => row.join(','))].join('\n');
@@ -4408,7 +4784,7 @@ const TeacherQuizScoreboardModal: React.FC<{
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${course.code}_${quiz.title.slice(0, 25)}_Scores.csv`;
+    a.download = `${course.code}_${liveQuiz.title.slice(0, 25)}_Scores.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -4469,7 +4845,7 @@ const TeacherQuizScoreboardModal: React.FC<{
           </div>
         </div>
 
-        {/* Google Forms-Style 3-Tab Switcher */}
+        {/* Scoreboard Tab Switcher (Includes By-Question Batch Grading Studio for Short Questions) */}
         <div className="no-scrollbar px-4 sm:px-6 pt-2 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto shrink-0">
           <button
             type="button"
@@ -4483,6 +4859,25 @@ const TeacherQuizScoreboardModal: React.FC<{
             <BarChart3 className="w-4 h-4" />
             <span>ခြုံငုံသုံးသပ်ချက် (Summary)</span>
           </button>
+          {hasShortQuestions && (
+            <button
+              type="button"
+              onClick={() => setAnalyticsTab('grade_short')}
+              className={`px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                analyticsTab === 'grade_short'
+                  ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
+                  : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <PenLine className="w-4 h-4" />
+              <span>အတိုဖြေစစ်ဆေးရန် (Grade Short)</span>
+              {needsReviewCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-500 text-white font-mono text-[10px] font-extrabold tabular-nums">
+                  {needsReviewCount}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setAnalyticsTab('questions')}
@@ -4513,10 +4908,26 @@ const TeacherQuizScoreboardModal: React.FC<{
         {analyticsTab === 'summary' && (
           <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-50/50 dark:bg-slate-950/30">
             <ExamSummaryTab
-              quiz={quiz}
+              quiz={liveQuiz}
               cleanQuestions={cleanQuestions}
               submissions={submissions}
               enrolledStudents={enrolledStudents}
+            />
+          </div>
+        )}
+
+        {/* Tab 1b: By-Question Batch Grading Studio (Short Questions) */}
+        {analyticsTab === 'grade_short' && hasShortQuestions && (
+          <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-50/50 dark:bg-slate-950/30">
+            <ShortQuestionGradingStudio
+              quiz={liveQuiz}
+              cleanQuestions={cleanQuestions}
+              submissions={submissions}
+              currentUser={currentUser}
+              onGraded={() => {
+                setLocalTick((t) => t + 1);
+                onDataChanged();
+              }}
             />
           </div>
         )}
@@ -4680,11 +5091,16 @@ const TeacherQuizScoreboardModal: React.FC<{
                               className={`px-3 py-1 rounded-xl font-mono text-xs font-extrabold tabular-nums ${
                                 row.passed
                                   ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
+                                  : row.pendingManualReviewCount > 0
+                                  ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
                                   : 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
                               }`}
                             >
-                              {row.correctCount}/{cleanQuestions.length} မှတ် · ({row.score}%) ·{' '}
-                              {row.passed ? 'PASS' : 'FAIL'}
+                              {row.pendingManualReviewCount > 0 && !row.passed
+                                ? `${row.correctCount}/${cleanQuestions.length} မှတ် · စစ်ဆေးနေဆဲ`
+                                : `${row.correctCount}/${cleanQuestions.length} မှတ် · (${row.score}%) · ${
+                                    row.passed ? 'PASS' : 'FAIL'
+                                  }`}
                             </span>
 
                             <button
@@ -5058,9 +5474,11 @@ const QuizEditorModal: React.FC<{
   const [bulkText, setBulkText] = useState(
     initialRestored?.data.bulkText ?? baselineValues.bulkText
   );
+  const [bulkShortMode, setBulkShortMode] = useState(false);
   const [bankSearch, setBankSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [shortAnswerInputMap, setShortAnswerInputMap] = useState<Record<string, string>>({});
+  const [testAnswerMap, setTestAnswerMap] = useState<Record<string, string>>({});
   const [restoredDraftSavedAt, setRestoredDraftSavedAt] = useState<string | null>(
     initialRestored?.savedAt ?? null
   );
@@ -5197,6 +5615,90 @@ const QuizEditorModal: React.FC<{
     ]);
   };
 
+  const handleAddMultipleShortQuestions = (count: number) => {
+    const base = Date.now();
+    setQuestions((prev) => {
+      const nonEmpty = prev.filter((q) => q.question.trim().length > 0);
+      const startIdx = nonEmpty.length;
+      const added: QuizQuestion[] = Array.from({ length: count }, (_, i) => ({
+        id: `q-short-${base}-${startIdx + i + 1}`,
+        questionType: 'short_answer',
+        question: '',
+        options: [],
+        correctIndex: 0,
+        acceptedAnswers: [],
+        shortAnswerMatchMode: 'exact_flexible',
+        sampleAnswer: '',
+        explanation: '',
+      }));
+      return [...nonEmpty, ...added];
+    });
+  };
+
+  const handleSwitchAllBlankToShort = () => {
+    setQuestions((prev) => {
+      const hasTypedMcq = prev.some(
+        (q) => !isShortAnswerQuestion(q) && q.question.trim().length > 0
+      );
+      if (hasTypedMcq) {
+        return [
+          ...prev,
+          {
+            id: `q-short-${Date.now()}-${prev.length + 1}`,
+            questionType: 'short_answer',
+            question: '',
+            options: [],
+            correctIndex: 0,
+            acceptedAnswers: [],
+            shortAnswerMatchMode: 'exact_flexible',
+            sampleAnswer: '',
+            explanation: '',
+          },
+        ];
+      }
+      return [
+        {
+          id: `q-short-${Date.now()}-1`,
+          questionType: 'short_answer',
+          question: '',
+          options: [],
+          correctIndex: 0,
+          acceptedAnswers: [],
+          shortAnswerMatchMode: 'exact_flexible',
+          sampleAnswer: '',
+          explanation: '',
+        },
+      ];
+    });
+  };
+
+  const handleDuplicateQuestion = (qIdx: number) => {
+    setQuestions((prev) => {
+      const src = prev[qIdx];
+      if (!src) return prev;
+      const cloned: QuizQuestion = {
+        ...src,
+        id: `q-copy-${Date.now()}-${qIdx + 1}`,
+        options: Array.isArray(src.options) ? [...src.options] : [],
+        acceptedAnswers: Array.isArray(src.acceptedAnswers) ? [...src.acceptedAnswers] : undefined,
+      };
+      const next = [...prev];
+      next.splice(qIdx + 1, 0, cloned);
+      return next;
+    });
+  };
+
+  const handleMoveQuestion = (qIdx: number, dir: -1 | 1) => {
+    setQuestions((prev) => {
+      const target = qIdx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [item] = next.splice(qIdx, 1);
+      next.splice(target, 0, item);
+      return next;
+    });
+  };
+
   const handleSwitchQuestionType = (qIdx: number, nextType: 'mcq' | 'short_answer') => {
     setQuestions((prev) =>
       prev.map((q, i) => {
@@ -5237,10 +5739,7 @@ const QuizEditorModal: React.FC<{
   const handleAddAcceptedAnswer = (qIdx: number, qId: string, rawOverride?: string) => {
     const raw = (rawOverride ?? shortAnswerInputMap[qId] ?? '').trim();
     if (!raw) return;
-    const newParts = raw
-      .split(/[|;]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const newParts = splitAcceptedAnswerInput(raw);
     if (newParts.length === 0) return;
 
     setQuestions((prev) =>
@@ -5348,10 +5847,10 @@ const QuizEditorModal: React.FC<{
   };
 
   const handleApplyBulkPaste = () => {
-    const parsed = parseSmartBulkQuestions(bulkText);
+    const parsed = parseSmartBulkQuestions(bulkText, bulkShortMode);
     if (parsed.length === 0) {
       setErrorMsg(
-        'မေးခွန်းပုံစံ ရှာမတွေ့ပါ။ နမူနာပုံစံအတိုင်း မေးခွန်းနှင့် A) B) သို့မဟုတ် က) ခ) ရွေးချယ်စရာ အနည်းဆုံး (၂) ခု (အဖြေမှန်ရှေ့တွင် * ခံ၍) ထည့်သွင်းပေးပါ။'
+        'မေးခွန်းပုံစံ ရှာမတွေ့ပါ။ Multiple Choice အတွက် A) B) / က) ခ) ရွေးချယ်စရာများ သို့မဟုတ် Short Question အတွက် ၁။ / 1. မေးခွန်းစာသားများ ထည့်သွင်းပေးပါ။'
       );
       return;
     }
@@ -5383,12 +5882,7 @@ const QuizEditorModal: React.FC<{
         if (isShortAnswerQuestion(q)) {
           const pendingChip = (shortAnswerInputMap[q.id] || '').trim();
           const baseAccepted = getCleanAcceptedAnswers(q);
-          const extraAccepted = pendingChip
-            ? pendingChip
-                .split(/[|;]+/)
-                .map((item) => item.trim())
-                .filter(Boolean)
-            : [];
+          const extraAccepted = pendingChip ? splitAcceptedAnswerInput(pendingChip) : [];
           const mergedAccepted = [...baseAccepted];
           extraAccepted.forEach((item) => {
             if (!mergedAccepted.some((a) => a.toLowerCase() === item.toLowerCase())) {
@@ -5886,9 +6380,51 @@ const QuizEditorModal: React.FC<{
                     <PenLine className="w-3.5 h-3.5" />
                     <span>+ Short Question (အတိုဖြေ)</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddMultipleShortQuestions(5)}
+                    className="px-2.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold flex items-center gap-1 cursor-pointer"
+                    title="အတိုဖြေမေးခွန်း (၅) ပုဒ် တစ်ခါတည်း ထပ်တိုးမည်"
+                  >
+                    <span>+ အတိုဖြေ (၅) ပုဒ်</span>
+                  </button>
                 </div>
               )}
             </div>
+
+            {/* 1-Click Quick-Start Bar for New Short Question Exams */}
+            {!initialQuiz &&
+              inputTab === 'builder' &&
+              questions.length === 1 &&
+              !questions[0].question.trim() && (
+                <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-800/60 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+                    <PenLine className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span className="font-bold">
+                      Short Question Exam (အတိုဖြေသီးသန့်) ဖန်တီးလိုပါသလား?
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSwitchAllBlankToShort}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer transition-colors"
+                    >
+                      Short Question ဖြင့် စတင်မည်
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkShortMode(true);
+                        setInputTab('bulk');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 text-[11px] font-bold cursor-pointer transition-colors"
+                    >
+                      Smart Paste ဖြင့် အများကြီးသွင်းမည်
+                    </button>
+                  </div>
+                </div>
+              )}
 
             {inputTab === 'bank' ? (
               <div className="p-4 rounded-2xl bg-amber-50/50 dark:bg-slate-800/80 border border-amber-300/70 dark:border-amber-700/60 space-y-3">
@@ -6044,26 +6580,53 @@ const QuizEditorModal: React.FC<{
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-bold text-slate-700 dark:text-slate-200 space-y-1">
                     <div>
-                      💡 မြန်မာစာ (<code className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono">က) ခ) ဂ) ဃ)</code>) သို့မဟုတ် English (<code className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono">A) B) C) D)</code>) ကြိုက်နှစ်သက်ရာ ပုံစံဖြင့် Copy/Paste ချနိုင်ပါသည်။
+                      မြန်မာစာ (<code className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono">က) ခ) ဂ) ဃ)</code>) သို့မဟုတ် English (<code className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono">A) B) C) D)</code>) နှင့် <strong>Short Question</strong> များကို Copy/Paste ချနိုင်ပါသည်။
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      ✨ <strong>Auto Choice Count &amp; Short Question:</strong> Multiple Choice (A, B, C / က, ခ, ဂ) အပြင် <code className="px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono">[Short]</code> နှင့် <code className="px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono">အဖြေမှန်: အဖြေ၁ | အဖြေ၂</code> ပုံစံဖြင့် အတိုဖြေမေးခွန်းများပါ တစ်ခါတည်း Paste ချနိုင်ပါသည်။
+                      <strong>Short Question အတွက်:</strong> <code className="px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono">[Short]</code> tag မထည့်ဘဲ မေးခွန်းနံပါတ်တပ်၍ ရိုးရိုး Paste ချရုံဖြင့် အတိုဖြေအဖြစ် အလိုအလျောက် ခွဲပေးပါမည်။ <code className="px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono">အဖြေမှန်: အဖြေ၁, အဖြေ၂ | အဖြေ၃</code> ဖြင့် အဖြေမှန်များ တစ်ခါတည်း ထည့်နိုင်ပါသည်။
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setBulkText(SAMPLE_BULK_TEXT)}
-                    className="px-2.5 py-1.5 rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold text-[11px] cursor-pointer shrink-0"
-                  >
-                    မြန်မာ + English နမူနာပုံစံ ထည့်ကြည့်ရန်
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkShortMode(true);
+                        setBulkText(SAMPLE_SHORT_BULK_TEXT);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-bold text-[11px] cursor-pointer"
+                    >
+                      Short Question နမူနာ ထည့်ကြည့်ရန်
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkShortMode(false);
+                        setBulkText(SAMPLE_BULK_TEXT);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold text-[11px] cursor-pointer"
+                    >
+                      Mixed နမူနာ ထည့်ကြည့်ရန်
+                    </button>
+                  </div>
                 </div>
+
+                <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 text-xs font-bold text-emerald-900 dark:text-emerald-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={bulkShortMode}
+                    onChange={(e) => setBulkShortMode(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-600 cursor-pointer shrink-0"
+                  />
+                  <span>
+                    အားလုံးကို Short Question (အတိုဖြေမေးခွန်း) အဖြစ်သာ ခွဲထည့်မည် (တစ်ကြောင်းလျှင် ၁ ပုဒ် သို့မဟုတ် နံပါတ်တပ်၍ Paste ချနိုင်သည်)
+                  </span>
+                </label>
 
                 <textarea
                   rows={11}
                   value={bulkText}
                   onChange={(e) => setBulkText(e.target.value)}
-                  placeholder={SAMPLE_BULK_TEXT}
+                  placeholder={bulkShortMode ? SAMPLE_SHORT_BULK_TEXT : SAMPLE_BULK_TEXT}
                   className="w-full p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono text-xs leading-relaxed text-slate-900 dark:text-white"
                 />
 
@@ -6168,6 +6731,38 @@ const QuizEditorModal: React.FC<{
                             </div>
                           )}
 
+                          <div className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-900 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                            <button
+                              type="button"
+                              disabled={qIdx === 0}
+                              onClick={() => handleMoveQuestion(qIdx, -1)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                              title="အပေါ်သို့ ရွှေ့မည် (Move Up)"
+                              aria-label="Move Up"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={qIdx === questions.length - 1}
+                              onClick={() => handleMoveQuestion(qIdx, 1)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                              title="အောက်သို့ ရွှေ့မည် (Move Down)"
+                              aria-label="Move Down"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDuplicateQuestion(qIdx)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              title="ဤမေးခွန်းပုံစံကို ကူးယူမည် (Duplicate)"
+                              aria-label="Duplicate Question"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
                           {questions.length > 1 && (
                             <button
                               type="button"
@@ -6175,7 +6770,7 @@ const QuizEditorModal: React.FC<{
                               className="text-rose-600 hover:underline text-[11px] font-bold flex items-center gap-1 cursor-pointer ml-1"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              <span>မေးခွန်းဖျက်မည်</span>
+                              <span>ဖျက်မည်</span>
                             </button>
                           )}
                         </div>
@@ -6309,7 +6904,7 @@ const QuizEditorModal: React.FC<{
                                       handleAddAcceptedAnswer(qIdx, q.id);
                                     }
                                   }}
-                                  placeholder="အဖြေမှန် ရိုက်ထည့်ပြီး Enter နှိပ်ပါ (ဥပမာ — နေပြည်တော် | Naypyidaw)..."
+                                  placeholder="အဖြေမှန် ရိုက်ထည့်ပြီး Enter နှိပ်ပါ (ကော်မာ , သို့မဟုတ် | ဖြင့် အများကြီးခွဲထည့်နိုင်သည် — ဥပမာ: နေပြည်တော်, Naypyidaw)..."
                                   className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-emerald-500"
                                 />
                                 <button
@@ -6320,6 +6915,46 @@ const QuizEditorModal: React.FC<{
                                   + ထည့်မည်
                                 </button>
                               </div>
+
+                              {/* Live Auto-Grade Simulator Tester */}
+                              {acceptedList.length > 0 && (() => {
+                                const testInput = testAnswerMap[q.id] || '';
+                                const hasTest = testInput.trim().length > 0;
+                                const isMatch = hasTest
+                                  ? matchShortAnswerAuto(testInput, acceptedList, matchMode)
+                                  : false;
+                                return (
+                                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center gap-2">
+                                    <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
+                                      <FlaskConical className="w-3.5 h-3.5 text-indigo-500" />
+                                      <span>စမ်းသပ်စစ်ဆေးရန်:</span>
+                                    </div>
+                                    <input
+                                      type="text"
+                                      value={testInput}
+                                      onChange={(e) =>
+                                        setTestAnswerMap((prev) => ({
+                                          ...prev,
+                                          [q.id]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="ကျောင်းသားဖြေနိုင်သည့် စာသားရိုက်၍ Auto-Grade စမ်းကြည့်ပါ..."
+                                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:border-indigo-400"
+                                    />
+                                    {hasTest && (
+                                      <span
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0 whitespace-nowrap ${
+                                          isMatch
+                                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
+                                            : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
+                                        }`}
+                                      >
+                                        {isMatch ? '✓ မှန်သည် (+၁ မှတ်)' : '✗ မကိုက်ညီပါ'}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           )}
 

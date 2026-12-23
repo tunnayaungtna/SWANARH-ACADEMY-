@@ -5136,8 +5136,12 @@ export class SupabaseService {
           }
         }
         const qMeta = q as QuizQuestion;
+        const hasZeroOptions = !Array.isArray(qMeta.options) || qMeta.options.length === 0;
         const normalizedQuestionType =
-          qMeta.questionType === 'short_answer' ? 'short_answer' : 'mcq';
+          qMeta.questionType === 'short_answer' ||
+          (Boolean(qMeta.question && String(qMeta.question).trim()) && hasZeroOptions)
+            ? 'short_answer'
+            : 'mcq';
         const normalizedAccepted = Array.isArray(qMeta.acceptedAnswers)
           ? qMeta.acceptedAnswers.map((a) => String(a ?? '').trim()).filter(Boolean)
           : undefined;
