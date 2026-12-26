@@ -651,10 +651,6 @@ html.dark .premium-tab-active {
     page-break-inside: avoid;
     break-inside: avoid;
   }
-
-  .seasonal-print-hidden {
-    display: none !important;
-  }
 }
 
 /* ==========================================================================

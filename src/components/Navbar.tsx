@@ -4,8 +4,6 @@ import { ClassroomDB } from '../services/storage';
 import { ProfilePictureModal } from './ProfilePictureModal';
 import { EditUserAccountModal } from './EditUserAccountModal';
 import { AcademyLogo } from './AcademyLogo';
-import { SeasonalLogoWrapper } from './SeasonalLogoWrapper';
-import { SeasonalThemeId } from '../utils/seasonalTheme';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useBackHandler } from '../utils/backNavigation';
 import { performFullAppVersionUpdate } from '../utils/appUpdater';
@@ -78,10 +76,6 @@ interface NavbarProps {
   onUpdateCurrentUser: (user: User) => void;
   onToggleNavDrawer?: () => void;
   activeCourseTitle?: string;
-  seasonalThemeId?: SeasonalThemeId;
-  seasonalIcon?: string;
-  seasonalEffectsEnabled?: boolean;
-  onToggleSeasonalEffects?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -109,10 +103,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   onUpdateCurrentUser,
   onToggleNavDrawer,
   activeCourseTitle,
-  seasonalThemeId = 'default',
-  seasonalIcon,
-  seasonalEffectsEnabled = true,
-  onToggleSeasonalEffects,
 }) => {
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -267,12 +257,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer text-left flex items-center gap-2 min-w-0 max-w-full min-h-[44px]"
           >
             <div className="neu-inset-sm p-1 sm:p-1.5 rounded-xl shrink-0">
-              <SeasonalLogoWrapper
-                themeId={seasonalThemeId}
-                enabled={seasonalEffectsEnabled}
-              >
-                <AcademyLogo size="sm" />
-              </SeasonalLogoWrapper>
+              <AcademyLogo size="sm" />
             </div>
             <div className="min-w-0 flex flex-col">
               <span className="truncate leading-tight">
@@ -469,30 +454,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <Send className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
               <span className="hidden sm:inline">Hotline</span>
-            </button>
-          )}
-
-          {/* Unobtrusive Seasonal UI Theme Toggle (Only visible when a seasonal theme is active) */}
-          {seasonalIcon && onToggleSeasonalEffects && (
-            <button
-              type="button"
-              onClick={onToggleSeasonalEffects}
-              aria-pressed={seasonalEffectsEnabled}
-              aria-label="ရာသီအလှ ဖွင့်/ပိတ်"
-              title="ရာသီအလှ ဖွင့်/ပိတ်"
-              className={`seasonal-print-hidden neu-btn relative flex items-center justify-center w-9 h-9 rounded-xl text-sm leading-none transition-all cursor-pointer shrink-0 ${
-                seasonalEffectsEnabled
-                  ? 'ring-1 ring-sky-400/45 dark:ring-amber-300/40'
-                  : 'opacity-55 hover:opacity-85 grayscale'
-              }`}
-            >
-              <span aria-hidden="true">{seasonalIcon}</span>
-              {!seasonalEffectsEnabled && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-1.5 top-1/2 h-[1.5px] -rotate-45 bg-slate-500 dark:bg-slate-400 rounded-full"
-                />
-              )}
             </button>
           )}
 

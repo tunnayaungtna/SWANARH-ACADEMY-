@@ -14,7 +14,6 @@ import {
   LIBRARY_READS_UPDATED_EVENT,
   getEligibleUnreadLibraryItems,
 } from '../utils/libraryHelpers';
-import { useSeasonalThemeState } from '../utils/seasonalTheme';
 import { StudentAcademicNotice } from './StudentAcademicNotice';
 import {
   ArrowLeft,
@@ -89,21 +88,6 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
   } | null>(null);
   const [pendingLibraryItemId, setPendingLibraryItemId] = useState<string | null>(null);
   const [libraryReadsTick, setLibraryReadsTick] = useState(0);
-  const seasonal = useSeasonalThemeState();
-  const activeSeasonId = seasonal.effectsEnabled ? seasonal.theme.id : 'default';
-  const [thingyanRipple, setThingyanRipple] = useState<{
-    tabId: ClassroomTab;
-    key: number;
-  } | null>(null);
-  const thingyanRippleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (thingyanRippleTimerRef.current) {
-        clearTimeout(thingyanRippleTimerRef.current);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     const onReadsUpdated = () => setLibraryReadsTick((t) => t + 1);
@@ -316,15 +300,6 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
   };
 
   const handleSwitchTab = (nextTab: ClassroomTab) => {
-    if (activeSeasonId === 'thingyan') {
-      setThingyanRipple({ tabId: nextTab, key: Date.now() });
-      if (thingyanRippleTimerRef.current) {
-        clearTimeout(thingyanRippleTimerRef.current);
-      }
-      thingyanRippleTimerRef.current = setTimeout(() => {
-        setThingyanRipple(null);
-      }, 620);
-    }
     if (nextTab !== activeTab) {
       setTabHistory((prev) => [...prev, nextTab]);
     }
@@ -731,62 +706,20 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
           aria-label="Classroom Navigation Tabs"
           className={`bg-slate-100/80 dark:bg-slate-900/75 p-1.5 rounded-2xl border border-slate-200/70 dark:border-slate-800 min-w-0 grid ${
             tabDefinitions.length === 4 ? 'grid-cols-4' : 'grid-cols-3'
-          } gap-2 md:flex md:flex-wrap md:items-center md:gap-1.5 ${
-            activeSeasonId === 'winter_snow'
-              ? 'seasonal-tabbar-winter'
-              : activeSeasonId === 'new_year'
-              ? 'seasonal-tabbar-newyear'
-              : activeSeasonId === 'thingyan'
-              ? 'seasonal-tabbar-thingyan'
-              : activeSeasonId === 'lantern_festival'
-              ? 'seasonal-tabbar-lantern'
-              : ''
-          }`}
+          } gap-2 md:flex md:flex-wrap md:items-center md:gap-1.5`}
         >
           {tabDefinitions.map((tab) => {
             const isActive = activeTab === tab.id;
-            const useLightBadgeStyle =
-              isActive && (activeSeasonId === 'default' || activeSeasonId === 'new_year');
             const renderedMobileBadge = tab.mobileBadge
-              ? tab.mobileBadge(useLightBadgeStyle)
+              ? tab.mobileBadge(isActive)
               : null;
 
             const activeTabClass =
-              activeSeasonId === 'winter_snow'
-                ? 'seasonal-tab-active-winter'
-                : activeSeasonId === 'new_year'
-                ? 'seasonal-tab-active-newyear'
-                : activeSeasonId === 'thingyan'
-                ? 'seasonal-tab-active-thingyan'
-                : activeSeasonId === 'lantern_festival'
-                ? 'seasonal-tab-active-lantern'
-                : 'bg-indigo-600 text-white shadow-sm md:bg-white md:dark:bg-slate-800 md:text-indigo-700 md:dark:text-indigo-300 md:ring-1 md:ring-indigo-200 md:dark:ring-indigo-500/40';
+              'bg-indigo-600 text-white shadow-sm md:bg-white md:dark:bg-slate-800 md:text-indigo-700 md:dark:text-indigo-300 md:ring-1 md:ring-indigo-200 md:dark:ring-indigo-500/40';
 
             const inactiveTabClass = tab.isAlert
               ? 'bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-300/70 dark:ring-emerald-700/60 hover:bg-white/80 dark:hover:bg-slate-800/70'
-              : activeSeasonId === 'winter_snow'
-              ? 'text-slate-700 dark:text-slate-300 seasonal-tab-winter hover:text-sky-900 dark:hover:text-sky-100'
               : 'text-slate-600 dark:text-slate-300 hover:bg-white/65 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white';
-
-            const activeIconClass =
-              activeSeasonId === 'winter_snow'
-                ? 'text-sky-700 dark:text-sky-200'
-                : activeSeasonId === 'new_year'
-                ? 'text-amber-300 drop-shadow-[0_0_6px_rgba(251,191,36,0.55)]'
-                : activeSeasonId === 'thingyan'
-                ? 'text-amber-600 dark:text-amber-300'
-                : activeSeasonId === 'lantern_festival'
-                ? 'text-amber-600 dark:text-amber-300'
-                : 'text-white md:text-indigo-600 md:dark:text-indigo-400';
-
-            const activeMobileLabelClass =
-              activeSeasonId === 'winter_snow'
-                ? 'text-sky-900 dark:text-sky-100'
-                : activeSeasonId === 'new_year'
-                ? 'text-amber-100'
-                : activeSeasonId === 'thingyan' || activeSeasonId === 'lantern_festival'
-                ? 'text-amber-950 dark:text-amber-100'
-                : 'text-white';
 
             return (
               <button
@@ -799,66 +732,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
                   isActive ? activeTabClass : inactiveTabClass
                 }`}
               >
-                {/* Winter Snowdrift Cap: Sculpted white snow resting on top edge of active tab (stays under z-20 unread badges) */}
-                {isActive && activeSeasonId === 'winter_snow' && (
-                  <svg
-                    viewBox="0 0 120 14"
-                    preserveAspectRatio="none"
-                    aria-hidden="true"
-                    className="seasonal-snowdrift-cap pointer-events-none print:hidden absolute -top-[4px] inset-x-2 h-[10px] w-[calc(100%-1rem)] z-10 overflow-visible"
-                  >
-                    <defs>
-                      <linearGradient id={`snowCap-${tab.id}`} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#ffffff" />
-                        <stop offset="72%" stopColor="#f0f9ff" />
-                        <stop offset="100%" stopColor="#bae6fd" stopOpacity="0.82" />
-                      </linearGradient>
-                    </defs>
-                    <path
-                      d="M4 10 C12 2.5, 24 1.5, 36 5.2 C48 1.2, 64 1.2, 78 4.8 C92 1.6, 106 2.8, 116 10 C106 11.4, 94 9.5, 82 10.6 C68 11.8, 52 9.4, 38 10.8 C24 11.8, 12 11.2, 4 10 Z"
-                      fill={`url(#snowCap-${tab.id})`}
-                    />
-                  </svg>
-                )}
-
-                {/* Thingyan Padauk Blossom Accent Indicator on Active Tab */}
-                {isActive && activeSeasonId === 'thingyan' && (
-                  <svg
-                    viewBox="0 0 20 20"
-                    aria-hidden="true"
-                    className="seasonal-tab-flourish pointer-events-none print:hidden absolute top-1 left-1.5 w-3 h-3 z-10"
-                  >
-                    <circle cx="10" cy="4.8" r="3" fill="#facc15" />
-                    <circle cx="14.9" cy="8.4" r="3" fill="#fbbf24" />
-                    <circle cx="13" cy="14.2" r="3" fill="#f59e0b" />
-                    <circle cx="7" cy="14.2" r="3" fill="#fbbf24" />
-                    <circle cx="5.1" cy="8.4" r="3" fill="#fde047" />
-                    <circle cx="10" cy="10" r="2.1" fill="#b45309" />
-                  </svg>
-                )}
-
-                {/* Thingyan Tactile Aqua Water-Droplet Ripple on Tab Tap/Click */}
-                {activeSeasonId === 'thingyan' && thingyanRipple?.tabId === tab.id && (
-                  <span
-                    className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl z-10 print:hidden"
-                    aria-hidden="true"
-                  >
-                    <span
-                      key={thingyanRipple.key}
-                      className="seasonal-water-ripple seasonal-tab-flourish"
-                    />
-                  </span>
-                )}
-
-                {/* Lantern Festival Glowing Amber Candlelight Filament on Active Tab Top Edge */}
-                {isActive && activeSeasonId === 'lantern_festival' && (
-                  <span
-                    aria-hidden="true"
-                    className="seasonal-tab-flourish pointer-events-none print:hidden absolute top-0 inset-x-3 h-[2px] rounded-full bg-gradient-to-r from-transparent via-amber-400 to-transparent shadow-[0_0_8px_rgba(245,158,11,0.85)] z-10"
-                  />
-                )}
-
-                {/* Mobile Top-Right Corner Status Dot / Badge (strictly z-20 above snowdrift cap) */}
+                {/* Mobile Top-Right Corner Status Dot / Badge */}
                 {renderedMobileBadge && (
                   <span className="md:hidden absolute top-1.5 right-2 z-20 pointer-events-none">
                     {renderedMobileBadge}
@@ -869,7 +743,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
                 <span
                   className={`shrink-0 transition-transform duration-150 ${
                     isActive
-                      ? activeIconClass
+                      ? 'text-white md:text-indigo-600 md:dark:text-indigo-400'
                       : tab.isAlert
                       ? 'text-emerald-600 dark:text-emerald-400'
                       : 'text-slate-500 dark:text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400'
@@ -881,7 +755,7 @@ export const CourseDetail: React.FC<CourseDetailProps> = ({
                 {/* Concise Mobile Label (<768px) */}
                 <span
                   className={`md:hidden text-[11px] font-semibold leading-tight line-clamp-1 max-w-full ${
-                    isActive ? activeMobileLabelClass : ''
+                    isActive ? 'text-white' : ''
                   }`}
                 >
                   {tab.mobileLabel}
